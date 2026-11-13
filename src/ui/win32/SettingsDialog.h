@@ -1,0 +1,32 @@
+#pragma once
+// Màn Cài đặt: bật/tắt các tính năng tích hợp với Windows và một số tuỳ chọn thao tác.
+//
+// Tích hợp Windows chỉ ghi vào HKCU\Software\Classes (tài khoản hiện tại, không cần quyền quản trị):
+//   - Win+E: HKCU\...\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command
+//     (ghi đè lệnh "mở cửa sổ mới" của This PC — cách các trình quản lý file khác thay Explorer cho Win+E).
+//     Tắt = xoá khoá ghi đè → Win+E về lại Explorer. Khoá do ứng dụng khác để lại (đã gỡ) cũng xoá được.
+//   - Menu chuột phải "Mở bằng Dual File Manager" cho thư mục, ổ đĩa, nền thư mục.
+
+#include <windows.h>
+
+#include <string>
+
+struct WinEStatus {
+    enum class Kind { Explorer, ThisApp, OtherApp };
+    Kind         kind = Kind::Explorer;
+    std::wstring command;           // lệnh đang ghi đè (rỗng nếu Explorer)
+    std::wstring exe;               // file thực thi trong lệnh
+    bool         exeExists = true;
+};
+
+WinEStatus QueryWinE();
+bool SetWinE(bool useThisApp, std::wstring& error);   // false: xoá ghi đè (về Explorer)
+bool IsFolderMenuInstalled();
+bool SetFolderMenu(bool install, std::wstring& error);
+
+struct SettingsValues {
+    bool confirmTrash = true;
+};
+
+// Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.
+void ShowSettingsDialog(HWND owner, SettingsValues& values);

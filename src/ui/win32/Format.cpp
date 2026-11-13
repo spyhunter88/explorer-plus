@@ -48,28 +48,32 @@ std::wstring TabTitle(const Path& path) {
 std::wstring ErrorText(const FsError& e) {
     std::wstring what;
     switch (e.code) {
-    case FsErrorCode::NotFound: what = L"Không tìm thấy"; break;
-    case FsErrorCode::AccessDenied: what = L"Không có quyền truy cập"; break;
-    case FsErrorCode::InUse: what = L"File đang được chương trình khác sử dụng"; break;
-    case FsErrorCode::AlreadyExists: what = L"Đã tồn tại"; break;
-    case FsErrorCode::DiskFull: what = L"Ổ đĩa đã đầy"; break;
-    case FsErrorCode::PathTooLong: what = L"Đường dẫn quá dài"; break;
-    case FsErrorCode::InvalidName: what = L"Tên hoặc đường dẫn không hợp lệ"; break;
-    case FsErrorCode::NotSupported: what = L"Thao tác không được hỗ trợ"; break;
-    case FsErrorCode::NetworkUnavailable: what = L"Không kết nối được mạng"; break;
-    case FsErrorCode::Cancelled: what = L"Đã huỷ"; break;
-    case FsErrorCode::Unknown: what = L"Lỗi không xác định"; break;
+    case FsErrorCode::NotFound: what = L"Not found"; break;
+    case FsErrorCode::AccessDenied: what = L"Access denied"; break;
+    case FsErrorCode::InUse: what = L"The file is in use by another program"; break;
+    case FsErrorCode::AlreadyExists: what = L"Already exists"; break;
+    case FsErrorCode::DiskFull: what = L"The disk is full"; break;
+    case FsErrorCode::PathTooLong: what = L"The path is too long"; break;
+    case FsErrorCode::InvalidName: what = L"Invalid name or path"; break;
+    case FsErrorCode::NotSupported: what = L"Operation not supported"; break;
+    case FsErrorCode::NetworkUnavailable: what = L"Network unavailable"; break;
+    case FsErrorCode::Cancelled: what = L"Cancelled"; break;
+    case FsErrorCode::Unknown: what = L"Unknown error"; break;
     }
     if (!e.nativeMessage.empty()) what += L" (" + win32::Widen(e.nativeMessage) + L")";
     return what;
 }
 
+std::wstring CountText(size_t n, const wchar_t* noun) {
+    return std::to_wstring(n) + L" " + noun + (n == 1 ? L"" : L"s");
+}
+
 std::wstring JobTypeText(JobType type) {
     switch (type) {
     case JobType::Copy: return L"Copy";
-    case JobType::Move: return L"Di chuyển";
-    case JobType::Trash: return L"Vào Thùng rác";
-    case JobType::Delete: return L"Xoá vĩnh viễn";
+    case JobType::Move: return L"Move";
+    case JobType::Trash: return L"Recycle";
+    case JobType::Delete: return L"Permanent delete";
     }
     return {};
 }
@@ -77,22 +81,22 @@ std::wstring JobTypeText(JobType type) {
 std::wstring JobSummary(const JobProgress& j) {
     std::wstring s = JobTypeText(j.type);
     switch (j.state) {
-    case JobState::Queued: return s + L" · đang chờ";
-    case JobState::Scanning: return s + L" · đang đếm file… " + std::to_wstring(j.filesTotal);
-    case JobState::Paused: s += L" · tạm dừng"; break;
-    case JobState::WaitingForUser: s += L" · chờ bạn quyết định"; break;
+    case JobState::Queued: return s + L" · queued";
+    case JobState::Scanning: return s + L" · counting files… " + std::to_wstring(j.filesTotal);
+    case JobState::Paused: s += L" · paused"; break;
+    case JobState::WaitingForUser: s += L" · waiting for you"; break;
     case JobState::Completed:
-        s += L" · xong " + std::to_wstring(j.filesDone) + L" mục";
-        if (j.filesSkipped) s += L", bỏ qua " + std::to_wstring(j.filesSkipped);
+        s += L" · done, " + CountText(j.filesDone, L"item");
+        if (j.filesSkipped) s += L", " + std::to_wstring(j.filesSkipped) + L" skipped";
         return s;
     case JobState::Failed:
-        s += L" · " + std::to_wstring(j.filesFailed) + L" mục lỗi";
+        s += L" · " + CountText(j.filesFailed, L"item") + L" failed";
         if (j.lastError) s += L": " + ErrorText(*j.lastError);
         return s;
-    case JobState::Cancelled: return s + L" · đã huỷ";
+    case JobState::Cancelled: return s + L" · cancelled";
     case JobState::Running: break;
     }
-    s += L" · " + std::to_wstring(j.filesDone) + L"/" + std::to_wstring(j.filesTotal) + L" mục";
+    s += L" · " + std::to_wstring(j.filesDone) + L"/" + std::to_wstring(j.filesTotal) + L" items";
     if (j.bytesTotal > 0) s += L" · " + FormatSize(j.bytesDone) + L" / " + FormatSize(j.bytesTotal);
     if (j.bytesPerSecond > 0) s += L" · " + FormatSize(static_cast<uint64_t>(j.bytesPerSecond)) + L"/s";
     if (!j.currentFile.empty()) s += L" · " + TabTitle(Path(j.currentFile));

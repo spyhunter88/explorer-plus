@@ -181,16 +181,20 @@ if(WIN32)
         src/ui/win32/WinMain.cpp
         src/ui/win32/MainWindow.cpp
         src/ui/win32/MainWindowPaint.cpp
+        src/ui/win32/DragDrop.cpp
         src/ui/win32/D2DRenderer.cpp
         src/ui/win32/IconCache.cpp
         src/ui/win32/InlineEdit.cpp
         src/ui/win32/ShellIntegration.cpp
         src/ui/win32/Session.cpp
+        src/ui/win32/SettingsDialog.cpp
         src/ui/win32/Format.cpp
         src/ui/win32/Win32AppHost.cpp
         src/ui/win32/Win32SingleInstance.cpp
         src/ui/win32/app.manifest
+        src/ui/win32/app.rc
     )
+    enable_language(RC)   # app.rc: icon ứng dụng (app.ico)
 elseif(APPLE)
     set(UI_SOURCES
         src/ui/macos/main.mm

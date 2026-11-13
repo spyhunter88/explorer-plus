@@ -1,6 +1,7 @@
 # Plan: UI vòng 3 (Windows)
 
-> Trạng thái: **chưa làm, trừ mục 0**. Viết ngày 2026-11-13 để bàn giao cho người code tiếp.
+> Trạng thái: **đã code xong mục 0–8** (2026-11-13). Build sạch, 76 test pass. Các mục trong "Kiểm tra" có đánh dấu bằng tay vẫn cần người thử (kéo-thả, menu, tooltip, con trỏ).
+> Khác plan: không lưu `draggingPaths_` (việc chặn thả vào chính nó đã dựa trên đường dẫn trong data object); toolbar xếp liền từ trái sang, có vạch ngăn giữa các nhóm; thả được cả lên đoạn của ô địa chỉ.
 > Đọc trước: [docs/ARCHITECTURE.md](../ARCHITECTURE.md), nhất là §4 (luồng), §7.1 (platform Win32), §11.1 (UI Windows).
 
 ## Yêu cầu gốc

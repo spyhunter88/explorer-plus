@@ -14,6 +14,8 @@
 //   dualPane=0
 //   sidebar=1
 //   pin=D:/Dự án          (lặp lại, mỗi dòng một thư mục)
+//   previewWidth=300      (DIP)
+//   sidebarCollapsed=4    (bitmask: bit 0 Truy cập nhanh, 1 Đã ghim, 2 Gần đây, 3 Máy tính)
 //   window=<flags>,<showCmd>,<left>,<top>,<right>,<bottom>
 //   tab=L,1,C:/Users/me
 Session LoadSession(const Path& file) {
@@ -41,6 +43,8 @@ Session LoadSession(const Path& file) {
             s.viewMode = std::atoi(value.c_str());
         } else if (key == "extensions") {
             s.showExtensions = value != "0";
+        } else if (key == "confirmTrash") {
+            s.confirmTrash = value != "0";
         } else if (key == "preview") {
             s.showPreview = value == "1";
         } else if (key == "columns") {
@@ -50,6 +54,10 @@ Session LoadSession(const Path& file) {
                 s.columns[1] = b;
                 s.columns[2] = c;
             }
+        } else if (key == "previewWidth") {
+            s.previewWidth = static_cast<float>(std::atof(value.c_str()));
+        } else if (key == "sidebarCollapsed" && !value.empty()) {
+            s.sidebarCollapsed = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
         } else if (key == "window") {
             WINDOWPLACEMENT wp{};
             wp.length = sizeof(wp);
@@ -83,7 +91,10 @@ void SaveSession(const Path& file, const Session& s) {
     out << "view=" << s.viewMode << "\n";
     out << "extensions=" << (s.showExtensions ? "1" : "0") << "\n";
     out << "preview=" << (s.showPreview ? "1" : "0") << "\n";
+    out << "confirmTrash=" << (s.confirmTrash ? "1" : "0") << "\n";
     out << "columns=" << s.columns[0] << "," << s.columns[1] << "," << s.columns[2] << "\n";
+    if (s.previewWidth > 0) out << "previewWidth=" << s.previewWidth << "\n";
+    if (s.sidebarCollapsed) out << "sidebarCollapsed=" << *s.sidebarCollapsed << "\n";
     if (s.placement) {
         const RECT& r = s.placement->rcNormalPosition;
         out << "window=" << s.placement->flags << "," << s.placement->showCmd << "," << r.left << "," << r.top << ","

@@ -7,6 +7,7 @@
 #include <shellapi.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Format.h"
@@ -19,6 +20,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         for (int i = 1; i < argc; ++i) {
+            // Shell (Win+E, menu chuột phải) có thể truyền tham số rỗng hoặc vị trí ảo
+            // ("::{CLSID}", "shell:..."): không phải thư mục thật → bỏ qua, chỉ mở/kích hoạt cửa sổ.
+            const std::wstring_view arg(argv[i]);
+            if (arg.empty() || arg.starts_with(L"::") || arg.starts_with(L"shell:")) continue;
             wchar_t full[32768];
             const DWORD n = GetFullPathNameW(argv[i], 32768, full, nullptr);
             args.emplace_back(n > 0 && n < 32768 ? full : argv[i]);

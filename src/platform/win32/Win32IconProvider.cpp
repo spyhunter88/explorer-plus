@@ -73,10 +73,10 @@ Result<Bitmap> IconToBitmap(HICON icon, const Path& path) {
         }
     } cleanup{info};
 
-    if (!info.hbmColor) return NotSupported(path, "Icon đơn sắc");
+    if (!info.hbmColor) return NotSupported(path, "Monochrome icon");
 
     Bitmap color;
-    if (!ReadBitmap(info.hbmColor, color)) return NotSupported(path, "Không đọc được icon");
+    if (!ReadBitmap(info.hbmColor, color)) return NotSupported(path, "Couldn't read the icon");
 
     if (HasAnyAlpha(color)) {
         Premultiply(color);   // icon 32-bit dùng straight alpha
@@ -147,7 +147,7 @@ Result<Bitmap> Win32IconProvider::GetClassIcon(uint32_t iconClass, const Path& s
     SHFILEINFOW info{};
     if (!SHGetFileInfoW(sample.c_str(), attributes, &info, sizeof(info),
                         SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES))
-        return NotSupported(samplePath, "Không lấy được icon theo loại file");
+        return NotSupported(samplePath, "Couldn't get the icon for the file type");
     return SystemIcon(info.iIcon, sizePx, samplePath);
 }
 
@@ -155,7 +155,7 @@ Result<Bitmap> Win32IconProvider::GetIcon(const Path& path, uint32_t sizePx) {
     ComScope com;
     SHFILEINFOW info{};
     if (!SHGetFileInfoW(ToShellPath(path).c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX))
-        return NotSupported(path, "Không lấy được icon của file");
+        return NotSupported(path, "Couldn't get the file's icon");
     return SystemIcon(info.iIcon, sizePx, path);
 }
 
@@ -173,13 +173,13 @@ int Win32IconProvider::GetOverlayIndex(const Path& path) {
 Result<Bitmap> Win32IconProvider::GetOverlayImage(int overlayIndex, uint32_t sizePx) {
     ComScope com;
     const Path none;
-    if (overlayIndex <= 0) return NotSupported(none, "Không có overlay");
+    if (overlayIndex <= 0) return NotSupported(none, "No overlay");
     ComPtr<IImageList> list;
     HRESULT hr = SHGetImageList(ImageListFor(sizePx), IID_PPV_ARGS(&list));
     if (FAILED(hr)) return FromHResult(hr, none);
     int image = -1;
     hr = list->GetOverlayImage(overlayIndex, &image);
-    if (FAILED(hr) || image < 0) return NotSupported(none, "Không có ảnh overlay");
+    if (FAILED(hr) || image < 0) return NotSupported(none, "No overlay image");
     return SystemIcon(image, sizePx, none);
 }
 
@@ -194,7 +194,7 @@ Result<Bitmap> Win32IconProvider::GetThumbnail(const Path& path, uint32_t sizePx
     HBITMAP hbm = nullptr;
     const SIZE size{static_cast<LONG>(sizePx), static_cast<LONG>(sizePx)};
     hr = factory->GetImage(size, SIIGBF_THUMBNAILONLY, &hbm);
-    if (FAILED(hr) || !hbm) return NotSupported(path, "Không có thumbnail");
+    if (FAILED(hr) || !hbm) return NotSupported(path, "No thumbnail");
     if (cancel.IsCancelled()) {
         DeleteObject(hbm);
         return MakeFsError(FsErrorCode::Cancelled, path);
@@ -203,7 +203,7 @@ Result<Bitmap> Win32IconProvider::GetThumbnail(const Path& path, uint32_t sizePx
     Bitmap out;
     const bool read = ReadBitmap(hbm, out);
     DeleteObject(hbm);
-    if (!read) return NotSupported(path, "Không đọc được thumbnail");
+    if (!read) return NotSupported(path, "Couldn't read the thumbnail");
     // Thumbnail thường là ảnh đục; nếu kênh alpha trống thì coi như đục hoàn toàn.
     if (!HasAnyAlpha(out))
         for (size_t i = 3; i < out.pixels.size(); i += 4) out.pixels[i] = 255;

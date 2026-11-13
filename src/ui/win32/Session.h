@@ -25,7 +25,10 @@ struct Session {
     int                             viewMode = 0;         // MainWindow::ViewMode
     bool                            showExtensions = true;
     bool                            showPreview = false;
+    bool                            confirmTrash = true;      // hỏi trước khi chuyển vào Thùng rác
     float                           columns[3] = {0, 0, 0};   // Tên / Kích thước / Ngày sửa (DIP); 0 = mặc định
+    float                           previewWidth = 0;         // DIP; 0 = mặc định
+    std::optional<uint32_t>         sidebarCollapsed;         // bitmask theo mục sidebar; nullopt = mặc định
     std::optional<WINDOWPLACEMENT>  placement;
 };
 

@@ -28,4 +28,5 @@ struct ClipboardFiles {
 };
 
 bool SetClipboardFiles(HWND hwnd, const std::vector<Path>& paths, bool cut);
+bool SetClipboardText(HWND hwnd, const std::wstring& text);   // CF_UNICODETEXT
 std::optional<ClipboardFiles> GetClipboardFiles(HWND hwnd);

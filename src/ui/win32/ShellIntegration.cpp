@@ -148,6 +148,23 @@ bool SetClipboardFiles(HWND hwnd, const std::vector<Path>& paths, bool cut) {
     return true;
 }
 
+bool SetClipboardText(HWND hwnd, const std::wstring& text) {
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!h) return false;
+    memcpy(GlobalLock(h), text.c_str(), bytes);
+    GlobalUnlock(h);
+    if (!OpenClipboard(hwnd)) {
+        GlobalFree(h);
+        return false;
+    }
+    EmptyClipboard();
+    const bool ok = SetClipboardData(CF_UNICODETEXT, h) != nullptr;
+    CloseClipboard();
+    if (!ok) GlobalFree(h);
+    return ok;
+}
+
 std::optional<ClipboardFiles> GetClipboardFiles(HWND hwnd) {
     if (!IsClipboardFormatAvailable(CF_HDROP) || !OpenClipboard(hwnd)) return std::nullopt;
     ClipboardFiles out;

@@ -47,6 +47,12 @@ inline constexpr wchar_t Hidden[] = L"\uE7B3";
 inline constexpr wchar_t Extension[] = L"\uE8A5";
 inline constexpr wchar_t Preview[] = L"\uE8A1";
 inline constexpr wchar_t ChevronDown[] = L"\uE70D";
+inline constexpr wchar_t ChevronRight[] = L"\uE76C";
+inline constexpr wchar_t ViewDetails[] = L"\uE8FD";
+inline constexpr wchar_t ViewList[] = L"\uEA37";
+inline constexpr wchar_t ViewSmallIcons[] = L"\uE80A";
+inline constexpr wchar_t ViewLargeIcons[] = L"\uE8B9";
+inline constexpr wchar_t Settings[] = L"\uE713";
 } // namespace Glyph
 
 class D2DRenderer {

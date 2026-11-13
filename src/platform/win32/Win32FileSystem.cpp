@@ -352,10 +352,16 @@ Result<void> Win32FileSystem::Trash(const Path& path) {
     if (root.empty()) return Fail(GetLastError(), path);
     // Chỉ ổ cố định có Thùng rác. Ổ khác: báo NotSupported để UI hỏi xoá vĩnh viễn.
     if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) {
-        FsError e{FsErrorCode::NotSupported, path, 0, "Ổ này không có Thùng rác"};
+        FsError e{FsErrorCode::NotSupported, path, 0, "This drive has no Recycle Bin"};
         return MakeUnexpected(e);
     }
     if (GetFileAttributesW(ToNativePath(path).c_str()) == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), path);
+    // Tên kết thúc bằng khoảng trắng hoặc dấu chấm chỉ tồn tại được qua đường dẫn \\?\; Shell (và
+    // Thùng rác) không mở được. Báo NotSupported để UI hỏi xoá vĩnh viễn (Delete dùng \\?\).
+    if (const std::string_view name = path.FileName(); !name.empty() && (name.back() == ' ' || name.back() == '.')) {
+        FsError e{FsErrorCode::NotSupported, path, 0, "The Recycle Bin can't take a name that ends with a space or a dot"};
+        return MakeUnexpected(e);
+    }
 
     ComScope com;
     ComPtr<IFileOperation> op;
@@ -386,14 +392,21 @@ Result<void> Win32FileSystem::Delete(const Path& path, const CancellationToken& 
     return DeleteTree(ToNativePath(path), path, cancel);
 }
 
+// A trailing space or dot survives only through \\?\ paths; Explorer, the Shell and the Recycle Bin
+// cannot open such an item afterwards. Refuse to create one.
+static bool HasTrailingSpaceOrDot(std::string_view name) {
+    return !name.empty() && (name.back() == ' ' || name.back() == '.') && name != "." && name != "..";
+}
+
 Result<void> Win32FileSystem::MakeDirectory(const Path& path) {
+    if (HasTrailingSpaceOrDot(path.FileName())) return MakeFsError(FsErrorCode::InvalidName, path);
     if (!CreateDirectoryW(ToNativePath(path).c_str(), nullptr)) return Fail(GetLastError(), path);
     return {};
 }
 
 Result<void> Win32FileSystem::Rename(const Path& path, std::string_view newName) {
     if (newName.empty() || newName.find_first_of("/\\:*?\"<>|") != std::string_view::npos ||
-        newName == "." || newName == "..")
+        newName == "." || newName == ".." || HasTrailingSpaceOrDot(newName))
         return MakeFsError(FsErrorCode::InvalidName, path);
     auto parent = path.Parent();
     if (!parent) return MakeFsError(FsErrorCode::InvalidName, path);

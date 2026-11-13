@@ -2,15 +2,16 @@
 // Cửa sổ chính. Xem docs/ARCHITECTURE.md §11.1.
 //
 //   ┌──────────────────────── thanh tiêu đề tự vẽ ─────────────────────────────────┐
-//   │ Dual File Manager │ [tab][tab][+]         (kéo cửa sổ)   [◫]  [–][□][✕]       │
-//   ├───────────────────┴──────────────────────────────────────────────────────────┤
-//   │ toolbar: [Mới][✂][⧉][📋][✎][🗑]          [Xem ▾][Đuôi file][File ẩn][Xem trước]│
-//   ├──────────┬─────────────────────────────┬──────────────────────┬──────────────┤
-//   │ Sidebar  │ [←][→][↑] đường dẫn     [⟳] │ (panel thứ hai —     │ Xem trước    │
-//   │ Truy cập │ Tên | Kích thước | Ngày sửa │  tuỳ chọn)           │ (tuỳ chọn)   │
-//   │ nhanh    │ danh sách / lưới biểu tượng │                      │              │
-//   │ Máy tính │ trạng thái                  │                      │              │
-//   ├──────────┴─────────────────────────────┴──────────────────────┴──────────────┤
+//   │ [icon] [tab][tab][+]                  (kéo cửa sổ)   [◫]  [–][□][✕]          │
+//   ├──────────────────────────────────────────────────────────────────────────────┤
+//   │ toolbar (chỉ icon): [Mới] | [✂][⧉][📋][✎][🗑] | [Xem ▾][Đuôi][Ẩn][Xem trước] │
+//   ├──────────┬─────────────────────────────┬──────────────────────┬┬─────────────┤
+//   │ Sidebar  │ [←][→][↑] [ C: › a › b › ][⟳]│ (panel thứ hai —     ││ Xem trước   │
+//   │ ▾ Truy   │ Tên | Kích thước | Ngày sửa │  tuỳ chọn)           ││ (tuỳ chọn,  │
+//   │ ▾ Đã ghim│ danh sách / lưới biểu tượng │                      ││  kéo vạch   │
+//   │ › Gần đây│                             │                      ││  để đổi     │
+//   │ ▾ Máy t. │ trạng thái                  │                      ││  độ rộng)   │
+//   ├──────────┴─────────────────────────────┴──────────────────────┴┴─────────────┤
 //   │ thanh tiến độ job (khi có)                                                   │
 //   └──────────────────────────────────────────────────────────────────────────────┘
 //
@@ -43,19 +44,23 @@
 #include "win32/Win32IconProvider.h"
 #include "win32/Win32Watcher.h"
 
+class DropTarget;   // DragDrop.h
+
 enum class ViewMode : int { Details = 0, List = 1, SmallIcons = 2, LargeIcons = 3 };
 
-enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview };
+enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview, Settings };
 
 enum class HitKind {
     None,
     Caption,       // vùng trống của thanh tiêu đề (kéo cửa sổ)
+    AppIcon,       // icon ứng dụng (menu hệ thống)
     CaptionMin,
     CaptionMax,
     CaptionClose,
     DualToggle,
     Toolbar,       // index = ToolCommand
     Sidebar,       // index = mục trong sidebar
+    SidebarSection,// index = mục lớn (SidebarSection)
     Pane,          // vùng trống trong panel
     Tab,
     TabClose,
@@ -64,7 +69,10 @@ enum class HitKind {
     NavForward,
     NavUp,
     NavRefresh,
-    PathBar,
+    PathBar,       // vùng trống của ô địa chỉ (bấm để sửa)
+    Crumb,         // index = vị trí trong PaneLayout::crumbs
+    CrumbChevron,  // index = vị trí trong PaneLayout::crumbs
+    CrumbOverflow,
     Header,        // index = cột (0 tên, 1 kích thước, 2 ngày sửa)
     HeaderDivider, // index = cột có mép phải đang được kéo
     Item,          // index = vị trí trong view.order
@@ -73,6 +81,7 @@ enum class HitKind {
     BannerParent,
     BannerClose,
     Preview,
+    PreviewSplitter,
     JobPause,      // id = JobId
     JobCancel,
 };
@@ -109,8 +118,17 @@ private:
             D2D1_RECT_F rect;
             D2D1_RECT_F close;
         };
+        // Một đoạn của ô địa chỉ: [nhãn][›]. Bấm nhãn → tới thư mục đó; bấm › → menu thư mục con.
+        struct Crumb {
+            Path         path;
+            std::wstring label;
+            D2D1_RECT_F  rect{}, chevron{};
+        };
         bool visible = false;
         D2D1_RECT_F bounds{}, tabStrip{}, pathRow{}, pathBox{}, banner{}, header{}, list{}, status{};
+        std::vector<Crumb> crumbs;         // các đoạn đang hiển thị (từ trái sang)
+        std::vector<Crumb> hiddenCrumbs;   // các đoạn đầu bị ẩn vì thiếu chỗ (từ gốc xuống)
+        D2D1_RECT_F crumbOverflow{}, pathIcon{};
         D2D1_RECT_F navBack{}, navForward{}, navUp{}, navRefresh{};
         D2D1_RECT_F scrollTrack{}, scrollThumb{};
         D2D1_RECT_F newTab{}, bannerParent{}, bannerClose{};
@@ -137,12 +155,17 @@ private:
         bool         toggled = false;
         bool         enabled = true;
     };
+    // Các mục lớn của sidebar; bit (1 << section) trong sidebarCollapsed_ = đang thu gọn.
+    enum SidebarSection : int { kSectionQuick = 0, kSectionPinned, kSectionRecent, kSectionComputer, kSectionCount };
     struct SidebarItem {
-        enum class Kind { Header, Place, Pinned, Drive };
+        // Header: tiêu đề mục lớn. Hint: dòng chữ mờ, không bấm được.
+        enum class Kind { Header, Place, Pinned, Recent, Drive, Hint };
         Kind         kind;
+        int          section;
         std::wstring label;
         Path         path;
-        DriveInfo    drive;   // chỉ dùng khi kind == Drive
+        DriveInfo    drive;            // chỉ dùng khi kind == Drive
+        bool         directory = true; // Recent: false nếu là file
     };
     struct SidebarRow {
         size_t      item;
@@ -155,11 +178,28 @@ private:
     struct PendingSelect {
         Utf8      name;
         ULONGLONG deadline;
+        Path      dir;   // rỗng: thư mục nào cũng được; ngược lại chỉ chọn khi tab đã ở thư mục này
     };
     struct ColumnDrag {
         int   column;
         float startX;
         float startWidth;
+    };
+    struct PreviewDrag {
+        float startX;
+        float startWidth;
+    };
+    // Nhấn chuột trái trên một mục: có thể là bắt đầu kéo-thả.
+    struct DragCandidate {
+        PaneSide pane;
+        size_t   index;
+        float    x, y;
+        bool     deferSelect;   // mục đã được chọn sẵn: chỉ đổi vùng chọn khi nhả chuột mà không kéo
+    };
+    // Nơi thả khi kéo-thả.
+    struct DropDest {
+        Path               dir;
+        std::optional<Hit> highlight;
     };
     struct PreviewText {
         Path         path;
@@ -188,7 +228,7 @@ private:
     // --- Vẽ (MainWindowPaint.cpp) ---
     void ComputeLayout();
     void LayoutItems(PaneLayout& L, const TabState* tab);
-    void LayoutToolbar(float width);
+    void LayoutToolbar();
     void Paint();
     void PaintTitleBar();
     void PaintTabs(PaneSide side);
@@ -199,8 +239,13 @@ private:
     void PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip, bool thumbnail);
     void PaintPreview();
     void PaintJobs();
+    void PaintAppIcon();
+    void PaintPathBox(PaneSide side, const TabState& tab);
     void PaintTooltip();
+    std::optional<std::pair<D2D1_RECT_F, std::wstring>> TooltipFor(const Hit& hit) const;
     void UpdateTimers();
+    void LayoutCrumbs(PaneLayout& L, const TabState* tab);
+    float PreviewWidthFor(float windowWidth) const;
     Hit  HitTest(float x, float y) const;
     std::wstring BannerText(const TabState& tab) const;
     bool BannerVisible(const TabState& tab) const;
@@ -224,6 +269,8 @@ private:
     std::vector<Path> SelectedPaths(const TabState& tab) const;
     Path EntryPath(const TabState& tab, uint32_t entry) const;
     std::wstring DisplayName(std::string_view name, bool isDirectory) const;   // ẩn đuôi file nếu cần
+    // Tên ngắn của thư mục: tên ổ đĩa ("Local Disk (C:)") với thư mục gốc, ngược lại tên thư mục.
+    std::wstring FolderLabel(const Path& path) const;
 
     // --- Chuột / bàn phím ---
     void OnLButtonDown(float x, float y, WPARAM keys);
@@ -239,6 +286,14 @@ private:
     void OnChar(wchar_t ch);
     void DragScroll(float x, float y);
     void SetHover(const Hit& hit);
+
+    // --- Kéo-thả (OLE) ---
+    void BeginDrag();
+    std::optional<DropDest> DropTargetAt(float x, float y);
+    DWORD ChooseDropEffect(const Path& dir, DWORD keys, DWORD allowed, const std::vector<Path>& paths) const;
+    DWORD OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
+    DWORD OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
+    void  OnDragLeave();
 
     // --- Chọn / cuộn ---
     void ActivatePane(PaneSide side);
@@ -259,8 +314,16 @@ private:
     void BeginRename();
     void BeginNewFolder();
     void BeginEditPath(PaneSide side);
+    void ShowCrumbChildrenMenu(PaneSide side, size_t crumb);
+    void ShowCrumbOverflowMenu(PaneSide side);
+    void ShowPathMenu(PaneSide side, POINT screen);
+    void OpenRecent(const SidebarItem& item);
+    void ShowRecentFileMenu(const SidebarItem& item, POINT screen);
+    void RefreshActive();
     void NewTab(PaneSide side, const Path& path, bool activate);
     void CloseActiveTab();
+    void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
+    void ShowSettings();
     void NextTab(int direction);
     void ToggleHidden();
     void ToggleExtensions();
@@ -282,7 +345,7 @@ private:
     void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
     void ShowViewMenu(POINT screen);
     void SubmitJob(JobType type, std::vector<Path> sources, Path target);
-    void ExpectSelection(TabId tab, Utf8 name);
+    void ExpectSelection(TabId tab, Utf8 name, Path dir = {});
     void ApplyPendingSelections();
 
     // --- Hộp thoại ---
@@ -315,9 +378,10 @@ private:
     HFONT       editFont_ = nullptr;
 
     // Bố cục (tính lại mỗi frame và trước mỗi lần hit-test).
-    D2D1_RECT_F titleBar_{}, captionMin_{}, captionMax_{}, captionClose_{}, dualToggle_{};
+    D2D1_RECT_F titleBar_{}, captionMin_{}, captionMax_{}, captionClose_{}, dualToggle_{}, appIcon_{};
     D2D1_RECT_F commandBar_{}, sidebarArea_{}, previewArea_{};
     std::vector<ToolButton>  tools_;
+    std::vector<float>       toolSeparators_;   // x của vạch ngăn nhóm nút
     PaneLayout               layout_[2];
     std::vector<SidebarItem> sidebarItems_;
     std::vector<SidebarRow>  sidebarRows_;
@@ -331,11 +395,15 @@ private:
     bool     showHidden_ = false;
     bool     showExtensions_ = true;
     bool     showPreview_ = false;
+    bool     confirmTrash_ = true;   // hỏi trước khi chuyển vào Thùng rác (Cài đặt)
     ViewMode viewMode_ = ViewMode::Details;
     float    colWidth_[3] = {360, 96, 150};   // Tên / Kích thước / Ngày sửa (DIP)
+    float    previewWidth_ = 300;             // DIP; bị kẹp theo cỡ cửa sổ khi tính bố cục
+    uint32_t sidebarCollapsed_ = 1u << kSectionRecent;
     std::vector<Path>       pinned_;
 
     std::vector<KnownPlace> places_;
+    std::vector<KnownPlace> recent_;
     std::vector<DriveInfo>  drives_;
     std::optional<PreviewText> previewText_;
     bool  windowActive_ = true;
@@ -348,6 +416,11 @@ private:
     std::optional<PaneSide>   scrollDrag_;
     float                     scrollDragGrab_ = 0;
     std::optional<ColumnDrag> columnDrag_;
+    std::optional<PreviewDrag> previewDrag_;
+    std::optional<DragCandidate> dragCandidate_;
+    std::optional<Hit>        dropHover_;      // nơi sẽ thả khi đang kéo-thả (vẽ thay cho hover_)
+    std::optional<Hit>        crumbMenuOpen_;  // nút › đang mở menu (vẽ thành ⌄)
+    DropTarget*               dropTarget_ = nullptr;
     std::wstring typeAhead_;
     ULONGLONG    typeAheadTick_ = 0;
     std::map<TabId, PendingSelect> pendingSelect_;

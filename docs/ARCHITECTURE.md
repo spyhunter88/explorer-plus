@@ -516,23 +516,27 @@ Nguyên tắc:
 | `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
 | `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
 | `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
-| `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard |
-| `ShellIntegration` | Menu chuột phải của Explorer (`IContextMenu2/3`), clipboard `CF_HDROP` tương thích Explorer |
+| `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard. Nằm trong **popup top-level** do cửa sổ chính sở hữu, không phải cửa sổ con: swap chain flip model che mất cửa sổ con GDI. Cửa sổ chính giữ trạng thái active khi popup có focus (`WM_ACTIVATE`/`WM_NCACTIVATE`), huỷ ô khi cửa sổ di chuyển/đổi cỡ |
+| `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng Dual File Manager" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong phiên). Chỉ ghi HKCU |
+| `ShellIntegration` | Menu chuột phải của Explorer (`IContextMenu2/3`), clipboard `CF_HDROP` tương thích Explorer, `SetClipboardText` |
+| `DragDrop` | Kéo-thả OLE: `StartFileDrag` (`SHCreateDataObject` + `SHDoDragDrop`), `DropTarget` (`IDropTarget` + `IDropTargetHelper` cho ảnh kéo) |
+| `app.rc` / `app.ico` | Icon ứng dụng (sinh bằng `tools/make-app-icon.ps1`) |
 | `Session` | Lưu tab, panel đang hoạt động, vị trí cửa sổ vào `%APPDATA%\DualNativeFileManager\session.txt` (ghi file tạm rồi thay thế) |
 | `BackgroundRunner` | Luồng STA cho việc lẻ có thể chặn: đổi tên, tạo thư mục, `ShellExecuteEx` |
 | `app.manifest` | Common Controls v6, PerMonitorV2 DPI, `longPathAware`, code page UTF-8 |
 
 **Bố cục** (xem sơ đồ ở đầu [MainWindow.h](../src/ui/win32/MainWindow.h)):
-- **Thanh tiêu đề tự vẽ chứa tab.** `WM_NCCALCSIZE` bỏ thanh tiêu đề chuẩn nhưng giữ viền trái/phải/dưới của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11). `WM_NCHITTEST` trả `HTCAPTION` cho vùng trống (kéo, nháy đúp phóng to, chuột phải ra menu hệ thống), `HTMAXBUTTON` cho nút phóng to để Windows 11 hiện Snap Layouts, `HTTOP` cho mép trên. Glyph nút dùng Segoe Fluent Icons (Win11) hoặc Segoe MDL2 Assets (Win10).
-- **Sidebar** (Ctrl+B): *Truy cập nhanh* = thư mục quen thuộc (`IEnvironment::KnownPlaces`, tên theo ngôn ngữ Windows) + thư mục người dùng ghim (lưu trong phiên); *Máy tính* = ổ đĩa (`IEnvironment::Drives`) kèm thanh dung lượng. Lấy trên luồng nền, làm mới khi cắm/rút thiết bị (`WM_DEVICECHANGE`) và mỗi 30 giây.
-- **Một panel là mặc định.** Panel thứ hai bật bằng nút trên thanh tiêu đề hoặc Ctrl+\\. Khi bật, thanh tiêu đề chia theo đường chia panel: tab của panel nào nằm ngay trên panel đó. Ở chế độ một panel, F5/F6 mở panel thứ hai để chọn nơi đến.
-- Mỗi panel có hàng điều hướng: Back / Forward / Lên / đường dẫn / Làm mới. **Chuột phải** vào Back/Forward hiện danh sách lịch sử (tối đa 20 mục); chọn mục nào thì nhảy thẳng tới đó (`TabManager::GoBack/GoForward(id, steps)` — các mục bị nhảy qua chuyển sang ngăn bên kia đúng thứ tự). Nút Back/Forward bên hông chuột (`WM_XBUTTONUP`) và phím media (`WM_APPCOMMAND`) cũng điều hướng.
+- **Thanh tiêu đề tự vẽ chứa tab.** `WM_NCCALCSIZE` bỏ thanh tiêu đề chuẩn nhưng giữ viền trái/phải/dưới của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11). `WM_NCHITTEST` trả `HTCAPTION` cho vùng trống (kéo, nháy đúp phóng to, chuột phải ra menu hệ thống), `HTMAXBUTTON` cho nút phóng to để Windows 11 hiện Snap Layouts, `HTTOP` cho mép trên. Góc trái chỉ có icon ứng dụng (vẽ bằng D2D, cùng hình với `app.ico`); rê chuột hiện tooltip "Dual File Manager"; `WM_NCHITTEST` trả `HTSYSMENU` (bấm: menu hệ thống, nháy đúp: đóng). Glyph nút dùng Segoe Fluent Icons (Win11) hoặc Segoe MDL2 Assets (Win10).
+- **Sidebar** (Ctrl+B) chia 4 mục, bấm tiêu đề để thu gọn/mở rộng (trạng thái lưu trong phiên, `sidebarCollapsed=` bitmask): *Truy cập nhanh* = thư mục quen thuộc (`IEnvironment::KnownPlaces`, tên theo ngôn ngữ Windows); *Đã ghim* = thư mục người dùng ghim (lưu trong phiên); *Gần đây* (mặc định thu gọn) = `IEnvironment::RecentItems(15)`, bấm file thì mở thư mục chứa và chọn sẵn file; *Máy tính* = ổ đĩa (`IEnvironment::Drives`) kèm thanh dung lượng. Lấy trên luồng nền, làm mới khi cắm/rút thiết bị (`WM_DEVICECHANGE`), khi bấm Làm mới và mỗi 30 giây. Mục bấm được có con trỏ bàn tay.
+- **Một panel là mặc định.** Panel thứ hai bật bằng nút trên thanh tiêu đề hoặc Ctrl+\\. Khi bật, thanh tiêu đề chia theo đường chia panel: tab của panel nào nằm ngay trên panel đó. Ở chế độ một panel, Shift+F5/F6 mở panel thứ hai để chọn nơi đến. Tab của panel trái bắt đầu ngay sau icon ứng dụng. Đóng tab cuối của panel trái (nút × hoặc Ctrl+W) → đóng ứng dụng; của panel phải → tắt chế độ hai panel.
+- Mỗi panel có hàng điều hướng: Back / Forward / Lên / ô địa chỉ / Làm mới. **Ô địa chỉ** giống Explorer: chia đoạn `gốc › a › b ›`; bấm một đoạn để lên cấp đó, bấm › để chọn thư mục con (liệt kê trên luồng nền, tối đa 60 mục), thiếu chỗ thì các đoạn đầu gom vào nút «; bấm vùng trống / F4 / Ctrl+L / Alt+D để sửa (ô EDIT thật, đã bôi đen sẵn); chuột phải: "Sao chép địa chỉ", "Sửa địa chỉ". **Chuột phải** vào Back/Forward hiện danh sách lịch sử (tối đa 20 mục, chỉ tên thư mục / tên ổ đĩa); chọn mục nào thì nhảy thẳng tới đó (`TabManager::GoBack/GoForward(id, steps)` — các mục bị nhảy qua chuyển sang ngăn bên kia đúng thứ tự). Nút Back/Forward bên hông chuột (`WM_XBUTTONUP`) và phím media (`WM_APPCOMMAND`) cũng điều hướng.
 - **Đường kẻ** ngăn thanh tab với phần dưới; chừa khoảng trống dưới tab đang mở để tab nối liền toolbar.
-- **Toolbar** (dưới thanh tab, toàn chiều rộng): Thư mục mới / Cắt / Copy / Dán / Đổi tên / Xoá (tự mờ khi không dùng được, có tooltip) và bên phải: Kiểu xem ▾, Đuôi file, File ẩn, Xem trước.
+- **Toolbar** (dưới thanh tab, chỉ icon, tên + phím tắt + trạng thái nằm trong tooltip): Thư mục mới | Cắt / Copy / Dán / Đổi tên / Xoá (tự mờ khi không dùng được) | Kiểu xem ▾ (icon của kiểu đang chọn), Đuôi file, File ẩn, Xem trước. Tooltip dùng chung `TooltipFor` (toolbar, icon app, nút điều hướng), kẹp trong mép cửa sổ.
+- **Kéo-thả** giữa hai panel, với Explorer và Desktop. Nơi thả: thư mục trong danh sách, vùng trống của panel, tab, đoạn ô địa chỉ, mục sidebar là thư mục/ổ. Hiệu ứng giống Explorer: Ctrl → copy, Shift → di chuyển, Alt → copy; không giữ phím: cùng ổ → di chuyển, khác ổ → copy; thả vào chính nó / thư mục con → cấm. Thả vào app tạo job của `JobQueue`; di chuyển báo cho nguồn là "optimized move" (`CFSTR_PERFORMEDDROPEFFECT` = NONE, trả NONE) để Explorer không xoá file gốc. Bấm vào mục đã chọn rồi kéo → kéo cả nhóm.
 - **Kiểu xem** (dùng chung cho mọi tab, lưu trong phiên): Chi tiết, Danh sách (xếp theo cột, cuộn ngang), Biểu tượng nhỏ (lưới), Biểu tượng lớn (lưới 64px, thumbnail cho ảnh/video/PDF). Một lớp lưới chung (`ItemRect` / `IndexAt`, "dòng" = hàng hoặc cột) phục vụ vẽ, hit-test, phím mũi tên và cuộn cho cả 4 kiểu.
 - **Cột** Tên / Kích thước / Ngày sửa kéo đổi độ rộng được (mép phải tiêu đề cột); nháy đúp mép cột Tên để vừa tên dài nhất. Độ rộng lưu trong phiên.
 - **Overlay của Shell** (Dropbox, OneDrive, shortcut...): `IIconProvider::GetOverlayIndex` (`SHGFI_OVERLAYINDEX`, gọi shell extension của hãng thứ ba → chỉ trên luồng nền) + `GetOverlayImage`; hỏi lại mỗi 15 giây để cập nhật trạng thái đồng bộ.
-- **Panel xem trước** (Alt+P): ảnh/video/PDF → thumbnail lớn; không có thumbnail → đọc 32 KB đầu file trên luồng nền và hiện văn bản (UTF-16 có BOM, UTF-8, hoặc mã ANSI); file nhị phân → icon lớn. Kèm loại, kích thước, ngày sửa; chọn nhiều mục → tổng số và dung lượng.
+- **Panel xem trước** (Alt+P): kéo vạch chia để đổi độ rộng (200 DIP tới 60% cửa sổ, nháy đúp → 300; lưu trong phiên `previewWidth=`). Ảnh/video/PDF → thumbnail lớn; không có thumbnail → đọc 32 KB đầu file trên luồng nền và hiện văn bản (UTF-16 có BOM, UTF-8, hoặc mã ANSI); file nhị phân → icon lớn. Kèm loại, kích thước, ngày sửa; chọn nhiều mục → tổng số và dung lượng.
 - Icon lớn: loại file không có icon 256px thì Windows trả icon 48px nằm ở góc khung 256px — `Win32IconProvider` phát hiện và dùng bản 48px.
 
 Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `DrawText` trực tiếp cho các hàng hiển thị — đủ nhanh ở mức hiện tại, cần đo với thư mục lớn); không có lớp `AppController` riêng — `MainWindow` tạo và nối trực tiếp `VirtualFS`, `TabManager`, `JobQueue`.
@@ -551,23 +555,27 @@ Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `Dra
 | Enter, nháy đúp | Mở thư mục / mở file bằng ứng dụng mặc định |
 | Backspace, Alt+↑ | Lên thư mục cha |
 | Alt+← / Alt+→ | Back / Forward |
-| F2 | Đổi tên |
-| F4, Ctrl+L, bấm thanh đường dẫn | Sửa đường dẫn (hỗ trợ `%USERPROFILE%`...) |
-| F5 / F6 | Copy / di chuyển sang panel kia (có xác nhận); một panel → mở panel thứ hai |
+| F2 | Đổi tên (bôi sẵn phần tên, không gồm đuôi; bỏ khoảng trắng đầu/cuối và dấu chấm cuối như Explorer) |
+| F4, Ctrl+L, Alt+D, bấm vùng trống ô địa chỉ | Sửa đường dẫn (hỗ trợ `%USERPROFILE%`...) |
+| Kéo-thả (+Ctrl / +Shift) | Mặc định: cùng ổ di chuyển, khác ổ copy; Ctrl: copy; Shift: di chuyển |
+| Shift+F5 / F6 | Copy / di chuyển sang panel kia (có xác nhận); một panel → mở panel thứ hai |
 | F7, Ctrl+Shift+N | Thư mục mới |
-| Del / Shift+Del | Vào Thùng rác / xoá vĩnh viễn (có xác nhận) |
+| Del / Shift+Del | Vào Thùng rác (hỏi trước, tắt được trong Cài đặt) / xoá vĩnh viễn (luôn hỏi) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Clipboard, dùng chung với Explorer |
 | Ctrl+A, Esc | Chọn tất cả, bỏ chọn |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Tab mới / đóng tab / chuyển tab |
-| Ctrl+R, Ctrl+F5 | Làm mới |
+| F5, Ctrl+R | Làm mới |
+| Ctrl+, | Cài đặt |
 | Ctrl+H | Hiện/ẩn file ẩn |
 | Gõ chữ | Nhảy tới tên bắt đầu bằng chuỗi vừa gõ |
 | Chuột giữa | Đóng tab; mở thư mục ở tab mới |
-| Chuột phải / phím Menu | Menu Explorer cho mục đang chọn; menu riêng cho vùng trống (có "Ghim vào Truy cập nhanh") và cho mục sidebar (mở tab mới, mở ở panel kia, bỏ ghim) |
+| Chuột phải / phím Menu | Menu Explorer cho mục đang chọn; menu riêng cho vùng trống (có "Ghim vào sidebar", "Sao chép địa chỉ"), cho ô địa chỉ và cho mục sidebar (mở tab mới, mở ở panel kia, bỏ ghim; file Gần đây: mở file, mở thư mục chứa, mở trong Explorer) |
 
 **Đã kiểm tra bằng cách chạy app thật** (gửi phím/chuột và chụp cửa sổ): liệt kê + icon, sắp xếp tự nhiên, sửa đường dẫn, F5 + hộp thoại xác nhận, xung đột tên → "Giữ cả hai", F2, F7, thư mục đang mở bị xoá → banner → "Lên thư mục cha", lưu/khôi phục phiên, single instance chuyển đường dẫn.
 
-**Chưa có / chưa kiểm tra:** kéo-thả; kéo thanh chia hai panel / sidebar / xem trước; kiểu xem riêng cho từng thư mục (hiện dùng chung); preview handler thật của Windows (Office, PDF dạng trang) — hiện chỉ thumbnail + văn bản; ô lọc nhanh; chế độ tối (có code theo cài đặt Windows nhưng chưa chạy thử); xoá vào Thùng rác qua app (cố ý không chạy thử để không ghi vào Thùng rác thật); hiệu năng với thư mục 100k file chưa đo theo §13; trình đọc màn hình (UI Automation) chưa hỗ trợ.
+Vòng 3 (chụp cửa sổ): icon app, toolbar chỉ icon, ô địa chỉ chia đoạn và nút « với đường dẫn dài, sidebar 4 mục (thu gọn/mở rộng, Gần đây có dữ liệu), khôi phục `previewWidth` / `sidebarCollapsed` từ phiên.
+
+**Chưa có / chưa kiểm tra:** kéo-thả, kéo vạch chia xem trước, menu › / « của ô địa chỉ, tooltip, con trỏ bàn tay (có code, cần thử bằng tay vì là vòng lặp modal hoặc cần chuột thật); kéo thanh chia hai panel / sidebar; kéo-thả tạo shortcut (Alt); kiểu xem riêng cho từng thư mục (hiện dùng chung); preview handler thật của Windows (Office, PDF dạng trang) — hiện chỉ thumbnail + văn bản; ô lọc nhanh; chế độ tối (có code theo cài đặt Windows nhưng chưa chạy thử); xoá vào Thùng rác qua app (cố ý không chạy thử để không ghi vào Thùng rác thật); hiệu năng với thư mục 100k file chưa đo theo §13; trình đọc màn hình (UI Automation) chưa hỗ trợ.
 
 ---
 

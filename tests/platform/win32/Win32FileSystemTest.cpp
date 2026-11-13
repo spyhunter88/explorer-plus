@@ -153,6 +153,12 @@ TEST(Win32Fs_CopyMoveRenameMakeDirectory) {
     auto bad = fs.Rename(t / "b.txt", "x/y");
     CHECK(!bad && bad.Error().code == FsErrorCode::InvalidName);
 
+    // A trailing space/dot would create an item Explorer cannot delete (\\?\ keeps it).
+    auto trailingSpace = fs.Rename(t / "b.txt", "Thư mục ");
+    CHECK(!trailingSpace && trailingSpace.Error().code == FsErrorCode::InvalidName);
+    auto trailingDot = fs.MakeDirectory(t / "folder.");
+    CHECK(!trailingDot && trailingDot.Error().code == FsErrorCode::InvalidName);
+
     auto exists = fs.MakeDirectory(t / "dir2");
     CHECK(!exists && exists.Error().code == FsErrorCode::AlreadyExists);
 }
