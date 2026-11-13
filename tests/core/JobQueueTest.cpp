@@ -1,0 +1,411 @@
+// Kiểm tra JobQueue với FakeFileSystem và QueueAppHost.
+// Luồng test đóng vai UI thread: handler xung đột chạy khi PumpUntil bơm hàng đợi.
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "JobQueue.h"
+
+#include "TestHarness.h"
+#include "fakes/FakeFileSystem.h"
+#include "fakes/QueueAppHost.h"
+
+using namespace std::chrono_literals;
+
+namespace {
+
+struct JobFixture {
+    JobFixture() {
+        fs.AddDir("/src");
+        fs.AddFile("/src/a.txt", 100);
+        fs.AddDir("/src/sub");
+        fs.AddFile("/src/sub/b.txt", 200);
+        fs.AddDir("/dst");
+        jobs = std::make_unique<JobQueue>(fs, host);
+    }
+
+    ~JobFixture() { jobs.reset(); }
+
+    static JobRequest Request(JobType type, std::vector<const char*> sources, const char* target = "") {
+        JobRequest r;
+        r.type = type;
+        for (const char* s : sources) r.sources.emplace_back(s);
+        r.targetDir = Path(target);
+        return r;
+    }
+
+    std::optional<JobProgress> Get(JobId id) const {
+        for (auto& p : jobs->Snapshot())
+            if (p.id == id) return p;
+        return std::nullopt;
+    }
+
+    JobState State(JobId id) const {
+        auto p = Get(id);
+        return p ? p->state : JobState::Cancelled;
+    }
+
+    bool WaitFinished(JobId id) {
+        return host.PumpUntil([&] { return IsFinished(State(id)); }, 5000ms);
+    }
+
+    bool WaitState(JobId id, JobState s) {
+        return host.PumpUntil([&] { return State(id) == s; }, 5000ms);
+    }
+
+    bool WaitRunningWithProgress(JobId id) {
+        return host.PumpUntil([&] {
+            auto p = Get(id);
+            return p && p->state == JobState::Running && p->bytesDone > 0;
+        }, 5000ms);
+    }
+
+    // Handler trả lời lần lượt theo `answers`; ghi lại các yêu cầu.
+    void AnswerWith(std::vector<ConflictDecision> answers) {
+        replies = std::move(answers);
+        jobs->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) {
+            asked.push_back(r);
+            const size_t i = std::min(asked.size(), replies.size()) - 1;
+            reply(replies[i]);
+        });
+    }
+
+    FakeFileSystem                 fs;
+    QueueAppHost                   host;
+    std::unique_ptr<JobQueue>      jobs;
+    std::vector<ConflictRequest>   asked;
+    std::vector<ConflictDecision>  replies;
+};
+
+} // namespace
+
+TEST(Job_CopyTree) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+
+    auto p = f.Get(id);
+    REQUIRE(p.has_value());
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesTotal == 2);
+    CHECK(p->filesDone == 2);
+    CHECK(p->bytesTotal == 300);
+    CHECK(p->bytesDone == 300);
+    CHECK(f.fs.SizeOf("/dst/src/a.txt") == 100u);
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+    CHECK(f.fs.Exists("/src/a.txt"));   // copy giữ nguồn
+    CHECK(!f.jobs->HasActiveJobs());
+}
+
+TEST(Job_CopyIntoSameFolderMakesNumberedCopy) {
+    JobFixture f;
+    const JobId a = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/src"));
+    REQUIRE(f.WaitFinished(a));
+    CHECK(f.State(a) == JobState::Completed);
+    CHECK(f.fs.SizeOf("/src/a (2).txt") == 100u);
+
+    const JobId d = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/"));
+    REQUIRE(f.WaitFinished(d));
+    CHECK(f.State(d) == JobState::Completed);
+    CHECK(f.fs.SizeOf("/src (2)/sub/b.txt") == 200u);
+}
+
+TEST(Job_CopyIntoItselfFails) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/src/sub"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Failed);
+    REQUIRE(p->lastError.has_value());
+    CHECK(p->lastError->code == FsErrorCode::InvalidName);
+    CHECK(!f.fs.Exists("/src/sub/src"));
+}
+
+TEST(Job_ConflictWithoutHandlerFails) {
+    JobFixture f;
+    f.fs.AddFile("/dst/a.txt", 5);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Failed);
+    CHECK(p->filesFailed == 1);
+    REQUIRE(p->lastError.has_value());
+    CHECK(p->lastError->code == FsErrorCode::AlreadyExists);
+    CHECK(f.fs.SizeOf("/dst/a.txt") == 5u);
+}
+
+TEST(Job_ConflictOverwriteRenameSkip) {
+    {
+        JobFixture f;
+        f.fs.AddFile("/dst/a.txt", 5);
+        f.AnswerWith({{ConflictAction::Overwrite, false}});
+        const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+        REQUIRE(f.WaitFinished(id));
+        CHECK(f.State(id) == JobState::Completed);
+        REQUIRE(f.asked.size() == 1);
+        CHECK(f.asked[0].IsNameConflict());
+        CHECK(f.asked[0].source.Str() == "/src/a.txt");
+        CHECK(f.asked[0].target.Str() == "/dst/a.txt");
+        CHECK(f.fs.SizeOf("/dst/a.txt") == 100u);
+    }
+    {
+        JobFixture f;
+        f.fs.AddFile("/dst/a.txt", 5);
+        f.AnswerWith({{ConflictAction::Rename, false}});
+        const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+        REQUIRE(f.WaitFinished(id));
+        CHECK(f.State(id) == JobState::Completed);
+        CHECK(f.fs.SizeOf("/dst/a.txt") == 5u);
+        CHECK(f.fs.SizeOf("/dst/a (2).txt") == 100u);
+    }
+    {
+        JobFixture f;
+        f.fs.AddFile("/dst/a.txt", 5);
+        f.AnswerWith({{ConflictAction::Skip, false}});
+        const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+        REQUIRE(f.WaitFinished(id));
+        auto p = f.Get(id);
+        CHECK(p->state == JobState::Completed);
+        CHECK(p->filesSkipped == 1);
+        CHECK(f.fs.SizeOf("/dst/a.txt") == 5u);
+    }
+}
+
+TEST(Job_ConflictApplyToAll) {
+    JobFixture f;
+    f.fs.AddDir("/many");
+    f.fs.AddDir("/out");
+    for (const char* n : {"1", "2", "3"}) {
+        f.fs.AddFile(Utf8("/many/") + n, 50);
+        f.fs.AddFile(Utf8("/out/") + n, 1);
+    }
+    f.AnswerWith({{ConflictAction::Overwrite, true}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/many/1", "/many/2", "/many/3"}, "/out"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.asked.size() == 1);
+    CHECK(f.fs.SizeOf("/out/1") == 50u);
+    CHECK(f.fs.SizeOf("/out/3") == 50u);
+}
+
+TEST(Job_TransientErrorIsRetriedAutomatically) {
+    JobFixture f;
+    f.fs.FailOp("/src/a.txt", FsErrorCode::InUse, 2);
+    f.AnswerWith({{ConflictAction::CancelJob, false}});   // không được hỏi
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.asked.empty());
+    CHECK(f.fs.copyCalls == 3);
+    CHECK(f.fs.SizeOf("/dst/a.txt") == 100u);
+}
+
+TEST(Job_PersistentErrorAsksRetryThenSkip) {
+    JobFixture f;
+    f.fs.FailOp("/src/a.txt", FsErrorCode::AccessDenied);
+    f.AnswerWith({{ConflictAction::Retry, false}, {ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(f.asked.size() == 2);
+    CHECK(!f.asked[0].IsNameConflict());
+    CHECK(f.asked[0].error.code == FsErrorCode::AccessDenied);
+    CHECK(p->filesSkipped == 1);
+    CHECK(!f.fs.Exists("/dst/src/a.txt"));
+    CHECK(f.fs.Exists("/dst/src/sub/b.txt"));
+}
+
+TEST(Job_MoveSameVolumeRenames) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Move, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.moveCalls == 1);
+    CHECK(f.fs.copyCalls == 0);
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+    CHECK(!f.fs.Exists("/src"));
+}
+
+TEST(Job_MoveAcrossVolumesCopiesThenDeletes) {
+    JobFixture f;
+    f.fs.SetVolume("/dst", "disk1", "vol1");
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Move, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.copyCalls == 2);
+    CHECK(f.fs.SizeOf("/dst/src/a.txt") == 100u);
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+    CHECK(!f.fs.Exists("/src"));
+}
+
+TEST(Job_MoveKeepsSourceWhenSomethingSkipped) {
+    JobFixture f;
+    f.fs.SetVolume("/dst", "disk1", "vol1");
+    f.fs.AddDir("/dst/src");
+    f.fs.AddFile("/dst/src/a.txt", 5);
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Move, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.Exists("/src/a.txt"));            // bị bỏ qua → giữ lại ở nguồn
+    CHECK(!f.fs.Exists("/src/sub/b.txt"));       // đã chuyển
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+    CHECK(f.fs.SizeOf("/dst/src/a.txt") == 5u);
+}
+
+TEST(Job_TrashAndDelete) {
+    JobFixture f;
+    const JobId t = f.jobs->Submit(JobFixture::Request(JobType::Trash, {"/src/a.txt"}));
+    REQUIRE(f.WaitFinished(t));
+    CHECK(f.State(t) == JobState::Completed);
+    CHECK(f.fs.Trashed() == std::vector<Utf8>{"/src/a.txt"});
+
+    const JobId d = f.jobs->Submit(JobFixture::Request(JobType::Delete, {"/src/sub", "/missing"}));
+    REQUIRE(f.WaitFinished(d));
+    auto p = f.Get(d);
+    CHECK(p->state == JobState::Failed);   // "/missing" không tồn tại
+    CHECK(p->filesFailed == 1);
+    CHECK(p->filesDone == 2);
+    CHECK(!f.fs.Exists("/src/sub"));
+}
+
+TEST(Job_CancelDuringCopy) {
+    JobFixture f;
+    f.fs.AddFile("/src/big", 1000);
+    f.fs.SetCopySpeed(10, 3ms);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big"}, "/dst"));
+    REQUIRE(f.WaitRunningWithProgress(id));
+    f.jobs->Cancel(id);
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Cancelled);
+    CHECK(!f.fs.Exists("/dst/big"));
+}
+
+TEST(Job_PauseAndResume) {
+    JobFixture f;
+    f.fs.AddFile("/src/big", 1000);
+    f.fs.SetCopySpeed(10, 3ms);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big"}, "/dst"));
+    REQUIRE(f.WaitRunningWithProgress(id));
+
+    f.jobs->Pause(id);
+    REQUIRE(f.WaitState(id, JobState::Paused));
+    const uint64_t before = f.Get(id)->bytesDone;
+    f.host.PumpFor(80ms);
+    CHECK(f.Get(id)->bytesDone == before);
+    CHECK(f.Get(id)->state == JobState::Paused);
+
+    f.jobs->Resume(id);
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.SizeOf("/dst/big") == 1000u);
+}
+
+TEST(Job_SameDiskSequentialDifferentDiskParallel) {
+    JobFixture f;
+    f.fs.AddFile("/src/big1", 400);
+    f.fs.AddFile("/src/big2", 400);
+    f.fs.AddDir("/other");
+    f.fs.SetVolume("/other", "disk1", "vol1");
+    f.fs.SetCopySpeed(10, 3ms);
+
+    const JobId j1 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    const JobId j2 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/dst"));
+    const JobId j3 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/other"));
+
+    REQUIRE(f.WaitRunningWithProgress(j1));
+    CHECK(f.State(j2) == JobState::Queued);              // cùng disk0 → chờ
+    REQUIRE(f.WaitRunningWithProgress(j3));              // disk1 → chạy song song
+    CHECK(!IsFinished(f.State(j1)));
+
+    REQUIRE(f.WaitFinished(j1));
+    REQUIRE(f.WaitFinished(j2));
+    REQUIRE(f.WaitFinished(j3));
+    CHECK(f.State(j2) == JobState::Completed);
+    CHECK(f.fs.SizeOf("/other/big1") == 400u);
+}
+
+TEST(Job_RunNowBypassesLane) {
+    JobFixture f;
+    f.fs.AddFile("/src/big1", 400);
+    f.fs.AddFile("/src/big2", 400);
+    f.fs.SetCopySpeed(10, 3ms);
+    const JobId j1 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    const JobId j2 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/dst"));
+    REQUIRE(f.WaitRunningWithProgress(j1));
+    CHECK(f.State(j2) == JobState::Queued);
+
+    f.jobs->RunNow(j2);
+    REQUIRE(f.WaitRunningWithProgress(j2));
+    CHECK(!IsFinished(f.State(j1)));
+    REQUIRE(f.WaitFinished(j1));
+    REQUIRE(f.WaitFinished(j2));
+    CHECK(f.fs.SizeOf("/dst/big2") == 400u);
+}
+
+TEST(Job_PausedQueuedJobDoesNotBlockLane) {
+    JobFixture f;
+    const JobId j1 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    f.jobs->Pause(j1);
+    const JobId j2 = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/sub"}, "/dst"));
+    REQUIRE(f.WaitFinished(j2));
+    CHECK(f.State(j1) == JobState::Paused);
+    CHECK(!f.fs.Exists("/dst/a.txt"));
+
+    f.jobs->Resume(j1);
+    REQUIRE(f.WaitFinished(j1));
+    CHECK(f.fs.SizeOf("/dst/a.txt") == 100u);
+}
+
+TEST(Job_CancelWhileWaitingForUser) {
+    JobFixture f;
+    f.fs.AddFile("/dst/a.txt", 5);
+    std::vector<ConflictReply> pendingReplies;
+    f.jobs->SetConflictHandler([&](const ConflictRequest&, ConflictReply reply) {
+        pendingReplies.push_back(std::move(reply));   // người dùng chưa trả lời
+    });
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    REQUIRE(f.WaitState(id, JobState::WaitingForUser));
+    REQUIRE(f.host.PumpUntil([&] { return !pendingReplies.empty(); }));
+
+    f.jobs->Cancel(id);
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Cancelled);
+    pendingReplies[0]({ConflictAction::Overwrite, false});   // trả lời muộn: vô hại
+    CHECK(f.fs.SizeOf("/dst/a.txt") == 5u);
+}
+
+TEST(Job_DestroyWithWorkInFlight) {
+    QueueAppHost host;
+    FakeFileSystem fs;
+    fs.AddDir("/src");
+    fs.AddDir("/dst");
+    fs.AddFile("/src/big", 100000);
+    fs.AddFile("/src/x", 1);
+    fs.AddFile("/dst/x", 1);
+    fs.SetCopySpeed(10, 3ms);
+    {
+        JobQueue jobs(fs, host);
+        jobs.SetConflictHandler([](const ConflictRequest&, ConflictReply) {});   // không bao giờ trả lời
+        jobs.Submit(JobFixture::Request(JobType::Copy, {"/src/big"}, "/dst"));
+        JobRequest r = JobFixture::Request(JobType::Copy, {"/src/x"}, "/dst");
+        const JobId waiting = jobs.Submit(r);
+        jobs.RunNow(waiting);
+        host.PumpFor(100ms);
+        // Huỷ khi một job đang copy và một job đang chờ người dùng.
+    }
+    host.PumpFor(50ms);
+    CHECK(!fs.Exists("/dst/big"));
+}
+
+TEST(Job_ClearFinished) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.jobs->Snapshot().size() == 1);
+    f.jobs->ClearFinished();
+    CHECK(f.jobs->Snapshot().empty());
+}

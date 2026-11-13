@@ -1,0 +1,405 @@
+#include "win32/Win32FileSystem.h"
+
+#include "win32/Win32Util.h"
+
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <winioctl.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cwctype>
+
+using Microsoft::WRL::ComPtr;
+using namespace win32;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Liệt kê
+// ---------------------------------------------------------------------------
+
+bool IsDotEntry(const wchar_t* name) noexcept {
+    return name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'));
+}
+
+uint32_t Fnv1a(std::wstring_view s) noexcept {
+    uint32_t h = 2166136261u;
+    for (wchar_t c : s) {
+        h ^= static_cast<uint32_t>(std::towlower(c));
+        h *= 16777619u;
+    }
+    return h;
+}
+
+// Nhóm icon dùng chung theo phần mở rộng. Các loại có icon riêng từng file → kIconClassOwn.
+uint32_t IconClassFor(std::wstring_view name, DWORD attributes) noexcept {
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        // desktop.ini (thư mục tuỳ biến icon) yêu cầu thư mục có thuộc tính ReadOnly hoặc System.
+        if (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)) return kIconClassOwn;
+        return kIconClassFolder;
+    }
+    const size_t dot = name.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0) return kIconClassNoExtension;
+    const std::wstring_view ext = name.substr(dot + 1);
+
+    static constexpr std::wstring_view kOwnIcon[] = {L"exe", L"lnk", L"ico", L"cur", L"ani", L"url",
+                                                     L"scr", L"msc", L"appref-ms", L"cpl"};
+    for (auto own : kOwnIcon) {
+        if (ext.size() == own.size() &&
+            std::equal(ext.begin(), ext.end(), own.begin(),
+                       [](wchar_t a, wchar_t b) { return std::towlower(a) == b; }))
+            return kIconClassOwn;
+    }
+    uint32_t h = Fnv1a(ext);
+    if (h <= kIconClassNoExtension) h += kIconClassNoExtension + 1;
+    return h;
+}
+
+void AppendEntry(DirectorySnapshot& snap, const WIN32_FIND_DATAW& fd, std::string& keyBuffer) {
+    const std::wstring_view wname(fd.cFileName);
+    const Utf8 name = Narrow(wname);
+
+    FileEntry e;
+    e.nameOffset = static_cast<uint32_t>(snap.nameArena.size());
+    e.nameLength = static_cast<uint16_t>(name.size());
+    e.flags = FlagsFromAttributes(fd.dwFileAttributes);
+    e.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+    e.modifiedTime = FileTimeToUnix100ns(fd.ftLastWriteTime);
+    e.iconClass = IconClassFor(wname, fd.dwFileAttributes);
+    snap.nameArena.append(name);
+
+    // Khoá sắp xếp giống Explorer: không phân biệt hoa thường, dãy số so như số.
+    const int n = LCMapStringEx(LOCALE_NAME_USER_DEFAULT, LCMAP_SORTKEY | LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS,
+                                wname.data(), static_cast<int>(wname.size()),
+                                reinterpret_cast<LPWSTR>(keyBuffer.data()), static_cast<int>(keyBuffer.size()),
+                                nullptr, nullptr, 0);
+    if (n > 0) {
+        size_t len = static_cast<size_t>(n);
+        while (len > 0 && keyBuffer[len - 1] == '\0') --len;   // bỏ byte kết thúc
+        e.sortKeyOffset = static_cast<uint32_t>(snap.sortKeyArena.size());
+        e.sortKeyLength = static_cast<uint16_t>(std::min<size_t>(len, 0xFFFF));
+        snap.sortKeyArena.append(keyBuffer.data(), e.sortKeyLength);
+    }
+    snap.entries.push_back(e);
+}
+
+// ---------------------------------------------------------------------------
+// Copy
+// ---------------------------------------------------------------------------
+
+struct CopyProgressContext {
+    IProgressSink*           sink;
+    const CancellationToken* cancel;
+};
+
+DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER total, LARGE_INTEGER transferred, LARGE_INTEGER, LARGE_INTEGER,
+                                   DWORD, DWORD, HANDLE, HANDLE, LPVOID data) {
+    auto* ctx = static_cast<CopyProgressContext*>(data);
+    // Sink có thể chặn ở đây khi job bị tạm dừng.
+    ctx->sink->OnProgress(static_cast<uint64_t>(transferred.QuadPart), static_cast<uint64_t>(total.QuadPart));
+    // PROGRESS_CANCEL: CopyFileEx dừng và xoá file đích ghi dở.
+    return ctx->cancel->IsCancelled() ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+}
+
+bool DestinationRelated(DWORD error) noexcept {
+    return error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS || error == ERROR_DISK_FULL ||
+           error == ERROR_HANDLE_DISK_FULL;
+}
+
+// ---------------------------------------------------------------------------
+// Delete
+// ---------------------------------------------------------------------------
+
+Result<void> DeleteTree(const std::wstring& native, const Path& path, const CancellationToken& cancel) {
+    if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, path);
+
+    const DWORD a = GetFileAttributesW(native.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), path);
+
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(native.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+        if (!DeleteFileW(native.c_str())) return Fail(GetLastError(), path);
+        return {};
+    }
+
+    // Junction / symlink thư mục: chỉ xoá liên kết, TUYỆT ĐỐI không đi vào bên trong.
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        WIN32_FIND_DATAW fd;
+        FindHandle find(FindFirstFileExW((native + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                         nullptr, FIND_FIRST_EX_LARGE_FETCH));
+        if (find.Get() == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND) return Fail(err, path);
+        } else {
+            do {
+                if (IsDotEntry(fd.cFileName)) continue;
+                auto r = DeleteTree(native + L"\\" + fd.cFileName, path.Join(Narrow(fd.cFileName)), cancel);
+                if (!r) return r;
+            } while (FindNextFileW(find.Get(), &fd));
+        }
+    }
+
+    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(native.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+    if (!RemoveDirectoryW(native.c_str())) return Fail(GetLastError(), path);
+    return {};
+}
+
+FsError ErrorFromHResult(HRESULT hr, const Path& path) {
+    if (HRESULT_FACILITY(hr) == FACILITY_WIN32) return MakeError(HRESULT_CODE(hr), path);
+    FsError e;
+    e.code = FsErrorCode::Unknown;
+    e.path = path;
+    e.nativeCode = hr;
+    return e;
+}
+
+std::wstring VolumeRootOf(const Path& path) {
+    const std::wstring shell = ToShellPath(path);
+    wchar_t root[MAX_PATH + 1] = {};
+    if (!GetVolumePathNameW(shell.c_str(), root, MAX_PATH)) return {};
+    return root;
+}
+
+Utf8 ToLowerUtf8(const std::wstring& w) {
+    std::wstring lower = w;
+    for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+    return Narrow(lower);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Win32FileSystem
+// ---------------------------------------------------------------------------
+
+Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const CancellationToken& cancel) {
+    const std::wstring native = ToNativePath(dir);
+    const DWORD attributes = GetFileAttributesW(native.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), dir);
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return MakeFsError(FsErrorCode::InvalidName, dir);
+
+    std::wstring pattern = native;
+    if (pattern.back() != L'\\') pattern.push_back(L'\\');
+    pattern.push_back(L'*');
+
+    DirectorySnapshot snap;
+    snap.path = dir;
+
+    WIN32_FIND_DATAW fd;
+    FindHandle find(FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
+                                     FIND_FIRST_EX_LARGE_FETCH));
+    if (find.Get() == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND) return snap;   // thư mục gốc rỗng không có "." và ".."
+        return Fail(err, dir);
+    }
+
+    std::string keyBuffer(2048, '\0');
+    size_t count = 0;
+    do {
+        if ((++count & 255) == 0 && cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dir);
+        if (IsDotEntry(fd.cFileName)) continue;
+        AppendEntry(snap, fd, keyBuffer);
+    } while (FindNextFileW(find.Get(), &fd));
+
+    const DWORD err = GetLastError();
+    if (err != ERROR_NO_MORE_FILES) snap.partialError = MakeError(err, dir);
+    return snap;
+}
+
+Result<FileEntryDetails> Win32FileSystem::Stat(const Path& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(ToNativePath(path).c_str(), GetFileExInfoStandard, &data))
+        return Fail(GetLastError(), path);
+    FileEntryDetails d;
+    d.path = path;
+    d.flags = FlagsFromAttributes(data.dwFileAttributes);
+    d.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    d.createdTime = FileTimeToUnix100ns(data.ftCreationTime);
+    d.modifiedTime = FileTimeToUnix100ns(data.ftLastWriteTime);
+    return d;
+}
+
+Result<VolumeInfo> Win32FileSystem::GetVolume(const Path& path) {
+    const std::wstring root = VolumeRootOf(path);
+    if (root.empty()) return Fail(GetLastError(), path);
+
+    VolumeInfo v;
+    const UINT driveType = GetDriveTypeW(root.c_str());
+
+    wchar_t guid[64] = {};
+    const bool hasGuid = GetVolumeNameForVolumeMountPointW(root.c_str(), guid, 64) != FALSE;
+    v.volumeId = hasGuid ? Narrow(guid) : ToLowerUtf8(root);
+
+    if (driveType == DRIVE_REMOTE) {
+        v.kind = VolumeKind::Network;
+        v.physicalId = "net:" + ToLowerUtf8(root);   // mỗi share một lane
+    } else {
+        // Mở volume với quyền 0 (không cần admin) để hỏi ổ vật lý và loại ổ.
+        std::wstring device;
+        if (hasGuid) {
+            device = guid;
+            if (!device.empty() && device.back() == L'\\') device.pop_back();
+        } else {
+            device = L"\\\\.\\" + root.substr(0, 2);
+        }
+        UniqueHandle volume(CreateFileW(device.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                        OPEN_EXISTING, 0, nullptr));
+
+        STORAGE_DEVICE_NUMBER number{};
+        DWORD bytes = 0;
+        if (volume.Valid() && DeviceIoControl(volume.Get(), IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0, &number,
+                                              sizeof(number), &bytes, nullptr)) {
+            v.physicalId = "PhysicalDrive" + std::to_string(number.DeviceNumber);
+        } else {
+            v.physicalId = v.volumeId;   // volume trải nhiều ổ (Storage Spaces...) → coi như một ổ riêng
+        }
+
+        switch (driveType) {
+        case DRIVE_REMOVABLE:
+        case DRIVE_CDROM:
+            v.kind = VolumeKind::Removable;
+            break;
+        case DRIVE_RAMDISK:
+            v.kind = VolumeKind::Virtual;
+            break;
+        case DRIVE_FIXED: {
+            v.kind = VolumeKind::Unknown;
+            STORAGE_PROPERTY_QUERY query{};
+            query.PropertyId = StorageDeviceSeekPenaltyProperty;
+            query.QueryType = PropertyStandardQuery;
+            DEVICE_SEEK_PENALTY_DESCRIPTOR seek{};
+            if (volume.Valid() && DeviceIoControl(volume.Get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                                                  &seek, sizeof(seek), &bytes, nullptr) &&
+                bytes >= sizeof(seek)) {
+                v.kind = seek.IncursSeekPenalty ? VolumeKind::Hdd : VolumeKind::Ssd;
+            }
+            break;
+        }
+        default:
+            v.kind = VolumeKind::Unknown;
+            break;
+        }
+    }
+
+    ULARGE_INTEGER freeForUser{}, total{};
+    if (GetDiskFreeSpaceExW(root.c_str(), &freeForUser, &total, nullptr)) {
+        v.freeBytes = freeForUser.QuadPart;
+        v.totalBytes = total.QuadPart;
+    }
+
+    DWORD fsFlags = 0;
+    if (GetVolumeInformationW(root.c_str(), nullptr, 0, nullptr, nullptr, &fsFlags, nullptr, 0)) {
+#ifdef FILE_SUPPORTS_BLOCK_REFCOUNTING
+        v.supportsClone = (fsFlags & FILE_SUPPORTS_BLOCK_REFCOUNTING) != 0;
+#endif
+    }
+    return v;
+}
+
+Result<void> Win32FileSystem::Copy(const Path& src, const Path& dst, const CopyOptions& options,
+                                   IProgressSink& progress, const CancellationToken& cancel) {
+    if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+    const std::wstring nsrc = ToNativePath(src);
+    const std::wstring ndst = ToNativePath(dst);
+
+    WIN32_FILE_ATTRIBUTE_DATA sa;
+    if (!GetFileAttributesExW(nsrc.c_str(), GetFileExInfoStandard, &sa)) return Fail(GetLastError(), src);
+    if (sa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return MakeFsError(FsErrorCode::NotSupported, src);
+
+    const DWORD da = GetFileAttributesW(ndst.c_str());
+    if (da != INVALID_FILE_ATTRIBUTES && ((da & FILE_ATTRIBUTE_DIRECTORY) || !options.overwrite))
+        return MakeFsError(FsErrorCode::AlreadyExists, dst);
+
+    const uint64_t size = (static_cast<uint64_t>(sa.nFileSizeHigh) << 32) | sa.nFileSizeLow;
+    DWORD flags = options.overwrite ? 0 : COPY_FILE_FAIL_IF_EXISTS;
+    if (size >= (256ull << 20)) flags |= COPY_FILE_NO_BUFFERING;   // file lớn: tránh làm đầy cache hệ thống
+
+    CopyProgressContext ctx{&progress, &cancel};
+    BOOL cancelFlag = FALSE;
+    if (!CopyFileExW(nsrc.c_str(), ndst.c_str(), CopyProgressRoutine, &ctx, &cancelFlag, flags)) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_REQUEST_ABORTED || cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+        return Fail(err, DestinationRelated(err) ? dst : src);
+    }
+    return {};
+}
+
+Result<void> Win32FileSystem::Move(const Path& src, const Path& dst, const MoveOptions& options, IProgressSink&,
+                                   const CancellationToken& cancel) {
+    if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+    const std::wstring nsrc = ToNativePath(src);
+    const std::wstring ndst = ToNativePath(dst);
+
+    const DWORD sa = GetFileAttributesW(nsrc.c_str());
+    if (sa == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), src);
+    const DWORD da = GetFileAttributesW(ndst.c_str());
+    if (da != INVALID_FILE_ATTRIBUTES &&
+        (!options.overwrite || (da & FILE_ATTRIBUTE_DIRECTORY) || (sa & FILE_ATTRIBUTE_DIRECTORY)))
+        return MakeFsError(FsErrorCode::AlreadyExists, dst);
+
+    // Không có MOVEFILE_COPY_ALLOWED: khác volume → ERROR_NOT_SAME_DEVICE → NotSupported (JobQueue tự copy).
+    if (!MoveFileExW(nsrc.c_str(), ndst.c_str(), options.overwrite ? MOVEFILE_REPLACE_EXISTING : 0)) {
+        const DWORD err = GetLastError();
+        return Fail(err, DestinationRelated(err) ? dst : src);
+    }
+    return {};
+}
+
+Result<void> Win32FileSystem::Trash(const Path& path) {
+    const std::wstring root = VolumeRootOf(path);
+    if (root.empty()) return Fail(GetLastError(), path);
+    // Chỉ ổ cố định có Thùng rác. Ổ khác: báo NotSupported để UI hỏi xoá vĩnh viễn.
+    if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) {
+        FsError e{FsErrorCode::NotSupported, path, 0, "Ổ này không có Thùng rác"};
+        return MakeUnexpected(e);
+    }
+    if (GetFileAttributesW(ToNativePath(path).c_str()) == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), path);
+
+    ComScope com;
+    ComPtr<IFileOperation> op;
+    HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
+    if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
+
+    // FOF_WANTNUKEWARNING: nếu Thùng rác không nhận được (file quá lớn...), Shell hỏi lại
+    // thay vì âm thầm xoá vĩnh viễn (FOF_NOCONFIRMATION một mình sẽ xoá luôn).
+    hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
+                               FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+    if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
+
+    ComPtr<IShellItem> item;
+    hr = SHCreateItemFromParsingName(ToShellPath(path).c_str(), nullptr, IID_PPV_ARGS(&item));
+    if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
+
+    hr = op->DeleteItem(item.Get(), nullptr);
+    if (SUCCEEDED(hr)) hr = op->PerformOperations();
+    if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
+
+    BOOL aborted = FALSE;
+    op->GetAnyOperationsAborted(&aborted);
+    if (aborted) return MakeFsError(FsErrorCode::Cancelled, path);
+    return {};
+}
+
+Result<void> Win32FileSystem::Delete(const Path& path, const CancellationToken& cancel) {
+    return DeleteTree(ToNativePath(path), path, cancel);
+}
+
+Result<void> Win32FileSystem::MakeDirectory(const Path& path) {
+    if (!CreateDirectoryW(ToNativePath(path).c_str(), nullptr)) return Fail(GetLastError(), path);
+    return {};
+}
+
+Result<void> Win32FileSystem::Rename(const Path& path, std::string_view newName) {
+    if (newName.empty() || newName.find_first_of("/\\:*?\"<>|") != std::string_view::npos ||
+        newName == "." || newName == "..")
+        return MakeFsError(FsErrorCode::InvalidName, path);
+    auto parent = path.Parent();
+    if (!parent) return MakeFsError(FsErrorCode::InvalidName, path);
+    const Path target = parent->Join(newName);
+    // Cho phép đổi chỉ hoa/thường ("a.txt" → "A.txt"): MoveFileEx xử lý đúng trên cùng file.
+    if (!MoveFileExW(ToNativePath(path).c_str(), ToNativePath(target).c_str(), 0))
+        return Fail(GetLastError(), target);
+    return {};
+}

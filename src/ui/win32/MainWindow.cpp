@@ -1,0 +1,1714 @@
+// Vòng đời, window proc, khung cửa sổ tự vẽ, bàn phím/chuột, lệnh và hộp thoại của MainWindow.
+
+#include "MainWindow.h"
+
+#include <commctrl.h>
+#include <dbt.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cwctype>
+
+#include "Format.h"
+#include "ShellIntegration.h"
+#include "Win32SingleInstance.h"
+#include "win32/Win32Util.h"
+
+float MinColumnWidth(int column);   // MainWindowPaint.cpp
+
+namespace {
+
+constexpr UINT_PTR kJobTimer = 1;
+constexpr UINT_PTR kClearJobsTimer = 2;
+constexpr UINT_PTR kDrivesTimer = 3;   // cập nhật dung lượng ổ đĩa định kỳ
+constexpr float kTitleHeight = 40;     // phải khớp MainWindowPaint.cpp
+constexpr size_t kPreviewTextBytes = 32 * 1024;
+
+bool KeyDown(int vk) { return GetKeyState(vk) < 0; }
+
+std::wstring StemSelectionEnd(const std::wstring& name, bool isDirectory) {
+    if (isDirectory) return name;
+    const size_t dot = name.rfind(L'.');
+    return (dot == std::wstring::npos || dot == 0) ? name : name.substr(0, dot);
+}
+
+// Đọc phần đầu file để xem trước: UTF-16 (có BOM), UTF-8, hoặc mã ANSI của hệ thống.
+// binary = true nếu có byte 0 (không phải văn bản).
+void ReadTextPreview(const Path& path, std::wstring& text, bool& binary) {
+    binary = false;
+    win32::UniqueHandle file(CreateFileW(win32::ToNativePath(path).c_str(), GENERIC_READ,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                         FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file.Valid()) {
+        binary = true;
+        return;
+    }
+    std::string bytes(kPreviewTextBytes, '\0');
+    DWORD read = 0;
+    if (!ReadFile(file.Get(), bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr)) read = 0;
+    bytes.resize(read);
+
+    if (bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0xFF && static_cast<unsigned char>(bytes[1]) == 0xFE) {
+        text.assign(reinterpret_cast<const wchar_t*>(bytes.data() + 2), (bytes.size() - 2) / sizeof(wchar_t));
+    } else {
+        if (bytes.find('\0') != std::string::npos) {
+            binary = true;
+            return;
+        }
+        size_t start = 0;
+        if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) start = 3;
+        const char* p = bytes.data() + start;
+        const int len = static_cast<int>(bytes.size() - start);
+        // Phần cuối có thể cắt giữa một ký tự UTF-8: thử bỏ tối đa 3 byte cuối.
+        int n = 0;
+        int used = len;
+        for (int trim = 0; trim <= 3 && trim <= len; ++trim) {
+            used = len - trim;
+            n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, used, nullptr, 0);
+            if (n > 0 || used == 0) break;
+        }
+        const UINT codePage = n > 0 || used == 0 ? CP_UTF8 : CP_ACP;
+        if (codePage == CP_ACP) used = len;
+        n = MultiByteToWideChar(codePage, 0, p, used, nullptr, 0);
+        text.resize(static_cast<size_t>(n));
+        MultiByteToWideChar(codePage, 0, p, used, text.data(), n);
+    }
+    // Giới hạn số dòng để vẽ nhanh; tab → 4 khoảng trắng.
+    std::wstring out;
+    size_t lines = 0;
+    for (wchar_t c : text) {
+        if (c == L'\r') continue;
+        if (c == L'\n' && ++lines >= 400) break;
+        if (c == L'\t') out += L"    ";
+        else out.push_back(c);
+    }
+    text = std::move(out);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Vòng đời
+// ---------------------------------------------------------------------------
+
+MainWindow::MainWindow() = default;
+
+MainWindow::~MainWindow() {
+    if (editFont_) DeleteObject(editFont_);
+}
+
+bool MainWindow::Create(int showCmd, std::vector<Path> openPaths) {
+    showCmd_ = showCmd;
+    initialPaths_ = std::move(openPaths);
+    session_ = LoadSession(env_.UserDataDirectory().Join("session.txt"));
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = StaticProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.lpszClassName = kClassName;
+    RegisterClassExW(&wc);
+
+    hwnd_ = CreateWindowExW(0, kClassName, L"Dual File Manager", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                            1280, 800, nullptr, nullptr, instance, this);
+    if (!hwnd_) return false;
+    // Áp dụng WM_NCCALCSIZE (bỏ thanh tiêu đề chuẩn) ngay lập tức.
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+
+    if (session_.placement) {
+        WINDOWPLACEMENT wp = *session_.placement;
+        wp.length = sizeof(wp);
+        if (showCmd_ == SW_SHOWMINIMIZED || showCmd_ == SW_MINIMIZE) wp.showCmd = static_cast<UINT>(showCmd_);
+        else if (wp.showCmd != SW_SHOWMAXIMIZED) wp.showCmd = SW_SHOWNORMAL;
+        SetWindowPlacement(hwnd_, &wp);
+    } else {
+        ShowWindow(hwnd_, showCmd_);
+    }
+    UpdateWindow(hwnd_);
+    return true;
+}
+
+void MainWindow::OnCreated() {
+    dpi_ = GetDpiForWindow(hwnd_);
+    ApplyTheme();
+    RecreateEditFont();
+    renderer_.Initialize(hwnd_, static_cast<float>(dpi_));
+
+    host_.Attach(hwnd_);
+    vfs_ = std::make_unique<VirtualFS>(fs_, watcher_, host_);
+    tabs_ = std::make_unique<TabManager>(*vfs_, host_);
+    jobs_ = std::make_unique<JobQueue>(fs_, host_);
+    jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
+    icons_ = std::make_unique<IconCache>(iconProvider_, host_);
+    runner_ = std::make_unique<BackgroundRunner>();
+
+    // Khôi phục phiên làm việc.
+    showHidden_ = session_.showHidden;
+    dualPane_ = session_.dualPane;
+    showSidebar_ = session_.showSidebar;
+    showExtensions_ = session_.showExtensions;
+    showPreview_ = session_.showPreview;
+    viewMode_ = static_cast<ViewMode>(std::clamp(session_.viewMode, 0, 3));
+    for (int c = 0; c < 3; ++c)
+        if (session_.columns[c] >= MinColumnWidth(c)) colWidth_[c] = session_.columns[c];
+    pinned_ = session_.pinned;
+
+    std::optional<TabId> active[2];
+    for (const SessionTab& t : session_.tabs) {
+        const TabId id = tabs_->NewTab(t.side, t.path);
+        if (showHidden_) {
+            FilterSpec f;
+            f.showHidden = true;
+            tabs_->SetFilter(id, f);
+        }
+        if (t.active) active[static_cast<int>(t.side)] = id;
+    }
+    const Path home = env_.HomeDirectory();
+    if (tabs_->State().Pane(PaneSide::Left).tabs.empty()) NewTab(PaneSide::Left, home, false);
+    if (dualPane_ && tabs_->State().Pane(PaneSide::Right).tabs.empty()) NewTab(PaneSide::Right, home, false);
+    for (int s = 0; s < 2; ++s)
+        if (active[s]) tabs_->ActivateTab(*active[s]);
+    tabs_->SetActivePane(dualPane_ ? session_.activePane : PaneSide::Left);
+    for (const Path& p : initialPaths_) NewTab(ActiveSide(), p, true);
+
+    ReloadPlaces();
+    SetTimer(hwnd_, kDrivesTimer, 30000, nullptr);
+}
+
+bool MainWindow::OnClose() {
+    if (jobs_ && jobs_->HasActiveJobs() &&
+        !Confirm(L"Đang có thao tác file chưa xong", L"Thoát bây giờ sẽ huỷ các thao tác đang chạy. Vẫn thoát?",
+                 L"Huỷ và thoát"))
+        return false;
+    SaveSessionNow();
+    return true;
+}
+
+void MainWindow::SaveSessionNow() {
+    if (!tabs_) return;
+    Session s;
+    s.activePane = ActiveSide();
+    s.showHidden = showHidden_;
+    s.dualPane = dualPane_;
+    s.showSidebar = showSidebar_;
+    s.showExtensions = showExtensions_;
+    s.showPreview = showPreview_;
+    s.viewMode = static_cast<int>(viewMode_);
+    for (int c = 0; c < 3; ++c) s.columns[c] = colWidth_[c];
+    s.pinned = pinned_;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (GetWindowPlacement(hwnd_, &wp)) s.placement = wp;
+    for (int side = 0; side < 2; ++side) {
+        const PaneState& pane = tabs_->State().Pane(static_cast<PaneSide>(side));
+        for (size_t i = 0; i < pane.tabs.size(); ++i) {
+            if (pane.tabs[i].currentPath.Empty()) continue;
+            s.tabs.push_back(SessionTab{static_cast<PaneSide>(side), pane.tabs[i].currentPath, i == pane.activeTab});
+        }
+    }
+    const Path dir = env_.UserDataDirectory();
+    if (dir.Empty()) return;
+    (void)fs_.MakeDirectory(dir);   // đã tồn tại cũng được
+    SaveSession(dir.Join("session.txt"), s);
+}
+
+void MainWindow::OnDestroy() {
+    edit_.Cancel();
+    KillTimer(hwnd_, kJobTimer);
+    KillTimer(hwnd_, kClearJobsTimer);
+    KillTimer(hwnd_, kDrivesTimer);
+    // Thứ tự: job (huỷ thao tác đang chạy) → tab → VirtualFS → icon → runner → host.
+    jobs_.reset();
+    tabs_.reset();
+    vfs_.reset();
+    icons_.reset();
+    runner_.reset();
+    host_.Detach();
+    PostQuitMessage(0);
+}
+
+void MainWindow::ApplyTheme() {
+    theme_ = MakeTheme(SystemPrefersDark());
+    const BOOL dark = theme_.dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::RecreateEditFont() {
+    if (editFont_) DeleteObject(editFont_);
+    editFont_ = CreateFontW(-MulDiv(13, static_cast<int>(dpi_), 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH, L"Segoe UI");
+}
+
+void MainWindow::OnDpiChanged(UINT dpi, const RECT* suggested) {
+    dpi_ = dpi;
+    edit_.Cancel();
+    RecreateEditFont();
+    renderer_.SetDpi(static_cast<float>(dpi));
+    if (icons_) icons_->Clear();
+    if (suggested)
+        SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                     suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+RECT MainWindow::ToPx(const D2D1_RECT_F& r) const {
+    const float s = Scale();
+    return RECT{static_cast<LONG>(r.left * s), static_cast<LONG>(r.top * s), static_cast<LONG>(r.right * s),
+                static_cast<LONG>(r.bottom * s)};
+}
+
+POINT MainWindow::ToScreen(float x, float y) const {
+    POINT p{static_cast<LONG>(x * Scale()), static_cast<LONG>(y * Scale())};
+    ClientToScreen(hwnd_, &p);
+    return p;
+}
+
+std::wstring MainWindow::DisplayName(std::string_view name, bool isDirectory) const {
+    std::wstring w = win32::Widen(name);
+    if (showExtensions_ || isDirectory) return w;
+    const size_t dot = w.rfind(L'.');
+    return dot == std::wstring::npos || dot == 0 ? w : w.substr(0, dot);
+}
+
+// ---------------------------------------------------------------------------
+// Khung cửa sổ tự vẽ: tab nằm trên thanh tiêu đề
+// ---------------------------------------------------------------------------
+
+int MainWindow::ResizeBorderPx() const {
+    return GetSystemMetricsForDpi(SM_CYFRAME, dpi_) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi_);
+}
+
+// Giữ viền trái/phải/dưới chuẩn của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11),
+// chỉ bỏ thanh tiêu đề: vùng client kéo lên tới mép trên cửa sổ.
+LRESULT MainWindow::OnNcCalcSize(WPARAM wp, LPARAM lp) {
+    if (!wp) return DefWindowProcW(hwnd_, WM_NCCALCSIZE, wp, lp);
+    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+    const LONG originalTop = params->rgrc[0].top;
+    const LRESULT r = DefWindowProcW(hwnd_, WM_NCCALCSIZE, wp, lp);
+    if (r != 0) return r;
+    params->rgrc[0].top = originalTop;
+    // Khi phóng to, Windows đặt cửa sổ tràn ra ngoài màn hình đúng bằng độ dày viền.
+    if (IsZoomed(hwnd_)) params->rgrc[0].top += ResizeBorderPx();
+    return 0;
+}
+
+LRESULT MainWindow::OnNcHitTest(LPARAM lp) {
+    // Viền trái/phải/dưới do Windows xử lý.
+    const LRESULT def = DefWindowProcW(hwnd_, WM_NCHITTEST, 0, lp);
+    if (def != HTCLIENT) return def;
+
+    POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    ScreenToClient(hwnd_, &pt);
+    // Viền trên (đã bị gộp vào client) — kéo để đổi chiều cao.
+    if (!IsZoomed(hwnd_) && pt.y < ResizeBorderPx()) {
+        RECT rc;
+        GetClientRect(hwnd_, &rc);
+        const int corner = ResizeBorderPx() * 2;
+        if (pt.x < corner) return HTTOPLEFT;
+        if (pt.x >= rc.right - corner) return HTTOPRIGHT;
+        return HTTOP;
+    }
+
+    const float x = static_cast<float>(pt.x) / Scale();
+    const float y = static_cast<float>(pt.y) / Scale();
+    if (y >= kTitleHeight || !tabs_) return HTCLIENT;
+    ComputeLayout();
+    switch (HitTest(x, y).kind) {
+    case HitKind::CaptionMin: return HTMINBUTTON;
+    case HitKind::CaptionMax: return HTMAXBUTTON;   // Windows 11 hiện Snap Layouts khi rê chuột
+    case HitKind::CaptionClose: return HTCLOSE;
+    case HitKind::Caption: return HTCAPTION;        // kéo cửa sổ, nháy đúp để phóng to, chuột phải: menu hệ thống
+    default: return HTCLIENT;                       // tab, nút "+", nút panel
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window proc
+// ---------------------------------------------------------------------------
+
+LRESULT CALLBACK MainWindow::StaticProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    MainWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        self = static_cast<MainWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        self->hwnd_ = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    return self ? self->Proc(msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
+    LRESULT shellResult = 0;
+    if (HandleShellMenuMessage(msg, wp, lp, &shellResult)) return shellResult;
+
+    const auto dipX = [&] { return static_cast<float>(GET_X_LPARAM(lp)) / Scale(); };
+    const auto dipY = [&] { return static_cast<float>(GET_Y_LPARAM(lp)) / Scale(); };
+    const auto screenToDip = [&](float& x, float& y) {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd_, &p);
+        x = static_cast<float>(p.x) / Scale();
+        y = static_cast<float>(p.y) / Scale();
+    };
+    const auto isCaptionButton = [](WPARAM ht) { return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE; };
+
+    switch (msg) {
+    case WM_CREATE:
+        OnCreated();
+        return 0;
+    case WM_CLOSE:
+        if (OnClose()) DestroyWindow(hwnd_);
+        return 0;
+    case WM_DESTROY:
+        OnDestroy();
+        return 0;
+
+    // --- Khung cửa sổ ---
+    case WM_NCCALCSIZE:
+        return OnNcCalcSize(wp, lp);
+    case WM_NCHITTEST:
+        return OnNcHitTest(lp);
+    case WM_ACTIVATE:
+        windowActive_ = LOWORD(wp) != WA_INACTIVE;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    case WM_NCMOUSEMOVE: {
+        if (!trackingNcMouse_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd_, 0};
+            trackingNcMouse_ = TrackMouseEvent(&tme) != FALSE;
+        }
+        float x, y;
+        screenToDip(x, y);
+        if (tabs_) {
+            ComputeLayout();
+            SetHover(HitTest(x, y));
+        }
+        break;   // để Windows 11 xử lý Snap Layouts trên nút phóng to
+    }
+    case WM_NCMOUSELEAVE:
+        trackingNcMouse_ = false;
+        captionPressed_ = 0;
+        if (hover_.kind == HitKind::CaptionMin || hover_.kind == HitKind::CaptionMax ||
+            hover_.kind == HitKind::CaptionClose || hover_.kind == HitKind::Caption)
+            SetHover(Hit{});
+        break;
+    case WM_NCLBUTTONDOWN:
+        if (isCaptionButton(wp)) {
+            captionPressed_ = wp;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONUP:
+        if (isCaptionButton(wp)) {
+            const WPARAM pressed = captionPressed_;
+            captionPressed_ = 0;
+            if (pressed == wp) {
+                if (wp == HTMINBUTTON) ShowWindow(hwnd_, SW_MINIMIZE);
+                else if (wp == HTMAXBUTTON) ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+                else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && OnSetCursor()) return TRUE;
+        break;
+
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd_, &ps);
+        Paint();
+        EndPaint(hwnd_, &ps);
+        return 0;
+    }
+    case WM_SIZE:
+        renderer_.Resize(LOWORD(lp), HIWORD(lp));
+        edit_.Cancel();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_DPICHANGED:
+        OnDpiChanged(HIWORD(wp), reinterpret_cast<const RECT*>(lp));
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lp);
+        info->ptMinTrackSize = POINT{static_cast<LONG>(720 * Scale()), static_cast<LONG>(420 * Scale())};
+        return 0;
+    }
+    case WM_SETTINGCHANGE:
+        if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) ApplyTheme();
+        break;
+    case WM_DEVICECHANGE:
+        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) ReloadPlaces();   // cắm/rút USB
+        break;
+    case WM_TIMER:
+        if (wp == kJobTimer) InvalidateRect(hwnd_, nullptr, FALSE);
+        if (wp == kDrivesTimer) ReloadPlaces();
+        if (wp == kClearJobsTimer) {
+            KillTimer(hwnd_, kClearJobsTimer);
+            clearTimer_ = false;
+            if (jobs_ && !jobs_->HasActiveJobs()) jobs_->ClearFinished();
+        }
+        return 0;
+    case Win32AppHost::kDispatchMessage:
+        host_.Dispatch();
+        return 0;
+    case Win32AppHost::kRenderMessage:
+        host_.OnRenderMessage();
+        return 0;
+    case WM_COPYDATA: {
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        for (const auto& p : SingleInstance::DecodePaths(*data)) NewTab(ActiveSide(), ParseUserPath(p), true);
+        return TRUE;
+    }
+
+    // --- Chuột ---
+    case WM_LBUTTONDOWN:
+        OnLButtonDown(dipX(), dipY(), wp);
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        OnLButtonDblClk(dipX(), dipY());
+        return 0;
+    case WM_LBUTTONUP:
+        OnLButtonUp();
+        return 0;
+    case WM_MOUSEMOVE:
+        if (!trackingMouse_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            trackingMouse_ = TrackMouseEvent(&tme) != FALSE;
+        }
+        OnMouseMove(dipX(), dipY());
+        return 0;
+    case WM_MOUSELEAVE:
+        trackingMouse_ = false;
+        if (hover_.kind != HitKind::None && hover_.kind != HitKind::CaptionMin &&
+            hover_.kind != HitKind::CaptionMax && hover_.kind != HitKind::CaptionClose)
+            SetHover(Hit{});
+        return 0;
+    case WM_RBUTTONUP:
+        OnRButtonUp(dipX(), dipY());
+        return 0;
+    case WM_MBUTTONUP:
+        OnMButtonUp(dipX(), dipY());
+        return 0;
+    case WM_XBUTTONUP:   // nút Back/Forward bên hông chuột
+        OnXButtonUp(GET_XBUTTON_WPARAM(wp) == XBUTTON2, dipX(), dipY());
+        return TRUE;
+    case WM_APPCOMMAND: {   // phím Back/Forward trên bàn phím, chuột gửi qua driver
+        const int cmd = GET_APPCOMMAND_LPARAM(lp);
+        if (cmd == APPCOMMAND_BROWSER_BACKWARD || cmd == APPCOMMAND_BROWSER_FORWARD) {
+            if (const TabState* tab = tabs_ ? ActiveTab() : nullptr) {
+                if (cmd == APPCOMMAND_BROWSER_BACKWARD) tabs_->GoBack(tab->id);
+                else tabs_->GoForward(tab->id);
+            }
+            return TRUE;
+        }
+        break;
+    }
+    case WM_MOUSEWHEEL: {
+        float x, y;
+        screenToDip(x, y);
+        OnMouseWheel(GET_WHEEL_DELTA_WPARAM(wp), x, y);
+        return 0;
+    }
+    case WM_CONTEXTMENU:
+        if (lp == static_cast<LPARAM>(-1)) {   // phím Menu / Shift+F10: menu tại mục đang focus
+            const TabState* tab = ActiveTab();
+            if (!tab) return 0;
+            ComputeLayout();
+            D2D1_RECT_F r = layout_[static_cast<int>(ActiveSide())].list;
+            if (tab->selection.focus) {
+                if (auto row = RowOfEntry(*tab, *tab->selection.focus)) {
+                    EnsureVisible(ActiveSide(), *row);
+                    ComputeLayout();
+                    r = ItemRect(ActiveSide(), *row);
+                }
+            }
+            const POINT pt = ToScreen(r.left + 40, r.bottom);
+            if (SelectedPaths(*tab).empty()) ShowBackgroundMenu(pt);
+            else ShowItemMenu(pt);
+            return 0;
+        }
+        break;   // chuột phải trên thanh tiêu đề: menu hệ thống của Windows
+
+    // --- Bàn phím ---
+    case WM_KEYDOWN:
+        if (OnKeyDown(static_cast<UINT>(wp), false)) return 0;
+        break;
+    case WM_SYSKEYDOWN:
+        if (OnKeyDown(static_cast<UINT>(wp), true)) return 0;
+        break;
+    case WM_CHAR:
+        OnChar(static_cast<wchar_t>(wp));
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------------------
+// Tra cứu
+// ---------------------------------------------------------------------------
+
+const TabState* MainWindow::ActiveTab(PaneSide side) const {
+    if (!tabs_) return nullptr;
+    const PaneState& pane = tabs_->State().Pane(side);
+    if (pane.tabs.empty()) return nullptr;
+    return &pane.tabs[std::min(pane.activeTab, pane.tabs.size() - 1)];
+}
+
+std::optional<size_t> MainWindow::RowOfEntry(const TabState& tab, uint32_t entry) const {
+    const auto& order = tab.view.order;
+    auto it = std::find(order.begin(), order.end(), entry);
+    if (it == order.end()) return std::nullopt;
+    return static_cast<size_t>(it - order.begin());
+}
+
+Path MainWindow::EntryPath(const TabState& tab, uint32_t entry) const {
+    const DirectorySnapshot& s = *tab.view.snapshot;
+    return tab.currentPath.Join(s.Name(s.entries[entry]));
+}
+
+std::vector<Path> MainWindow::SelectedPaths(const TabState& tab) const {
+    std::vector<Path> out;
+    if (!tab.view.snapshot) return out;
+    const auto& entries = tab.selection.entries;
+    if (!entries.empty()) {
+        for (uint32_t e : entries)
+            if (e < tab.view.snapshot->entries.size()) out.push_back(EntryPath(tab, e));
+    } else if (tab.selection.focus && *tab.selection.focus < tab.view.snapshot->entries.size()) {
+        out.push_back(EntryPath(tab, *tab.selection.focus));
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Chuột
+// ---------------------------------------------------------------------------
+
+void MainWindow::SetHover(const Hit& hit) {
+    if (hit == hover_) return;
+    hover_ = hit;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool MainWindow::OnSetCursor() {
+    if (!tabs_) return false;
+    if (columnDrag_ || hover_.kind == HitKind::HeaderDivider) {
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+        return true;
+    }
+    return false;
+}
+
+void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
+    if (!tabs_) return;
+    SetFocus(hwnd_);
+    ComputeLayout();
+    const Hit hit = HitTest(x, y);
+    const bool ctrl = (keys & MK_CONTROL) != 0;
+    const bool shift = (keys & MK_SHIFT) != 0;
+    const TabState* paneTab = ActiveTab(hit.pane);
+
+    switch (hit.kind) {
+    case HitKind::Tab:
+        tabs_->ActivateTab(hit.id);
+        break;
+    case HitKind::TabClose:
+        tabs_->CloseTab(hit.id);
+        break;
+    case HitKind::NewTab:
+        NewTab(hit.pane, paneTab ? paneTab->currentPath : env_.HomeDirectory(), true);
+        break;
+    case HitKind::DualToggle:
+        ToggleDualPane();
+        break;
+    case HitKind::Toolbar:
+        for (const ToolButton& b : tools_)
+            if (static_cast<size_t>(b.command) == hit.index && b.enabled) RunTool(b.command, b.rect);
+        break;
+    case HitKind::Sidebar:
+        NavigateActive(sidebarItems_[hit.index].path);
+        break;
+    case HitKind::NavBack:
+        ActivatePane(hit.pane);
+        if (paneTab) tabs_->GoBack(paneTab->id);
+        break;
+    case HitKind::NavForward:
+        ActivatePane(hit.pane);
+        if (paneTab) tabs_->GoForward(paneTab->id);
+        break;
+    case HitKind::NavUp:
+        ActivatePane(hit.pane);
+        if (paneTab) tabs_->GoUp(paneTab->id);
+        break;
+    case HitKind::NavRefresh:
+        ActivatePane(hit.pane);
+        if (paneTab) tabs_->Refresh(paneTab->id);
+        break;
+    case HitKind::PathBar:
+        ActivatePane(hit.pane);
+        BeginEditPath(hit.pane);
+        break;
+    case HitKind::HeaderDivider:
+        columnDrag_ = ColumnDrag{static_cast<int>(hit.index), x, colWidth_[hit.index]};
+        SetCapture(hwnd_);
+        break;
+    case HitKind::Header: {
+        ActivatePane(hit.pane);
+        if (!paneTab) break;
+        const SortColumn col = hit.index == 0 ? SortColumn::Name : hit.index == 1 ? SortColumn::Size : SortColumn::Modified;
+        SortSpec s = paneTab->sort;
+        if (s.column == col) s.descending = !s.descending;
+        else {
+            s.column = col;
+            s.descending = col != SortColumn::Name;   // kích thước / ngày: lớn và mới nhất trước
+        }
+        tabs_->SetSort(paneTab->id, s);
+        break;
+    }
+    case HitKind::Item:
+        ActivatePane(hit.pane);
+        SelectRow(hit.pane, hit.index, ctrl, shift);
+        break;
+    case HitKind::ListEmpty:
+        ActivatePane(hit.pane);
+        if (!ctrl && !shift) ClearSelection();
+        break;
+    case HitKind::ScrollBar: {
+        ActivatePane(hit.pane);
+        const PaneLayout& L = layout_[static_cast<int>(hit.pane)];
+        scrollDrag_ = hit.pane;
+        if (L.rowMajor) {
+            const bool onThumb = y >= L.scrollThumb.top && y < L.scrollThumb.bottom;
+            scrollDragGrab_ = onThumb ? y - L.scrollThumb.top : (L.scrollThumb.bottom - L.scrollThumb.top) / 2;
+        } else {
+            const bool onThumb = x >= L.scrollThumb.left && x < L.scrollThumb.right;
+            scrollDragGrab_ = onThumb ? x - L.scrollThumb.left : (L.scrollThumb.right - L.scrollThumb.left) / 2;
+        }
+        SetCapture(hwnd_);
+        DragScroll(x, y);
+        break;
+    }
+    case HitKind::BannerParent:
+        if (paneTab) tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::GoToParent);
+        break;
+    case HitKind::BannerClose:
+        if (paneTab) {
+            if (paneTab->lost) tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::CloseTab);
+            else dismissedError_[paneTab->id] = paneTab->pendingGeneration;
+        }
+        break;
+    case HitKind::JobPause:
+        for (const auto& j : jobSnapshot_)
+            if (j.id == hit.id) j.state == JobState::Paused ? jobs_->Resume(j.id) : jobs_->Pause(j.id);
+        break;
+    case HitKind::JobCancel:
+        for (const auto& j : jobSnapshot_)
+            if (j.id == hit.id) IsFinished(j.state) ? jobs_->ClearFinished() : jobs_->Cancel(j.id);
+        break;
+    case HitKind::Pane:
+        ActivatePane(hit.pane);
+        break;
+    default:
+        break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::OnLButtonUp() {
+    if (scrollDrag_ || columnDrag_) {
+        scrollDrag_.reset();
+        columnDrag_.reset();
+        ReleaseCapture();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void MainWindow::OnLButtonDblClk(float x, float y) {
+    if (!tabs_) return;
+    ComputeLayout();
+    const Hit hit = HitTest(x, y);
+    if (hit.kind == HitKind::Item) OpenRow(hit.pane, hit.index);
+    else if (hit.kind == HitKind::HeaderDivider) AutoFitColumn(static_cast<int>(hit.index));
+}
+
+void MainWindow::OnMouseMove(float x, float y) {
+    if (!tabs_) return;
+    if (columnDrag_) {
+        const int c = columnDrag_->column;
+        colWidth_[c] = std::max(MinColumnWidth(c), columnDrag_->startWidth + (x - columnDrag_->startX));
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (scrollDrag_) {
+        DragScroll(x, y);
+        return;
+    }
+    ComputeLayout();
+    SetHover(HitTest(x, y));
+}
+
+void MainWindow::DragScroll(float x, float y) {
+    const PaneSide side = *scrollDrag_;
+    if (!ActiveTab(side)) return;
+    const PaneLayout& L = layout_[static_cast<int>(side)];
+    if (L.lineCount <= L.visibleLines) return;
+    float t;
+    if (L.rowMajor) {
+        const float travel = (L.list.bottom - L.list.top) - (L.scrollThumb.bottom - L.scrollThumb.top);
+        t = travel > 0 ? (y - scrollDragGrab_ - L.list.top) / travel : 0;
+    } else {
+        const float travel = (L.list.right - L.list.left) - (L.scrollThumb.right - L.scrollThumb.left);
+        t = travel > 0 ? (x - scrollDragGrab_ - L.list.left) / travel : 0;
+    }
+    t = std::clamp(t, 0.0f, 1.0f);
+    ScrollTo(side, static_cast<long>(t * static_cast<float>(L.lineCount - L.visibleLines) + 0.5f));
+}
+
+void MainWindow::OnRButtonUp(float x, float y) {
+    if (!tabs_) return;
+    ComputeLayout();
+    const Hit hit = HitTest(x, y);
+    const POINT pt = ToScreen(x, y);
+    switch (hit.kind) {
+    case HitKind::Sidebar:
+        ShowSidebarMenu(hit.index, pt);
+        return;
+    case HitKind::NavBack:
+    case HitKind::NavForward: {
+        // Menu lịch sử: chọn để nhảy thẳng tới thư mục đó.
+        const PaneLayout& L = layout_[static_cast<int>(hit.pane)];
+        const D2D1_RECT_F& b = hit.kind == HitKind::NavBack ? L.navBack : L.navForward;
+        ShowHistoryMenu(hit.pane, hit.kind == HitKind::NavBack, ToScreen(b.left, b.bottom));
+        return;
+    }
+    case HitKind::Item:
+    case HitKind::ListEmpty:
+        break;
+    default:
+        return;
+    }
+    ActivatePane(hit.pane);
+    const TabState* tab = ActiveTab(hit.pane);
+    if (!tab) return;
+    if (hit.kind == HitKind::Item) {
+        const uint32_t entry = tab->view.order[hit.index];
+        const auto& sel = tab->selection.entries;
+        if (!std::binary_search(sel.begin(), sel.end(), entry)) SelectRow(hit.pane, hit.index, false, false);
+        ShowItemMenu(pt);
+    } else {
+        ClearSelection();
+        ShowBackgroundMenu(pt);
+    }
+}
+
+void MainWindow::OnMButtonUp(float x, float y) {
+    if (!tabs_) return;
+    ComputeLayout();
+    const Hit hit = HitTest(x, y);
+    if (hit.kind == HitKind::Tab || hit.kind == HitKind::TabClose) tabs_->CloseTab(hit.id);
+    else if (hit.kind == HitKind::Item) OpenRow(hit.pane, hit.index, true);   // chuột giữa: mở thư mục ở tab mới
+    else if (hit.kind == HitKind::Sidebar) NewTab(ActiveSide(), sidebarItems_[hit.index].path, false);
+}
+
+void MainWindow::OnXButtonUp(bool forward, float x, float y) {
+    if (!tabs_) return;
+    ComputeLayout();
+    // Panel dưới con trỏ (nếu đang ở trong một panel), ngược lại panel đang hoạt động.
+    PaneSide side = ActiveSide();
+    const Hit hit = HitTest(x, y);
+    if (hit.kind != HitKind::None && layout_[static_cast<int>(hit.pane)].visible &&
+        x >= layout_[static_cast<int>(hit.pane)].bounds.left && x < layout_[static_cast<int>(hit.pane)].bounds.right &&
+        y >= layout_[static_cast<int>(hit.pane)].bounds.top)
+        side = hit.pane;
+    ActivatePane(side);
+    if (const TabState* tab = ActiveTab(side)) {
+        if (forward) tabs_->GoForward(tab->id);
+        else tabs_->GoBack(tab->id);
+    }
+}
+
+void MainWindow::OnMouseWheel(int delta, float x, float y) {
+    if (!tabs_) return;
+    ComputeLayout();
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+
+    if (showSidebar_ && x < sidebarArea_.right && y >= sidebarArea_.top && y < sidebarArea_.bottom) {
+        sidebarScroll_ -= static_cast<float>(delta) / WHEEL_DELTA * 3 * 30;   // ComputeLayout sẽ kẹp lại
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    const Hit hit = HitTest(x, y);
+    if (hit.kind == HitKind::None || hit.kind == HitKind::Caption || hit.kind == HitKind::Toolbar ||
+        hit.kind == HitKind::Preview)
+        return;
+    if (!ActiveTab(hit.pane)) return;
+    const PaneLayout& L = layout_[static_cast<int>(hit.pane)];
+    long step;
+    switch (L.mode) {
+    case ViewMode::Details:
+    case ViewMode::SmallIcons: step = static_cast<long>(lines == WHEEL_PAGESCROLL ? L.visibleLines : lines); break;
+    default: step = 1; break;   // biểu tượng lớn: một hàng; danh sách: một cột
+    }
+    ScrollTo(hit.pane, static_cast<long>(L.topLine) - delta * step / WHEEL_DELTA);
+}
+
+// ---------------------------------------------------------------------------
+// Bàn phím
+// ---------------------------------------------------------------------------
+
+bool MainWindow::OnKeyDown(UINT vk, bool alt) {
+    if (!tabs_) return false;
+    const bool ctrl = KeyDown(VK_CONTROL);
+    const bool shift = KeyDown(VK_SHIFT);
+    const TabState* tab = ActiveTab();
+    ComputeLayout();
+    const PaneLayout& L = layout_[static_cast<int>(ActiveSide())];
+    const long perLine = static_cast<long>(L.perLine);
+    const long page = std::max(1L, static_cast<long>(L.visibleLines) - (L.rowMajor ? 1 : 0)) * perLine;
+
+    if (alt) {
+        if (vk == 'P') {
+            TogglePreview();
+            return true;
+        }
+        if (!tab) return false;
+        switch (vk) {
+        case VK_LEFT: tabs_->GoBack(tab->id); return true;
+        case VK_RIGHT: tabs_->GoForward(tab->id); return true;
+        case VK_UP: tabs_->GoUp(tab->id); return true;
+        default: return false;   // Alt+F4... để Windows xử lý
+        }
+    }
+
+    switch (vk) {
+    case VK_UP: MoveFocus(L.rowMajor ? -perLine : -1, shift); return true;
+    case VK_DOWN: MoveFocus(L.rowMajor ? perLine : 1, shift); return true;
+    case VK_LEFT:
+    case VK_RIGHT: {
+        const long dir = vk == VK_LEFT ? -1 : 1;
+        if (L.mode == ViewMode::Details) {
+            if (dualPane_) ActivatePane(vk == VK_LEFT ? PaneSide::Left : PaneSide::Right);
+        } else {
+            MoveFocus(L.rowMajor ? dir : dir * perLine, shift);
+        }
+        return true;
+    }
+    case VK_PRIOR: MoveFocus(-page, shift); return true;
+    case VK_NEXT: MoveFocus(page, shift); return true;
+    case VK_HOME: MoveFocus(-0x7FFFFFFF, shift); return true;
+    case VK_END: MoveFocus(0x7FFFFFFF, shift); return true;
+    case VK_RETURN: OpenFocused(); return true;
+    case VK_BACK: if (tab) tabs_->GoUp(tab->id); return true;
+    case VK_BROWSER_BACK: if (tab) tabs_->GoBack(tab->id); return true;
+    case VK_BROWSER_FORWARD: if (tab) tabs_->GoForward(tab->id); return true;
+    case VK_TAB:
+        if (ctrl) NextTab(shift ? -1 : 1);
+        else if (dualPane_) ActivatePane(Other(ActiveSide()));
+        return true;
+    case VK_ESCAPE: typeAhead_.clear(); ClearSelection(); return true;
+    case VK_F2: BeginRename(); return true;
+    case VK_F4: BeginEditPath(ActiveSide()); return true;
+    case VK_F5: if (ctrl) { if (tab) tabs_->Refresh(tab->id); } else CopyOrMoveToOtherPane(false); return true;
+    case VK_F6: CopyOrMoveToOtherPane(true); return true;
+    case VK_F7: BeginNewFolder(); return true;
+    case VK_DELETE: DeleteSelected(shift); return true;
+    default: break;
+    }
+
+    if (ctrl) {
+        switch (vk) {
+        case 'A': SelectAll(); return true;
+        case 'B': ToggleSidebar(); return true;
+        case 'C': ClipboardCopy(false); return true;
+        case 'X': ClipboardCopy(true); return true;
+        case 'V': ClipboardPaste(); return true;
+        case 'T': NewTab(ActiveSide(), tab ? tab->currentPath : env_.HomeDirectory(), true); return true;
+        case 'W': CloseActiveTab(); return true;
+        case 'R': if (tab) tabs_->Refresh(tab->id); return true;
+        case 'H': ToggleHidden(); return true;
+        case 'L': BeginEditPath(ActiveSide()); return true;
+        case 'N': if (shift) BeginNewFolder(); return true;
+        case VK_OEM_5: ToggleDualPane(); return true;   // Ctrl + phím gạch chéo ngược
+        // Ctrl+Shift+1..4: kiểu xem (giống Explorer: biểu tượng lớn, nhỏ, danh sách, chi tiết)
+        case '1': if (shift) SetViewMode(ViewMode::LargeIcons); return shift;
+        case '2': if (shift) SetViewMode(ViewMode::SmallIcons); return shift;
+        case '3': if (shift) SetViewMode(ViewMode::List); return shift;
+        case '4': if (shift) SetViewMode(ViewMode::Details); return shift;
+        default: break;
+        }
+    }
+    return false;
+}
+
+void MainWindow::OnChar(wchar_t ch) {
+    if (!tabs_ || ch < 32 || KeyDown(VK_CONTROL)) return;
+    const TabState* tab = ActiveTab();
+    if (!tab || !tab->view.snapshot) return;
+
+    // Gõ để nhảy tới tên bắt đầu bằng chuỗi vừa gõ (reset sau 1 giây).
+    const ULONGLONG now = GetTickCount64();
+    if (now - typeAheadTick_ > 1000) typeAhead_.clear();
+    typeAheadTick_ = now;
+    typeAhead_.push_back(static_cast<wchar_t>(std::towlower(ch)));
+
+    const DirectoryView& v = tab->view;
+    const size_t rows = v.RowCount();
+    size_t start = 0;
+    if (tab->selection.focus)
+        if (auto r = RowOfEntry(*tab, *tab->selection.focus)) start = typeAhead_.size() == 1 ? *r + 1 : *r;
+    for (size_t i = 0; i < rows; ++i) {
+        const size_t row = (start + i) % rows;
+        std::wstring name = win32::Widen(v.RowName(row));
+        if (name.size() < typeAhead_.size()) continue;
+        bool match = true;
+        for (size_t k = 0; k < typeAhead_.size() && match; ++k)
+            match = std::towlower(name[k]) == typeAhead_[k];
+        if (match) {
+            SetFocusRow(ActiveSide(), row, false);
+            break;
+        }
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// Chọn / cuộn
+// ---------------------------------------------------------------------------
+
+void MainWindow::ActivatePane(PaneSide side) {
+    if (!dualPane_ && side == PaneSide::Right) return;
+    if (tabs_->State().activePane != side) tabs_->SetActivePane(side);
+}
+
+void MainWindow::SelectRow(PaneSide side, size_t row, bool ctrl, bool shift) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab || row >= tab->view.RowCount()) return;
+    if (shift) {
+        SetFocusRow(side, row, true);
+        return;
+    }
+    const uint32_t entry = tab->view.order[row];
+    Selection sel;
+    if (ctrl) {
+        sel.entries = tab->selection.entries;
+        auto it = std::lower_bound(sel.entries.begin(), sel.entries.end(), entry);
+        if (it != sel.entries.end() && *it == entry) sel.entries.erase(it);
+        else sel.entries.insert(it, entry);
+    } else {
+        sel.entries = {entry};
+    }
+    sel.anchor = entry;
+    sel.focus = entry;
+    tabs_->SetSelection(tab->id, std::move(sel));
+}
+
+void MainWindow::SetFocusRow(PaneSide side, size_t row, bool extend) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab || row >= tab->view.RowCount()) return;
+    const uint32_t entry = tab->view.order[row];
+    Selection sel;
+    std::optional<size_t> anchorRow;
+    if (extend && tab->selection.anchor) anchorRow = RowOfEntry(*tab, *tab->selection.anchor);
+    if (anchorRow) {
+        const size_t a = std::min(*anchorRow, row), b = std::max(*anchorRow, row);
+        for (size_t r = a; r <= b; ++r) sel.entries.push_back(tab->view.order[r]);
+        std::sort(sel.entries.begin(), sel.entries.end());
+        sel.anchor = tab->selection.anchor;
+    } else {
+        sel.entries = {entry};
+        sel.anchor = entry;
+    }
+    sel.focus = entry;
+    tabs_->SetSelection(tab->id, std::move(sel));
+    EnsureVisible(side, row);
+}
+
+void MainWindow::MoveFocus(long delta, bool extend) {
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    const size_t rows = tab->view.RowCount();
+    if (rows == 0) return;
+    long current = -1;
+    if (tab->selection.focus)
+        if (auto r = RowOfEntry(*tab, *tab->selection.focus)) current = static_cast<long>(*r);
+    long target;
+    if (current < 0) target = delta > 0 ? 0 : static_cast<long>(rows) - 1;
+    else target = static_cast<long>(std::clamp<long long>(static_cast<long long>(current) + delta, 0,
+                                                          static_cast<long long>(rows) - 1));
+    SetFocusRow(ActiveSide(), static_cast<size_t>(target), extend);
+}
+
+void MainWindow::SelectAll() {
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    Selection sel;
+    sel.entries = tab->view.order;
+    std::sort(sel.entries.begin(), sel.entries.end());
+    sel.anchor = tab->selection.anchor;
+    sel.focus = tab->selection.focus;
+    tabs_->SetSelection(tab->id, std::move(sel));
+}
+
+void MainWindow::ClearSelection() {
+    const TabState* tab = ActiveTab();
+    if (!tab || tab->selection.entries.empty()) return;
+    Selection sel;
+    sel.focus = tab->selection.focus;
+    sel.anchor = tab->selection.focus;
+    tabs_->SetSelection(tab->id, std::move(sel));
+}
+
+void MainWindow::ScrollTo(PaneSide side, long topLine) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab) return;
+    ComputeLayout();
+    const PaneLayout& L = layout_[static_cast<int>(side)];
+    const long maxTop = L.lineCount > L.visibleLines ? static_cast<long>(L.lineCount - L.visibleLines) : 0;
+    tabs_->SetScrollTop(tab->id, static_cast<uint32_t>(std::clamp(topLine, 0L, maxTop)));
+}
+
+void MainWindow::EnsureVisible(PaneSide side, size_t row) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab) return;
+    ComputeLayout();
+    const PaneLayout& L = layout_[static_cast<int>(side)];
+    const size_t line = row / L.perLine;
+    if (line < L.topLine) ScrollTo(side, static_cast<long>(line));
+    else if (line >= L.topLine + L.visibleLines) ScrollTo(side, static_cast<long>(line + 1 - L.visibleLines));
+}
+
+// ---------------------------------------------------------------------------
+// Lệnh
+// ---------------------------------------------------------------------------
+
+void MainWindow::NavigateActive(const Path& path) {
+    if (path.Empty()) return;
+    const TabState* tab = ActiveTab();
+    if (tab) tabs_->Navigate(tab->id, path);
+    else NewTab(ActiveSide(), path, true);
+}
+
+void MainWindow::OpenRow(PaneSide side, size_t row, bool inNewTab) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab || row >= tab->view.RowCount()) return;
+    const uint32_t entry = tab->view.order[row];
+    const FileEntry& e = tab->view.snapshot->entries[entry];
+    const Path path = EntryPath(*tab, entry);
+    if (e.IsDirectory()) {
+        if (inNewTab) NewTab(side, path, false);
+        else tabs_->Navigate(tab->id, path);
+        return;
+    }
+    if (inNewTab) return;
+    // Mở bằng ứng dụng mặc định trên luồng nền (Shell có thể chậm với file trên mạng).
+    HWND owner = hwnd_;
+    runner_->Post([path, owner] {
+        const std::wstring file = win32::ToShellPath(path);
+        const std::wstring dir = path.Parent() ? win32::ToShellPath(*path.Parent()) : std::wstring();
+        SHELLEXECUTEINFOW info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST;
+        info.hwnd = owner;
+        info.lpFile = file.c_str();
+        info.lpDirectory = dir.empty() ? nullptr : dir.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&info);
+    });
+}
+
+void MainWindow::OpenFocused() {
+    const TabState* tab = ActiveTab();
+    if (!tab || !tab->selection.focus) return;
+    if (auto row = RowOfEntry(*tab, *tab->selection.focus)) OpenRow(ActiveSide(), *row);
+}
+
+void MainWindow::CopyOrMoveToOtherPane(bool move) {
+    // Một panel: F5/F6 mở panel thứ hai để người dùng chọn nơi đến.
+    if (!dualPane_) {
+        ToggleDualPane();
+        return;
+    }
+    const TabState* src = ActiveTab();
+    const TabState* dst = ActiveTab(Other(ActiveSide()));
+    if (!src || !dst || dst->currentPath.Empty()) return;
+    std::vector<Path> sources = SelectedPaths(*src);
+    if (sources.empty()) return;
+    if (move && dst->currentPath == src->currentPath) return;
+
+    const std::wstring what = sources.size() == 1 ? L"\"" + TabTitle(sources[0]) + L"\""
+                                                  : std::to_wstring(sources.size()) + L" mục";
+    const std::wstring verb = move ? L"Di chuyển" : L"Copy";
+    if (!Confirm(verb + L" " + what, L"Tới: " + DisplayPath(dst->currentPath), verb)) return;
+    SubmitJob(move ? JobType::Move : JobType::Copy, std::move(sources), dst->currentPath);
+}
+
+void MainWindow::DeleteSelected(bool permanent) {
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    std::vector<Path> sources = SelectedPaths(*tab);
+    if (sources.empty()) return;
+    if (permanent) {
+        const std::wstring what = sources.size() == 1 ? L"\"" + TabTitle(sources[0]) + L"\""
+                                                      : std::to_wstring(sources.size()) + L" mục";
+        if (!Confirm(L"Xoá vĩnh viễn " + what + L"?", L"Không thể hoàn tác. File sẽ không vào Thùng rác.",
+                     L"Xoá vĩnh viễn"))
+            return;
+    }
+    SubmitJob(permanent ? JobType::Delete : JobType::Trash, std::move(sources), Path());
+}
+
+void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target) {
+    JobRequest r;
+    r.type = type;
+    r.sources = std::move(sources);
+    r.targetDir = std::move(target);
+    jobs_->Submit(std::move(r));
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::BeginRename() {
+    const TabState* tab = ActiveTab();
+    if (!tab || !tab->selection.focus) return;
+    auto row = RowOfEntry(*tab, *tab->selection.focus);
+    if (!row) return;
+    const PaneSide side = ActiveSide();
+    EnsureVisible(side, *row);
+    ComputeLayout();
+    const RECT px = ToPx(NameRect(side, *row));
+
+    const uint32_t entry = *tab->selection.focus;
+    const FileEntry& e = tab->view.snapshot->entries[entry];
+    const std::wstring name = win32::Widen(tab->view.snapshot->Name(e));
+    const int selEnd = static_cast<int>(StemSelectionEnd(name, e.IsDirectory()).size());
+    const Path path = EntryPath(*tab, entry);
+    const TabId id = tab->id;
+
+    edit_.Show(hwnd_, px, name, 0, selEnd, editFont_, [this, path, name, id](const std::wstring& text) {
+        if (text.empty() || text == name) return;
+        const Utf8 newName = win32::Narrow(text);
+        runner_->Post([this, path, newName, id] {
+            auto r = fs_.Rename(path, newName);
+            std::optional<FsError> error;
+            if (!r) error = r.Error();
+            host_.PostToUI([this, error, newName, id] {
+                if (error) ShowError(L"Không đổi tên được", ErrorText(*error));
+                else ExpectSelection(id, newName);
+            });
+        });
+    });
+}
+
+void MainWindow::BeginNewFolder() {
+    const TabState* tab = ActiveTab();
+    if (!tab || tab->currentPath.Empty()) return;
+    const PaneSide side = ActiveSide();
+    ComputeLayout();
+    const PaneLayout& L = layout_[static_cast<int>(side)];
+
+    // Tên mặc định chưa có trong thư mục.
+    std::wstring name = L"Thư mục mới";
+    if (tab->view.snapshot) {
+        auto exists = [&](const std::wstring& n) {
+            const Utf8 u = win32::Narrow(n);
+            for (const auto& e : tab->view.snapshot->entries)
+                if (tab->view.snapshot->Name(e) == u) return true;
+            return false;
+        };
+        for (int i = 2; exists(name); ++i) name = L"Thư mục mới (" + std::to_wstring(i) + L")";
+    }
+    const RECT px = ToPx(D2D1::RectF(L.list.left + 28, L.list.top + 1, std::min(L.list.left + 380, L.itemsRight),
+                                     L.list.top + 27));
+    const Path dir = tab->currentPath;
+    const TabId id = tab->id;
+
+    edit_.Show(hwnd_, px, name, 0, -1, editFont_, [this, dir, id](const std::wstring& text) {
+        if (text.empty()) return;
+        const Utf8 folder = win32::Narrow(text);
+        if (folder.find_first_of("/\\:*?\"<>|") != Utf8::npos) {
+            ShowError(L"Không tạo được thư mục", L"Tên không được chứa các ký tự / \\ : * ? \" < > |");
+            return;
+        }
+        runner_->Post([this, dir, folder, id] {
+            auto r = fs_.MakeDirectory(dir.Join(folder));
+            std::optional<FsError> error;
+            if (!r) error = r.Error();
+            host_.PostToUI([this, error, folder, id] {
+                if (error) ShowError(L"Không tạo được thư mục", ErrorText(*error));
+                else ExpectSelection(id, folder);
+            });
+        });
+    });
+}
+
+void MainWindow::BeginEditPath(PaneSide side) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab) return;
+    ComputeLayout();
+    const D2D1_RECT_F box = layout_[static_cast<int>(side)].pathBox;
+    const RECT px = ToPx(D2D1::RectF(box.left + 4, box.top + 3, box.right - 4, box.bottom - 3));
+    const TabId id = tab->id;
+    edit_.Show(hwnd_, px, DisplayPath(tab->currentPath), 0, -1, editFont_, [this, id](const std::wstring& text) {
+        const Path p = ParseUserPath(text);
+        if (!p.Empty()) tabs_->Navigate(id, p);
+    });
+}
+
+void MainWindow::NewTab(PaneSide side, const Path& path, bool activate) {
+    const auto& before = tabs_->State().Pane(side);
+    const std::optional<TabId> previous =
+        before.tabs.empty() ? std::nullopt : std::optional<TabId>(before.tabs[before.activeTab].id);
+    const TabId id = tabs_->NewTab(side, path);
+    if (showHidden_) {
+        FilterSpec f;
+        f.showHidden = true;
+        tabs_->SetFilter(id, f);
+    }
+    if (activate) tabs_->ActivateTab(id);
+    else if (previous) tabs_->ActivateTab(*previous);   // mở nền: giữ tab đang xem
+    if (!dualPane_) tabs_->SetActivePane(PaneSide::Left);
+}
+
+void MainWindow::CloseActiveTab() {
+    const TabState* tab = ActiveTab();
+    if (tab && !tabs_->CloseTab(tab->id)) MessageBeep(MB_OK);
+}
+
+void MainWindow::NextTab(int direction) {
+    const PaneState& pane = tabs_->State().Pane(ActiveSide());
+    if (pane.tabs.size() < 2) return;
+    const size_t n = pane.tabs.size();
+    const size_t next = (pane.activeTab + n + static_cast<size_t>(direction + static_cast<int>(n))) % n;
+    tabs_->ActivateTab(pane.tabs[next].id);
+}
+
+void MainWindow::ToggleHidden() {
+    showHidden_ = !showHidden_;
+    std::vector<std::pair<TabId, FilterSpec>> updates;
+    for (int s = 0; s < 2; ++s)
+        for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(s)).tabs) {
+            FilterSpec f = t.filter;
+            f.showHidden = showHidden_;
+            updates.emplace_back(t.id, f);
+        }
+    for (auto& [id, f] : updates) tabs_->SetFilter(id, f);
+}
+
+void MainWindow::ToggleExtensions() {
+    showExtensions_ = !showExtensions_;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::TogglePreview() {
+    showPreview_ = !showPreview_;
+    edit_.Cancel();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::SetViewMode(ViewMode mode) {
+    if (mode == viewMode_) return;
+    edit_.Cancel();
+    viewMode_ = mode;
+    // Đơn vị cuộn đổi (hàng ↔ cột / số mục mỗi hàng): giữ mục đang focus trong tầm nhìn.
+    for (int s = 0; s < 2; ++s) {
+        const PaneSide side = static_cast<PaneSide>(s);
+        const TabState* tab = ActiveTab(side);
+        if (!tab) continue;
+        tabs_->SetScrollTop(tab->id, 0);
+        if (tab->selection.focus)
+            if (auto row = RowOfEntry(*tab, *tab->selection.focus)) EnsureVisible(side, *row);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::AutoFitColumn(int column) {
+    if (column != 0) {   // kích thước / ngày: về độ rộng mặc định
+        colWidth_[column] = column == 1 ? 96.0f : 150.0f;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    // Cột tên: vừa với tên dài nhất (đo tối đa 3000 mục để nhanh).
+    float widest = 0;
+    for (int s = 0; s < 2; ++s) {
+        const TabState* tab = layout_[s].visible ? ActiveTab(static_cast<PaneSide>(s)) : nullptr;
+        if (!tab || !tab->view.snapshot) continue;
+        const size_t n = std::min<size_t>(tab->view.RowCount(), 3000);
+        for (size_t i = 0; i < n; ++i) {
+            const FileEntry& e = tab->view.Row(i);
+            widest = std::max(widest, renderer_.MeasureText(DisplayName(tab->view.snapshot->Name(e), e.IsDirectory()),
+                                                            TextStyle::Normal));
+        }
+    }
+    if (widest > 0) colWidth_[0] = std::max(MinColumnWidth(0), widest + 40);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::RunTool(ToolCommand command, const D2D1_RECT_F& buttonRect) {
+    switch (command) {
+    case ToolCommand::NewFolder: BeginNewFolder(); break;
+    case ToolCommand::Cut: ClipboardCopy(true); break;
+    case ToolCommand::Copy: ClipboardCopy(false); break;
+    case ToolCommand::Paste: ClipboardPaste(); break;
+    case ToolCommand::Rename: BeginRename(); break;
+    case ToolCommand::Delete: DeleteSelected(KeyDown(VK_SHIFT)); break;
+    case ToolCommand::View: ShowViewMenu(ToScreen(buttonRect.left, buttonRect.bottom + 2)); break;
+    case ToolCommand::Extensions: ToggleExtensions(); break;
+    case ToolCommand::Hidden: ToggleHidden(); break;
+    case ToolCommand::Preview: TogglePreview(); break;
+    }
+}
+
+void MainWindow::ToggleDualPane() {
+    edit_.Cancel();
+    dualPane_ = !dualPane_;
+    if (dualPane_) {
+        // Lần đầu mở panel thứ hai: mở cùng thư mục với panel chính.
+        if (tabs_->State().Pane(PaneSide::Right).tabs.empty()) {
+            const TabState* left = ActiveTab(PaneSide::Left);
+            NewTab(PaneSide::Right, left ? left->currentPath : env_.HomeDirectory(), true);
+        }
+        tabs_->SetActivePane(PaneSide::Right);
+    } else {
+        tabs_->SetActivePane(PaneSide::Left);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ToggleSidebar() {
+    showSidebar_ = !showSidebar_;
+    edit_.Cancel();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::PinFolder(const Path& path) {
+    if (path.Empty() || std::find(pinned_.begin(), pinned_.end(), path) != pinned_.end()) return;
+    pinned_.push_back(path);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::UnpinFolder(const Path& path) {
+    pinned_.erase(std::remove(pinned_.begin(), pinned_.end(), path), pinned_.end());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ReloadPlaces() {
+    // Shell và ổ mạng/CD có thể chậm: lấy trên luồng nền.
+    runner_->Post([this] {
+        auto places = env_.KnownPlaces();
+        auto drives = env_.Drives();
+        host_.PostToUI([this, places = std::move(places), drives = std::move(drives)]() mutable {
+            places_ = std::move(places);
+            drives_ = std::move(drives);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
+}
+
+void MainWindow::LoadPreviewText(const Path& path) {
+    previewText_ = PreviewText{path, true, false, {}};
+    runner_->Post([this, path] {
+        std::wstring text;
+        bool binary = false;
+        ReadTextPreview(path, text, binary);
+        host_.PostToUI([this, path, text = std::move(text), binary]() mutable {
+            if (!previewText_ || !(previewText_->path == path)) return;   // đã chuyển sang mục khác
+            previewText_->loading = false;
+            previewText_->binary = binary;
+            previewText_->text = std::move(text);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
+}
+
+void MainWindow::ClipboardCopy(bool cut) {
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    const auto paths = SelectedPaths(*tab);
+    if (!paths.empty()) SetClipboardFiles(hwnd_, paths, cut);
+}
+
+void MainWindow::ClipboardPaste() {
+    const TabState* tab = ActiveTab();
+    if (!tab || tab->currentPath.Empty()) return;
+    auto files = GetClipboardFiles(hwnd_);
+    if (!files) return;
+    SubmitJob(files->cut ? JobType::Move : JobType::Copy, std::move(files->paths), tab->currentPath);
+}
+
+void MainWindow::ShowItemMenu(POINT screen) {
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    const auto paths = SelectedPaths(*tab);
+    if (paths.empty()) return;
+    ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [this](const std::wstring& verb) {
+        if (_wcsicmp(verb.c_str(), L"rename") == 0) {
+            BeginRename();
+            return true;
+        }
+        return false;
+    });
+}
+
+void MainWindow::ShowBackgroundMenu(POINT screen) {
+    const TabState* tab = ActiveTab();
+    if (!tab || tab->currentPath.Empty()) return;
+    enum : UINT { kNewFolder = 1, kPaste, kRefresh, kPin, kHidden, kDual, kExplorer, kViewBase = 100 };
+    const bool pinned = std::find(pinned_.begin(), pinned_.end(), tab->currentPath) != pinned_.end();
+    HMENU view = CreatePopupMenu();
+    const wchar_t* viewNames[4] = {L"Chi tiết", L"Danh sách", L"Biểu tượng nhỏ", L"Biểu tượng lớn"};
+    for (UINT i = 0; i < 4; ++i)
+        AppendMenuW(view, MF_STRING | (static_cast<int>(viewMode_) == static_cast<int>(i) ? MF_CHECKED : 0), kViewBase + i,
+                    viewNames[i]);
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(view), L"Xem");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kNewFolder, L"Thư mục mới\tF7");
+    AppendMenuW(menu, MF_STRING | (IsClipboardFormatAvailable(CF_HDROP) ? 0 : MF_GRAYED), kPaste, L"Dán\tCtrl+V");
+    AppendMenuW(menu, MF_STRING, kRefresh, L"Làm mới\tCtrl+R");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Bỏ ghim khỏi Truy cập nhanh" : L"Ghim vào Truy cập nhanh");
+    AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : 0), kHidden, L"Hiện file ẩn\tCtrl+H");
+    AppendMenuW(menu, MF_STRING | (dualPane_ ? MF_CHECKED : 0), kDual, L"Hai panel\tCtrl+\\");
+    AppendMenuW(menu, MF_STRING, kExplorer, L"Mở trong Explorer");
+    const UINT cmd = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);   // huỷ cả submenu
+    const Path dir = tab->currentPath;
+    if (cmd >= kViewBase && cmd < kViewBase + 4) {
+        SetViewMode(static_cast<ViewMode>(cmd - kViewBase));
+        return;
+    }
+    switch (cmd) {
+    case kNewFolder: BeginNewFolder(); break;
+    case kPaste: ClipboardPaste(); break;
+    case kRefresh: tabs_->Refresh(tab->id); break;
+    case kPin: pinned ? UnpinFolder(dir) : PinFolder(dir); break;
+    case kHidden: ToggleHidden(); break;
+    case kDual: ToggleDualPane(); break;
+    case kExplorer: {
+        const std::wstring shellDir = win32::ToShellPath(dir);
+        runner_->Post([shellDir] { ShellExecuteW(nullptr, L"explore", shellDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); });
+        break;
+    }
+    default: break;
+    }
+}
+
+void MainWindow::ShowViewMenu(POINT screen) {
+    const wchar_t* names[4] = {L"Chi tiết\tCtrl+Shift+4", L"Danh sách\tCtrl+Shift+3", L"Biểu tượng nhỏ\tCtrl+Shift+2",
+                               L"Biểu tượng lớn\tCtrl+Shift+1"};
+    HMENU menu = CreatePopupMenu();
+    for (UINT i = 0; i < 4; ++i) {
+        MENUITEMINFOW mi{};
+        mi.cbSize = sizeof(mi);
+        mi.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING;
+        mi.fType = MFT_RADIOCHECK;
+        mi.fState = static_cast<int>(viewMode_) == static_cast<int>(i) ? MFS_CHECKED : 0;
+        mi.wID = i + 1;
+        mi.dwTypeData = const_cast<wchar_t*>(names[i]);
+        InsertMenuItemW(menu, i, TRUE, &mi);
+    }
+    const UINT cmd = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    if (cmd >= 1 && cmd <= 4) SetViewMode(static_cast<ViewMode>(cmd - 1));
+}
+
+void MainWindow::ShowHistoryMenu(PaneSide side, bool back, POINT screen) {
+    const TabState* tab = ActiveTab(side);
+    if (!tab) return;
+    const auto& stack = back ? tab->backStack : tab->forwardStack;
+    if (stack.empty()) return;
+    HMENU menu = CreatePopupMenu();
+    // Mục gần nhất ở trên cùng (giống trình duyệt / Explorer).
+    const size_t count = std::min<size_t>(stack.size(), 20);
+    for (size_t i = 1; i <= count; ++i) {
+        const Path& p = stack[stack.size() - i];
+        const std::wstring label = TabTitle(p) + L"\t" + DisplayPath(p);
+        AppendMenuW(menu, MF_STRING, static_cast<UINT>(i), label.c_str());
+    }
+    ActivatePane(side);
+    const UINT steps = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    if (steps == 0) return;
+    if (back) tabs_->GoBack(tab->id, steps);
+    else tabs_->GoForward(tab->id, steps);
+}
+
+void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
+    if (index >= sidebarItems_.size()) return;
+    const SidebarItem item = sidebarItems_[index];
+    enum : UINT { kOpen = 1, kNewTab, kOtherPane, kUnpin, kExplorer };
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kOpen, L"Mở");
+    AppendMenuW(menu, MF_STRING, kNewTab, L"Mở trong tab mới");
+    AppendMenuW(menu, MF_STRING, kOtherPane, L"Mở ở panel bên kia");
+    if (item.kind == SidebarItem::Kind::Pinned) AppendMenuW(menu, MF_STRING, kUnpin, L"Bỏ ghim");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kExplorer, L"Mở trong Explorer");
+    const UINT cmd = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    switch (cmd) {
+    case kOpen: NavigateActive(item.path); break;
+    case kNewTab: NewTab(ActiveSide(), item.path, true); break;
+    case kOtherPane: {
+        if (!dualPane_) ToggleDualPane();
+        const PaneSide other = Other(ActiveSide());
+        if (const TabState* t = ActiveTab(other)) tabs_->Navigate(t->id, item.path);
+        break;
+    }
+    case kUnpin: UnpinFolder(item.path); break;
+    case kExplorer: {
+        const std::wstring dir = win32::ToShellPath(item.path);
+        runner_->Post([dir] { ShellExecuteW(nullptr, L"explore", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); });
+        break;
+    }
+    default: break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ExpectSelection(TabId tab, Utf8 name) {
+    pendingSelect_[tab] = PendingSelect{std::move(name), GetTickCount64() + 5000};
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ApplyPendingSelections() {
+    const ULONGLONG now = GetTickCount64();
+    for (auto it = pendingSelect_.begin(); it != pendingSelect_.end();) {
+        const TabState* tab = tabs_->FindTab(it->first);
+        if (!tab || now > it->second.deadline) {
+            it = pendingSelect_.erase(it);
+            continue;
+        }
+        bool done = false;
+        if (tab->view.snapshot) {
+            const DirectorySnapshot& s = *tab->view.snapshot;
+            for (size_t i = 0; i < s.entries.size(); ++i) {
+                if (s.Name(s.entries[i]) != it->second.name) continue;
+                const uint32_t entry = static_cast<uint32_t>(i);
+                Selection sel;
+                sel.entries = {entry};
+                sel.anchor = entry;
+                sel.focus = entry;
+                tabs_->SetSelection(tab->id, std::move(sel));
+                PaneSide side = PaneSide::Left;
+                for (int p = 0; p < 2; ++p)
+                    for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(p)).tabs)
+                        if (t.id == it->first) side = static_cast<PaneSide>(p);
+                if (const TabState* active = ActiveTab(side); active && active->id == it->first)
+                    if (auto row = RowOfEntry(*active, entry)) EnsureVisible(side, *row);
+                done = true;
+                break;
+            }
+        }
+        it = done ? pendingSelect_.erase(it) : std::next(it);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hộp thoại
+// ---------------------------------------------------------------------------
+
+void MainWindow::OnConflict(const ConflictRequest& request, ConflictReply reply) {
+    conflicts_.push_back(PendingConflict{request, std::move(reply)});
+    if (!conflictDialogOpen_) ProcessConflicts();
+}
+
+void MainWindow::ProcessConflicts() {
+    conflictDialogOpen_ = true;
+    while (!conflicts_.empty() && hwnd_ && jobs_) {
+        PendingConflict c = std::move(conflicts_.front());
+        conflicts_.pop_front();
+        const ConflictRequest& r = c.request;
+
+        // Ổ không có Thùng rác → hỏi xoá vĩnh viễn.
+        JobType type = JobType::Copy;
+        for (const auto& j : jobs_->Snapshot())
+            if (j.id == r.job) type = j.type;
+        if (type == JobType::Trash && r.error.code == FsErrorCode::NotSupported) {
+            const bool nuke = Confirm(L"Ổ này không có Thùng rác",
+                                      L"Xoá vĩnh viễn \"" + TabTitle(r.source) + L"\"? Không thể hoàn tác.",
+                                      L"Xoá vĩnh viễn");
+            c.reply(ConflictDecision{ConflictAction::Skip, false});
+            if (nuke) SubmitJob(JobType::Delete, {r.source}, Path());
+            continue;
+        }
+
+        const bool nameConflict = r.IsNameConflict();
+        std::wstring instruction = nameConflict ? L"\"" + TabTitle(r.target) + L"\" đã tồn tại ở thư mục đích"
+                                                : ErrorText(r.error);
+        std::wstring content = L"Nguồn: " + DisplayPath(r.source);
+        if (!r.target.Empty() && !(r.target == r.source)) content += L"\nĐích: " + DisplayPath(r.target);
+
+        const TASKDIALOG_BUTTON conflictButtons[] = {{100, L"Ghi đè"}, {101, L"Giữ cả hai (đổi tên)"}, {102, L"Bỏ qua"}};
+        const TASKDIALOG_BUTTON errorButtons[] = {{200, L"Thử lại"}, {201, L"Bỏ qua"}};
+        TASKDIALOGCONFIG cfg{};
+        cfg.cbSize = sizeof(cfg);
+        cfg.hwndParent = hwnd_;
+        cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        cfg.pszWindowTitle = nameConflict ? L"Trùng tên" : L"Không thực hiện được";
+        cfg.pszMainIcon = nameConflict ? TD_WARNING_ICON : TD_ERROR_ICON;
+        cfg.pszMainInstruction = instruction.c_str();
+        cfg.pszContent = content.c_str();
+        cfg.pButtons = nameConflict ? conflictButtons : errorButtons;
+        cfg.cButtons = nameConflict ? ARRAYSIZE(conflictButtons) : ARRAYSIZE(errorButtons);
+        cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+        cfg.pszVerificationText = L"Áp dụng cho các trường hợp còn lại";
+
+        int button = IDCANCEL;
+        BOOL applyAll = FALSE;
+        TaskDialogIndirect(&cfg, &button, nullptr, &applyAll);
+
+        ConflictDecision d;
+        d.applyToAll = applyAll != FALSE;
+        switch (button) {
+        case 100: d.action = ConflictAction::Overwrite; break;
+        case 101: d.action = ConflictAction::Rename; break;
+        case 102: case 201: d.action = ConflictAction::Skip; break;
+        case 200: d.action = ConflictAction::Retry; break;
+        default: d.action = ConflictAction::CancelJob; break;
+        }
+        c.reply(d);
+    }
+    conflictDialogOpen_ = false;
+}
+
+bool MainWindow::Confirm(const std::wstring& title, const std::wstring& text, const std::wstring& okText) {
+    const TASKDIALOG_BUTTON buttons[] = {{IDOK, okText.c_str()}};
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = hwnd_;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    cfg.pszWindowTitle = L"Dual File Manager";
+    cfg.pszMainInstruction = title.c_str();
+    cfg.pszContent = text.c_str();
+    cfg.pButtons = buttons;
+    cfg.cButtons = 1;
+    cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    int button = IDCANCEL;
+    TaskDialogIndirect(&cfg, &button, nullptr, nullptr);
+    return button == IDOK;
+}
+
+void MainWindow::ShowError(const std::wstring& title, const std::wstring& text) {
+    TaskDialog(hwnd_, nullptr, L"Dual File Manager", title.c_str(), text.c_str(), TDCBF_OK_BUTTON, TD_ERROR_ICON,
+               nullptr);
+}

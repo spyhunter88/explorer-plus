@@ -1,0 +1,153 @@
+#include "win32/Win32Util.h"
+
+#include <objbase.h>
+
+#include "model/FileEntry.h"
+
+namespace win32 {
+
+std::wstring Widen(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
+    return out;
+}
+
+Utf8 Narrow(std::wstring_view utf16) {
+    if (utf16.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, utf16.data(), static_cast<int>(utf16.size()), nullptr, 0,
+                                      nullptr, nullptr);
+    Utf8 out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, utf16.data(), static_cast<int>(utf16.size()), out.data(), n, nullptr,
+                        nullptr);
+    return out;
+}
+
+std::wstring ToShellPath(const Path& path) {
+    std::wstring w = Widen(path.Str());
+    for (auto& c : w)
+        if (c == L'/') c = L'\\';
+    // "C:" -> "C:\" (thư mục gốc, không phải thư mục hiện tại của ổ C)
+    if (w.size() == 2 && w[1] == L':') w.push_back(L'\\');
+    return w;
+}
+
+std::wstring ToNativePath(const Path& path) {
+    std::wstring shell = ToShellPath(path);
+    if (shell.size() >= 2 && shell[0] == L'\\' && shell[1] == L'\\') {
+        if (shell.rfind(L"\\\\?\\", 0) == 0) return shell;   // đã có tiền tố
+        return L"\\\\?\\UNC\\" + shell.substr(2);
+    }
+    if (shell.size() >= 3 && shell[1] == L':' && shell[2] == L'\\') return L"\\\\?\\" + shell;
+    return shell;   // đường dẫn tương đối: giữ nguyên
+}
+
+Path FromNativePath(std::wstring_view native) {
+    std::wstring w(native);
+    if (w.rfind(L"\\\\?\\UNC\\", 0) == 0) w = L"\\\\" + w.substr(8);
+    else if (w.rfind(L"\\\\?\\", 0) == 0) w = w.substr(4);
+    for (auto& c : w)
+        if (c == L'\\') c = L'/';
+    // Bỏ dấu '/' cuối, trừ thư mục gốc.
+    Utf8 s = Narrow(w);
+    while (s.size() > PathRootLength(s) && s.size() > 1 && s.back() == '/') s.pop_back();
+    if (s.size() == 2 && s[1] == ':') s.push_back('/');
+    return Path(std::move(s));
+}
+
+FsErrorCode MapError(DWORD error) noexcept {
+    switch (error) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_INVALID_DRIVE:
+    case ERROR_BAD_NET_NAME:
+        return FsErrorCode::NotFound;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_PRIVILEGE_NOT_HELD:
+    case ERROR_WRITE_PROTECT:
+    case ERROR_CANT_ACCESS_FILE:
+        return FsErrorCode::AccessDenied;
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+    case ERROR_USER_MAPPED_FILE:
+        return FsErrorCode::InUse;
+    case ERROR_FILE_EXISTS:
+    case ERROR_ALREADY_EXISTS:
+        return FsErrorCode::AlreadyExists;
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+        return FsErrorCode::DiskFull;
+    case ERROR_FILENAME_EXCED_RANGE:
+    case ERROR_BUFFER_OVERFLOW:
+        return FsErrorCode::PathTooLong;
+    case ERROR_INVALID_NAME:
+    case ERROR_DIRECTORY:
+    case ERROR_BAD_PATHNAME:
+        return FsErrorCode::InvalidName;
+    case ERROR_NOT_SUPPORTED:
+    case ERROR_NOT_SAME_DEVICE:
+    case ERROR_INVALID_FUNCTION:
+        return FsErrorCode::NotSupported;
+    case ERROR_BAD_NETPATH:
+    case ERROR_NETWORK_UNREACHABLE:
+    case ERROR_NETNAME_DELETED:
+    case ERROR_UNEXP_NET_ERR:
+    case ERROR_SEM_TIMEOUT:
+    case ERROR_NETWORK_BUSY:
+    case ERROR_DEV_NOT_EXIST:
+        return FsErrorCode::NetworkUnavailable;
+    case ERROR_REQUEST_ABORTED:
+    case ERROR_OPERATION_ABORTED:
+    case ERROR_CANCELLED:
+        return FsErrorCode::Cancelled;
+    default:
+        return FsErrorCode::Unknown;
+    }
+}
+
+FsError MakeError(DWORD error, const Path& path) {
+    FsError e;
+    e.code = MapError(error);
+    e.path = path;
+    e.nativeCode = static_cast<int64_t>(error);
+
+    wchar_t* buffer = nullptr;
+    const DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                       FORMAT_MESSAGE_IGNORE_INSERTS,
+                                   nullptr, error, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+    if (n > 0 && buffer) {
+        std::wstring_view msg(buffer, n);
+        while (!msg.empty() && (msg.back() == L'\n' || msg.back() == L'\r' || msg.back() == L' '))
+            msg.remove_suffix(1);
+        e.nativeMessage = Narrow(msg);
+    }
+    if (buffer) LocalFree(buffer);
+    return e;
+}
+
+int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept {
+    const uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    return static_cast<int64_t>(t) - 116444736000000000LL;
+}
+
+uint16_t FlagsFromAttributes(DWORD a) noexcept {
+    uint16_t f = EntryFlag_None;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) f |= EntryFlag_Directory;
+    if (a & FILE_ATTRIBUTE_HIDDEN) f |= EntryFlag_Hidden;
+    if (a & FILE_ATTRIBUTE_SYSTEM) f |= EntryFlag_System;
+    if (a & FILE_ATTRIBUTE_READONLY) f |= EntryFlag_ReadOnly;
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) f |= EntryFlag_Symlink;
+    return f;
+}
+
+ComScope::ComScope() noexcept {
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    needUninit_ = SUCCEEDED(hr);   // S_OK hoặc S_FALSE đều phải gọi CoUninitialize
+}
+
+ComScope::~ComScope() {
+    if (needUninit_) CoUninitialize();
+}
+
+} // namespace win32

@@ -1,0 +1,222 @@
+// Win32FileSystem trên hệ thống file thật (thư mục tạm).
+// Cố ý KHÔNG test Trash: sẽ đưa file vào Thùng rác thật của người dùng.
+
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "VirtualFS.h"
+#include "win32/Win32FileSystem.h"
+
+#include "TestHarness.h"
+#include "win32/TempDir.h"
+
+namespace {
+
+const FileEntry* FindEntry(const DirectorySnapshot& s, std::string_view name) {
+    for (const auto& e : s.entries)
+        if (s.Name(e) == name) return &e;
+    return nullptr;
+}
+
+} // namespace
+
+TEST(Win32Fs_EnumerateBasics) {
+    TempDir t;
+    t.WriteFile("file10.txt", 10);
+    t.WriteFile("file2.txt", 2);
+    t.WriteFile("Tài liệu.txt", 5);
+    t.WriteFile(".hide", 1);
+    SetFileAttributesW(win32::ToNativePath(t / ".hide").c_str(), FILE_ATTRIBUTE_HIDDEN);
+    t.MakeDir("Sub");
+
+    Win32FileSystem fs;
+    auto r = fs.Enumerate(t.path(), CancellationToken{});
+    REQUIRE(r.HasValue());
+    const DirectorySnapshot& s = r.Value();
+    CHECK(s.entries.size() == 5);
+    CHECK(!s.partialError.has_value());
+
+    const FileEntry* f10 = FindEntry(s, "file10.txt");
+    const FileEntry* f2 = FindEntry(s, "file2.txt");
+    const FileEntry* vn = FindEntry(s, "Tài liệu.txt");
+    const FileEntry* hidden = FindEntry(s, ".hide");
+    const FileEntry* sub = FindEntry(s, "Sub");
+    REQUIRE(f10 && f2 && vn && hidden && sub);
+
+    CHECK(f10->size == 10);
+    CHECK(vn->size == 5);
+    CHECK(sub->IsDirectory());
+    CHECK(!f10->IsDirectory());
+    CHECK(hidden->IsHidden());
+    CHECK(!f10->IsHidden());
+    CHECK(f10->modifiedTime > 16000000000000000LL);   // sau năm 2020
+    CHECK(sub->iconClass == win32::kIconClassFolder);
+    CHECK(f10->iconClass == f2->iconClass);
+    CHECK(f10->iconClass > win32::kIconClassNoExtension);
+    for (const auto& e : s.entries) CHECK(e.sortKeyLength > 0);
+
+    // Sắp xếp bằng sort key của Windows: số so như số, thư mục trước, file ẩn bị lọc.
+    std::vector<std::string> names;
+    for (uint32_t i : BuildOrder(s, {}, {})) names.emplace_back(s.Name(s.entries[i]));
+    CHECK(names == (std::vector<std::string>{"Sub", "file2.txt", "file10.txt", "Tài liệu.txt"}));
+}
+
+TEST(Win32Fs_EnumerateErrors) {
+    TempDir t;
+    t.WriteFile("plain.txt", 1);
+    Win32FileSystem fs;
+
+    auto missing = fs.Enumerate(t / "missing", CancellationToken{});
+    REQUIRE(!missing);
+    CHECK(missing.Error().code == FsErrorCode::NotFound);
+    CHECK(missing.Error().path == t / "missing");
+
+    auto file = fs.Enumerate(t / "plain.txt", CancellationToken{});
+    REQUIRE(!file);
+    CHECK(file.Error().code == FsErrorCode::InvalidName);
+
+    auto empty = fs.Enumerate(t.path(), CancellationToken{});
+    REQUIRE(empty.HasValue());
+    CHECK(empty.Value().entries.size() == 1);
+}
+
+TEST(Win32Fs_LongPaths) {
+    TempDir t;
+    Win32FileSystem fs;
+    const std::string segment(60, 'd');
+    Path deep = t.path();
+    for (int i = 0; i < 6; ++i) {
+        deep = deep.Join(segment + std::to_string(i));
+        REQUIRE(fs.MakeDirectory(deep).HasValue());
+    }
+    CHECK(deep.Str().size() > 360);
+
+    t.WriteFile("small.txt", 42);
+    RecordingSink sink;
+    REQUIRE(fs.Copy(t / "small.txt", deep.Join("copied.txt"), {}, sink, CancellationToken{}).HasValue());
+
+    auto listing = fs.Enumerate(deep, CancellationToken{});
+    REQUIRE(listing.HasValue());
+    REQUIRE(listing.Value().entries.size() == 1);
+    CHECK(listing.Value().Name(listing.Value().entries[0]) == "copied.txt");
+
+    auto st = fs.Stat(deep.Join("copied.txt"));
+    REQUIRE(st.HasValue());
+    CHECK(st->size == 42);
+}
+
+TEST(Win32Fs_CopyMoveRenameMakeDirectory) {
+    TempDir t;
+    t.WriteFile("a.txt", 1000);
+    t.WriteFile("other.txt", 3);
+    t.MakeDir("dir");
+    t.MakeDir("dir2");
+    Win32FileSystem fs;
+    RecordingSink sink;
+
+    REQUIRE(fs.Copy(t / "a.txt", t / "b.txt", {}, sink, CancellationToken{}).HasValue());
+    CHECK(sink.calls > 0);
+    CHECK(sink.lastDone == 1000);
+    CHECK(fs.Stat(t / "b.txt")->size == 1000);
+
+    auto again = fs.Copy(t / "a.txt", t / "b.txt", {}, sink, CancellationToken{});
+    REQUIRE(!again);
+    CHECK(again.Error().code == FsErrorCode::AlreadyExists);
+    CHECK(again.Error().path == t / "b.txt");
+
+    CopyOptions overwrite;
+    overwrite.overwrite = true;
+    CHECK(fs.Copy(t / "other.txt", t / "b.txt", overwrite, sink, CancellationToken{}).HasValue());
+    CHECK(fs.Stat(t / "b.txt")->size == 3);
+
+    auto ontoDir = fs.Copy(t / "a.txt", t / "dir", overwrite, sink, CancellationToken{});
+    CHECK(!ontoDir && ontoDir.Error().code == FsErrorCode::AlreadyExists);
+    auto dirSource = fs.Copy(t / "dir", t / "dir3", {}, sink, CancellationToken{});
+    CHECK(!dirSource && dirSource.Error().code == FsErrorCode::NotSupported);
+
+    // Move cùng volume: đổi chỗ cả thư mục.
+    t.WriteFile("dir/inside.txt", 7);
+    REQUIRE(fs.Move(t / "dir", t / "moved", {}, sink, CancellationToken{}).HasValue());
+    CHECK(!t.Exists("dir"));
+    CHECK(t.Exists("moved/inside.txt"));
+    auto moveOnto = fs.Move(t / "moved", t / "dir2", {}, sink, CancellationToken{});
+    CHECK(!moveOnto && moveOnto.Error().code == FsErrorCode::AlreadyExists);
+
+    // Rename, kể cả tên tiếng Việt và đổi chỉ hoa/thường.
+    REQUIRE(fs.Rename(t / "a.txt", "Đổi tên.txt").HasValue());
+    CHECK(t.Exists("Đổi tên.txt"));
+    REQUIRE(fs.Rename(t / "Đổi tên.txt", "ĐỔI TÊN.txt").HasValue());
+    auto listing = fs.Enumerate(t.path(), CancellationToken{});
+    REQUIRE(listing.HasValue());
+    CHECK(FindEntry(listing.Value(), "ĐỔI TÊN.txt") != nullptr);
+    auto bad = fs.Rename(t / "b.txt", "x/y");
+    CHECK(!bad && bad.Error().code == FsErrorCode::InvalidName);
+
+    auto exists = fs.MakeDirectory(t / "dir2");
+    CHECK(!exists && exists.Error().code == FsErrorCode::AlreadyExists);
+}
+
+TEST(Win32Fs_CopyCancelRemovesPartialFile) {
+    TempDir t;
+    t.WriteFile("big.bin", 32u << 20);
+    Win32FileSystem fs;
+    CancellationSource cancel;
+    RecordingSink sink(&cancel);   // huỷ ngay ở lần báo tiến độ đầu tiên
+    auto r = fs.Copy(t / "big.bin", t / "copy.bin", {}, sink, cancel.Token());
+    REQUIRE(!r);
+    CHECK(r.Error().code == FsErrorCode::Cancelled);
+    CHECK(!t.Exists("copy.bin"));
+}
+
+TEST(Win32Fs_DeleteTreeWithReadOnlyFile) {
+    TempDir t;
+    t.MakeDir("tree");
+    t.MakeDir("tree/sub");
+    t.WriteFile("tree/sub/ro.txt", 3);
+    SetFileAttributesW(win32::ToNativePath(t / "tree/sub/ro.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+    Win32FileSystem fs;
+    REQUIRE(fs.Delete(t / "tree", CancellationToken{}).HasValue());
+    CHECK(!t.Exists("tree"));
+
+    auto missing = fs.Delete(t / "tree", CancellationToken{});
+    CHECK(!missing && missing.Error().code == FsErrorCode::NotFound);
+}
+
+TEST(Win32Fs_DeleteDoesNotFollowJunction) {
+    TempDir t;
+    t.MakeDir("outside");
+    t.WriteFile("outside/keep.txt", 1);
+    t.MakeDir("tree");
+
+    const std::wstring link = win32::ToShellPath(t / "tree/link");
+    const std::wstring target = win32::ToShellPath(t / "outside");
+    const std::wstring cmd = L"cmd /c mklink /J \"" + link + L"\" \"" + target + L"\" >nul 2>&1";
+    if (_wsystem(cmd.c_str()) != 0 || !t.Exists("tree/link/keep.txt")) {
+        std::printf("    (bỏ qua: không tạo được junction)\n");
+        return;
+    }
+
+    Win32FileSystem fs;
+    REQUIRE(fs.Delete(t / "tree", CancellationToken{}).HasValue());
+    CHECK(!t.Exists("tree"));
+    CHECK(t.Exists("outside/keep.txt"));   // nội dung đích của junction còn nguyên
+}
+
+TEST(Win32Fs_GetVolume) {
+    TempDir t;
+    Win32FileSystem fs;
+    auto v = fs.GetVolume(t.path());
+    REQUIRE(v.HasValue());
+    CHECK(!v->physicalId.empty());
+    CHECK(!v->volumeId.empty());
+    CHECK(v->totalBytes > 0);
+    CHECK(v->freeBytes <= v->totalBytes);
+
+    // Hai thư mục trên cùng ổ → cùng lane.
+    auto v2 = fs.GetVolume(t / "nonexistent/child");
+    REQUIRE(v2.HasValue());
+    CHECK(v2->physicalId == v->physicalId);
+    std::printf("    temp: %s, %s, kind=%d\n", v->physicalId.c_str(), v->volumeId.c_str(),
+                static_cast<int>(v->kind));
+}

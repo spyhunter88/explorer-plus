@@ -1,0 +1,402 @@
+#include "VirtualFS.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+#include "ports/IAppHost.h"
+#include "ports/IDirectoryWatcher.h"
+#include "ports/IFileSystem.h"
+
+// ---------------------------------------------------------------------------
+// Sắp xếp / lọc
+// ---------------------------------------------------------------------------
+
+namespace {
+
+char AsciiLower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool IsDigit(char c) noexcept { return c >= '0' && c <= '9'; }
+
+int Sign(int v) noexcept { return (v > 0) - (v < 0); }
+
+// So sánh tự nhiên, không phân biệt hoa thường (ASCII). Dãy số được so như số nguyên.
+int NaturalCompare(std::string_view a, std::string_view b) noexcept {
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (IsDigit(a[i]) && IsDigit(b[j])) {
+            size_t si = i, sj = j;
+            while (si < a.size() && a[si] == '0') ++si;
+            while (sj < b.size() && b[sj] == '0') ++sj;
+            size_t ei = si, ej = sj;
+            while (ei < a.size() && IsDigit(a[ei])) ++ei;
+            while (ej < b.size() && IsDigit(b[ej])) ++ej;
+            const size_t la = ei - si, lb = ej - sj;
+            if (la != lb) return la < lb ? -1 : 1;
+            if (const int c = a.substr(si, la).compare(b.substr(sj, lb)); c != 0) return Sign(c);
+            i = ei;
+            j = ej;
+            continue;
+        }
+        const char ca = AsciiLower(a[i]), cb = AsciiLower(b[j]);
+        if (ca != cb) return static_cast<unsigned char>(ca) < static_cast<unsigned char>(cb) ? -1 : 1;
+        ++i;
+        ++j;
+    }
+    if (i < a.size()) return 1;
+    if (j < b.size()) return -1;
+    return 0;
+}
+
+bool ContainsCaseInsensitive(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.size() > haystack.size()) return false;
+    const auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+                                [](char x, char y) { return AsciiLower(x) == AsciiLower(y); });
+    return it != haystack.end();
+}
+
+std::string_view ExtensionOf(std::string_view name) noexcept {
+    const size_t pos = name.rfind('.');
+    if (pos == std::string_view::npos || pos == 0) return {};   // ".bashrc" không có phần mở rộng
+    return name.substr(pos + 1);
+}
+
+int CompareNames(const DirectorySnapshot& s, const FileEntry& a, const FileEntry& b) noexcept {
+    const std::string_view ka = s.SortKey(a), kb = s.SortKey(b);
+    int c = (!ka.empty() && !kb.empty()) ? Sign(ka.compare(kb)) : NaturalCompare(s.Name(a), s.Name(b));
+    if (c == 0) c = Sign(s.Name(a).compare(s.Name(b)));
+    return c;
+}
+
+template <class T>
+int CompareValues(T a, T b) noexcept {
+    return (a < b) ? -1 : (b < a) ? 1 : 0;
+}
+
+DirectoryView MakeView(SnapshotPtr snapshot, const SortSpec& sort, const FilterSpec& filter) {
+    DirectoryView view;
+    view.order = BuildOrder(*snapshot, sort, filter);
+    view.snapshot = std::move(snapshot);
+    view.sort = sort;
+    view.filter = filter;
+    return view;
+}
+
+} // namespace
+
+std::vector<uint32_t> BuildOrder(const DirectorySnapshot& s, const SortSpec& sort,
+                                 const FilterSpec& filter) {
+    std::vector<uint32_t> order;
+    order.reserve(s.entries.size());
+    for (size_t i = 0; i < s.entries.size(); ++i) {
+        const FileEntry& e = s.entries[i];
+        if (!filter.showHidden && e.IsHidden()) continue;
+        if (!filter.text.empty() && !ContainsCaseInsensitive(s.Name(e), filter.text)) continue;
+        order.push_back(static_cast<uint32_t>(i));
+    }
+
+    std::sort(order.begin(), order.end(), [&](uint32_t ia, uint32_t ib) {
+        const FileEntry& a = s.entries[ia];
+        const FileEntry& b = s.entries[ib];
+        if (sort.directoriesFirst && a.IsDirectory() != b.IsDirectory()) return a.IsDirectory();
+
+        int c = 0;
+        switch (sort.column) {
+        case SortColumn::Name:
+            break;
+        case SortColumn::Extension:
+            c = NaturalCompare(a.IsDirectory() ? std::string_view{} : ExtensionOf(s.Name(a)),
+                               b.IsDirectory() ? std::string_view{} : ExtensionOf(s.Name(b)));
+            break;
+        case SortColumn::Size:
+            c = CompareValues(a.size, b.size);
+            break;
+        case SortColumn::Modified:
+            c = CompareValues(a.modifiedTime, b.modifiedTime);
+            break;
+        }
+        if (c == 0) c = CompareNames(s, a, b);
+        if (c == 0) return ia < ib;   // thứ tự toàn phần, kết quả ổn định
+        return sort.descending ? c > 0 : c < 0;
+    });
+    return order;
+}
+
+// ---------------------------------------------------------------------------
+// VirtualFS::Impl
+// ---------------------------------------------------------------------------
+
+struct VirtualFS::Impl {
+    using Clock = std::chrono::steady_clock;
+
+    struct Subscription {
+        Path           dir;
+        WatchId        watchId = 0;
+        ChangeCallback onChanged;
+        bool           flushScheduled = false;
+    };
+
+    IFileSystem&       fs;
+    IDirectoryWatcher& watcher;
+    IAppHost&          host;
+    VirtualFSOptions   options;
+
+    // Các task gửi về UI thread kiểm tra cờ này trước khi chạy.
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
+
+    // Worker pool
+    std::mutex                        poolMutex;
+    std::condition_variable           poolCv;
+    std::deque<std::function<void()>> tasks;
+    bool                              stopping = false;
+    std::vector<std::thread>          workers;
+
+    // Timer cho debounce watcher
+    std::mutex                                timerMutex;
+    std::condition_variable                   timerCv;
+    std::multimap<Clock::time_point, SubscriptionId> timers;
+    bool                                      timerStopping = false;
+    std::thread                               timerThread;
+
+    // Đăng ký theo dõi
+    std::mutex                                       subMutex;
+    std::unordered_map<SubscriptionId, Subscription> subs;
+    SubscriptionId                                   nextSubId = 1;
+
+    Impl(IFileSystem& f, IDirectoryWatcher& w, IAppHost& h, VirtualFSOptions o)
+        : fs(f), watcher(w), host(h), options(o) {
+        const size_t n = std::max<size_t>(1, options.workerCount);
+        for (size_t i = 0; i < n; ++i) workers.emplace_back([this] { WorkerLoop(); });
+        timerThread = std::thread([this] { TimerLoop(); });
+    }
+
+    ~Impl() { Shutdown(); }
+
+    void Shutdown() {
+        // 1. Ngừng nhận sự kiện watcher. Unwatch đảm bảo callback không còn chạy sau khi trả về.
+        std::vector<WatchId> watchIds;
+        {
+            std::lock_guard lock(subMutex);
+            for (auto& [id, sub] : subs)
+                if (sub.watchId != 0) watchIds.push_back(sub.watchId);
+            subs.clear();
+        }
+        for (WatchId w : watchIds) watcher.Unwatch(w);
+
+        // 2. Dừng timer.
+        {
+            std::lock_guard lock(timerMutex);
+            timerStopping = true;
+        }
+        timerCv.notify_all();
+        if (timerThread.joinable()) timerThread.join();
+
+        // 3. Dừng worker; task chưa chạy bị bỏ.
+        {
+            std::lock_guard lock(poolMutex);
+            stopping = true;
+            tasks.clear();
+        }
+        poolCv.notify_all();
+        for (auto& t : workers)
+            if (t.joinable()) t.join();
+    }
+
+    void Enqueue(std::function<void()> task) {
+        {
+            std::lock_guard lock(poolMutex);
+            if (stopping) return;
+            tasks.push_back(std::move(task));
+        }
+        poolCv.notify_one();
+    }
+
+    void WorkerLoop() {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock lock(poolMutex);
+                poolCv.wait(lock, [this] { return stopping || !tasks.empty(); });
+                if (stopping) return;
+                task = std::move(tasks.front());
+                tasks.pop_front();
+            }
+            try {
+                task();
+            } catch (...) {
+                // Không để exception giết worker. Lỗi nghiệp vụ đã được đổi sang Result trong task.
+            }
+        }
+    }
+
+    void TimerLoop() {
+        std::unique_lock lock(timerMutex);
+        for (;;) {
+            if (timerStopping) return;
+            if (timers.empty()) {
+                timerCv.wait(lock);
+                continue;
+            }
+            const auto due = timers.begin()->first;
+            if (Clock::now() < due) {
+                timerCv.wait_until(lock, due);
+                continue;
+            }
+            const SubscriptionId id = timers.begin()->second;
+            timers.erase(timers.begin());
+            lock.unlock();
+            Enqueue([this, id] { Flush(id); });
+            lock.lock();
+        }
+    }
+
+    // Gửi việc về UI thread; bỏ qua nếu VirtualFS đã bị huỷ.
+    void Post(std::function<void()> fn) {
+        std::weak_ptr<int> weak = alive;
+        host.PostToUI([weak, fn = std::move(fn)] {
+            if (!weak.expired()) fn();
+        });
+    }
+
+    Result<DirectoryView> LoadNow(const Path& dir, uint64_t generation, const SortSpec& sort,
+                                  const FilterSpec& filter, const CancellationToken& cancel) {
+        if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dir);
+        try {
+            auto listed = fs.Enumerate(dir, cancel);
+            if (!listed) return MakeUnexpected(listed.Error());
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dir);
+
+            auto snapshot = std::make_shared<DirectorySnapshot>(std::move(listed).Value());
+            snapshot->generation = generation;
+            return MakeView(std::move(snapshot), sort, filter);
+        } catch (const std::exception& e) {
+            return MakeUnexpected(FsError{FsErrorCode::Unknown, dir, 0, e.what()});
+        }
+    }
+
+    // Watcher thread (hoặc bất kỳ luồng nào).
+    void OnChange(SubscriptionId id) {
+        {
+            std::lock_guard lock(subMutex);
+            auto it = subs.find(id);
+            if (it == subs.end() || it->second.flushScheduled) return;
+            it->second.flushScheduled = true;
+        }
+        {
+            std::lock_guard lock(timerMutex);
+            timers.emplace(Clock::now() + options.debounce, id);
+        }
+        timerCv.notify_all();
+    }
+
+    // Worker thread. Liệt kê lại toàn bộ thay vì vá snapshot: sortKey và iconClass chỉ
+    // platform tính được trong Enumerate (docs/ARCHITECTURE.md §8.2).
+    void Flush(SubscriptionId id) {
+        Path dir;
+        {
+            std::lock_guard lock(subMutex);
+            auto it = subs.find(id);
+            if (it == subs.end()) return;
+            it->second.flushScheduled = false;   // sự kiện đến sau điểm này sẽ lên lịch lần flush mới
+            dir = it->second.dir;
+        }
+
+        auto listed = fs.Enumerate(dir, CancellationToken{});
+        Result<SnapshotPtr> result = listed
+            ? Result<SnapshotPtr>(SnapshotPtr(std::make_shared<DirectorySnapshot>(std::move(listed).Value())))
+            : Result<SnapshotPtr>(MakeUnexpected(listed.Error()));   // ví dụ: thư mục bị xoá
+
+        Post([this, id, result = std::move(result)]() mutable {
+            ChangeCallback cb;
+            {
+                std::lock_guard lock(subMutex);
+                auto it = subs.find(id);
+                if (it == subs.end()) return;   // đã Unsubscribe
+                cb = it->second.onChanged;
+            }
+            cb(std::move(result));
+        });
+    }
+};
+
+// ---------------------------------------------------------------------------
+// VirtualFS
+// ---------------------------------------------------------------------------
+
+VirtualFS::VirtualFS(IFileSystem& fs, IDirectoryWatcher& watcher, IAppHost& host,
+                     VirtualFSOptions options)
+    : impl_(std::make_unique<Impl>(fs, watcher, host, options)) {}
+
+VirtualFS::~VirtualFS() = default;
+
+void VirtualFS::Load(const Path& dir, uint64_t generation, const SortSpec& sort,
+                     const FilterSpec& filter, CancellationToken cancel, ViewCallback onReady) {
+    Impl* impl = impl_.get();
+    impl->Enqueue([impl, dir, generation, sort, filter, cancel = std::move(cancel),
+                   cb = std::move(onReady)] {
+        auto result = impl->LoadNow(dir, generation, sort, filter, cancel);
+        impl->Post([cb, generation, result = std::move(result)]() mutable {
+            cb(generation, std::move(result));
+        });
+    });
+}
+
+void VirtualFS::BuildView(SnapshotPtr snapshot, uint64_t generation, const SortSpec& sort,
+                          const FilterSpec& filter, CancellationToken cancel, ViewCallback onReady) {
+    Impl* impl = impl_.get();
+    impl->Enqueue([impl, snapshot = std::move(snapshot), generation, sort, filter,
+                   cancel = std::move(cancel), cb = std::move(onReady)] {
+        Result<DirectoryView> result = cancel.IsCancelled()
+            ? Result<DirectoryView>(MakeFsError(FsErrorCode::Cancelled, snapshot->path))
+            : Result<DirectoryView>(MakeView(snapshot, sort, filter));
+        impl->Post([cb, generation, result = std::move(result)]() mutable {
+            cb(generation, std::move(result));
+        });
+    });
+}
+
+VirtualFS::SubscriptionId VirtualFS::Subscribe(const Path& dir, ChangeCallback onChanged) {
+    Impl* impl = impl_.get();
+    SubscriptionId id;
+    {
+        std::lock_guard lock(impl->subMutex);
+        id = impl->nextSubId++;
+        impl->subs.emplace(id, Impl::Subscription{dir, 0, std::move(onChanged), false});
+    }
+    const WatchId watchId = impl->watcher.Watch(dir, [impl, id](ChangeBatch) { impl->OnChange(id); });
+    {
+        std::lock_guard lock(impl->subMutex);
+        if (auto it = impl->subs.find(id); it != impl->subs.end()) it->second.watchId = watchId;
+    }
+    return id;
+}
+
+void VirtualFS::Unsubscribe(SubscriptionId id) {
+    Impl* impl = impl_.get();
+    WatchId watchId = 0;
+    {
+        std::lock_guard lock(impl->subMutex);
+        auto it = impl->subs.find(id);
+        if (it == impl->subs.end()) return;
+        watchId = it->second.watchId;
+        impl->subs.erase(it);
+    }
+    // Không giữ khoá khi Unwatch: watcher có thể đang gọi OnChange (cần subMutex).
+    if (watchId != 0) impl->watcher.Unwatch(watchId);
+}
+
+void VirtualFS::ProbeDirectory(const Path& dir, std::function<void(bool exists)> onResult) {
+    Impl* impl = impl_.get();
+    impl->Enqueue([impl, dir, cb = std::move(onResult)] {
+        auto st = impl->fs.Stat(dir);
+        const bool exists = st && (st->flags & EntryFlag_Directory) != 0;
+        impl->Post([cb, exists] { cb(exists); });
+    });
+}

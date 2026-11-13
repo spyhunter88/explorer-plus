@@ -1,0 +1,161 @@
+#include "win32/Win32Environment.h"
+
+#include "win32/Win32Util.h"
+
+#include <knownfolders.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cwctype>
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+Path KnownFolder(REFKNOWNFOLDERID id) {
+    PWSTR raw = nullptr;
+    Path result;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &raw)) && raw)
+        result = win32::FromNativePath(raw);
+    CoTaskMemFree(raw);
+    return result;
+}
+
+// Tên hiển thị theo ngôn ngữ của Windows ("Tài liệu", "Tải xuống"...).
+Utf8 DisplayName(const Path& path) {
+    ComPtr<IShellItem> item;
+    if (SUCCEEDED(SHCreateItemFromParsingName(win32::ToShellPath(path).c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+        PWSTR name = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
+            Utf8 out = win32::Narrow(name);
+            CoTaskMemFree(name);
+            return out;
+        }
+    }
+    const std::string_view fallback = path.FileName();
+    return fallback.empty() ? path.Str() : Utf8(fallback);
+}
+
+} // namespace
+
+Path Win32Environment::UserDataDirectory() const {
+    Path base = KnownFolder(FOLDERID_RoamingAppData);
+    return base.Empty() ? base : base.Join("DualNativeFileManager");
+}
+
+Path Win32Environment::HomeDirectory() const {
+    return KnownFolder(FOLDERID_Profile);
+}
+
+std::vector<KnownPlace> Win32Environment::KnownPlaces() const {
+    win32::ComScope com;
+    static const KNOWNFOLDERID* const kFolders[] = {&FOLDERID_Profile,   &FOLDERID_Desktop,  &FOLDERID_Downloads,
+                                                    &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music,
+                                                    &FOLDERID_Videos};
+    std::vector<KnownPlace> out;
+    for (const KNOWNFOLDERID* id : kFolders) {
+        const Path p = KnownFolder(*id);
+        if (p.Empty()) continue;
+        if (GetFileAttributesW(win32::ToNativePath(p).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        out.push_back(KnownPlace{DisplayName(p), p});
+    }
+    return out;
+}
+
+std::vector<KnownPlace> Win32Environment::RecentItems(size_t maxCount) const {
+    win32::ComScope com;
+    std::vector<KnownPlace> out;
+    const Path recentDir = KnownFolder(FOLDERID_Recent);
+    if (recentDir.Empty() || maxCount == 0) return out;
+
+    // Các shortcut, mới nhất trước.
+    struct Link {
+        FILETIME     time;
+        std::wstring file;
+    };
+    std::vector<Link> links;
+    const std::wstring dir = win32::ToNativePath(recentDir);
+    WIN32_FIND_DATAW fd;
+    win32::FindHandle find(FindFirstFileExW((dir + L"\\*.lnk").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                            nullptr, FIND_FIRST_EX_LARGE_FETCH));
+    if (find.Get() == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) links.push_back({fd.ftLastWriteTime, dir + L"\\" + fd.cFileName});
+    } while (FindNextFileW(find.Get(), &fd));
+    std::sort(links.begin(), links.end(),
+              [](const Link& a, const Link& b) { return CompareFileTime(&a.time, &b.time) > 0; });
+
+    ComPtr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) return out;
+    ComPtr<IPersistFile> persist;
+    if (FAILED(link.As(&persist))) return out;
+
+    std::vector<std::wstring> seen;
+    for (const Link& l : links) {
+        if (out.size() >= maxCount) break;
+        if (FAILED(persist->Load(l.file.c_str(), STGM_READ))) continue;
+        wchar_t target[MAX_PATH * 4] = {};
+        // Không "resolve" (có thể chậm, có thể chạm ổ mạng); chỉ đọc đường dẫn lưu trong shortcut.
+        if (FAILED(link->GetPath(target, ARRAYSIZE(target), nullptr, SLGP_RAWPATH)) || !target[0]) continue;
+        wchar_t expanded[MAX_PATH * 4] = {};
+        const DWORD n = ExpandEnvironmentStringsW(target, expanded, ARRAYSIZE(expanded));
+        std::wstring path = n > 0 && n <= ARRAYSIZE(expanded) ? expanded : target;
+        if (path.size() < 3 || path[1] != L':') continue;   // chỉ đường dẫn ổ đĩa cục bộ (không đánh thức ổ mạng)
+        std::wstring lower = path;
+        for (auto& c : lower) c = static_cast<wchar_t>(towlower(c));
+        if (std::find(seen.begin(), seen.end(), lower) != seen.end()) continue;
+        if (GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
+        const DWORD attributes = GetFileAttributesW(win32::ToNativePath(win32::FromNativePath(path)).c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) continue;
+        seen.push_back(lower);
+        const Path p = win32::FromNativePath(path);
+        out.push_back(KnownPlace{Utf8(p.FileName().empty() ? p.Str() : Utf8(p.FileName())), p,
+                                 (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0});
+    }
+    return out;
+}
+
+std::vector<DriveInfo> Win32Environment::Drives() const {
+    win32::ComScope com;
+    // Không để Windows hiện hộp thoại "Please insert a disk" với ổ CD/thẻ nhớ trống.
+    DWORD oldMode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
+
+    std::vector<DriveInfo> out;
+    const DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
+        const UINT type = GetDriveTypeW(root);
+        if (type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN) continue;
+
+        DriveInfo d;
+        d.root = win32::FromNativePath(root);
+        switch (type) {
+        case DRIVE_REMOTE: d.kind = VolumeKind::Network; break;
+        case DRIVE_REMOVABLE:
+        case DRIVE_CDROM: d.kind = VolumeKind::Removable; break;
+        case DRIVE_RAMDISK: d.kind = VolumeKind::Virtual; break;
+        default: d.kind = VolumeKind::Unknown; break;
+        }
+
+        ULARGE_INTEGER freeForUser{}, total{};
+        d.ready = GetDiskFreeSpaceExW(root, &freeForUser, &total, nullptr) != FALSE;
+        if (d.ready) {
+            d.freeBytes = freeForUser.QuadPart;
+            d.totalBytes = total.QuadPart;
+        }
+
+        SHFILEINFOW info{};
+        if (SHGetFileInfoW(root, 0, &info, sizeof(info), SHGFI_DISPLAYNAME) && info.szDisplayName[0])
+            d.displayName = win32::Narrow(info.szDisplayName);
+        else
+            d.displayName = win32::Narrow(std::wstring_view(root, 2));
+        out.push_back(std::move(d));
+    }
+    SetThreadErrorMode(oldMode, nullptr);
+    return out;
+}

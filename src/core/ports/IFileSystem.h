@@ -1,0 +1,75 @@
+#pragma once
+// Port hệ thống file. Hiện thực trong platform/win32 và platform/macos.
+// Xem docs/ARCHITECTURE.md §7.
+//
+// LUỒNG: mọi hàm có thể chặn (I/O) — chỉ gọi từ luồng nền, KHÔNG gọi từ UI thread.
+// Hiện thực phải an toàn khi được gọi đồng thời từ nhiều luồng.
+
+#include <cstdint>
+
+#include "model/FileEntry.h"
+#include "model/FsError.h"
+#include "model/Path.h"
+#include "util/CancellationToken.h"
+
+enum class VolumeKind : uint8_t { Unknown, Ssd, Hdd, Removable, Network, Virtual };
+
+struct VolumeInfo {
+    // Định danh ổ VẬT LÝ (hai phân vùng cùng một ổ có cùng id). Dùng để chia hàng đợi job (§9, QĐ-5).
+    // Ví dụ: "\\.\PhysicalDrive0", "disk1", "smb://server/share".
+    Utf8       physicalId;
+    Utf8       volumeId;           // định danh phân vùng/volume
+    VolumeKind kind = VolumeKind::Unknown;
+    bool       supportsClone = false;   // APFS clonefile / ReFS block clone
+    uint64_t   totalBytes = 0;
+    uint64_t   freeBytes  = 0;
+};
+
+struct CopyOptions {
+    bool overwrite = false;        // false → trả AlreadyExists nếu đích đã tồn tại
+    bool preferClone = true;       // dùng clone nếu cùng volume và được hỗ trợ
+};
+
+struct MoveOptions {
+    bool overwrite = false;
+};
+
+// Platform gọi giữa các chunk khi copy/move.
+// Hiện thực (trong JobQueue) ĐƯỢC PHÉP chặn ở đây để tạm dừng job.
+class IProgressSink {
+public:
+    virtual ~IProgressSink() = default;
+    virtual void OnProgress(uint64_t bytesDone, uint64_t bytesTotal) = 0;
+};
+
+class IFileSystem {
+public:
+    virtual ~IFileSystem() = default;
+
+    // Liệt kê một cấp. Snapshot trả về đã có sortKey và iconClass.
+    // Lỗi một phần (vài mục không đọc được) → vẫn trả snapshot, kèm partialError.
+    // TODO: hỗ trợ trả snapshot từng phần cho thư mục rất lớn / ổ mạng (§8.1).
+    virtual Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) = 0;
+
+    virtual Result<FileEntryDetails> Stat(const Path& path) = 0;
+    virtual Result<VolumeInfo>       GetVolume(const Path& path) = 0;
+
+    // Copy MỘT FILE (không phải thư mục — JobQueue tự duyệt cây thư mục).
+    // Đích đã tồn tại và !overwrite → AlreadyExists. Thư mục cha của đích phải tồn tại.
+    // Bị huỷ giữa chừng → Cancelled, và platform xoá file đích ghi dở.
+    virtual Result<void> Copy(const Path& src, const Path& dst, const CopyOptions& options,
+                              IProgressSink& progress, const CancellationToken& cancel) = 0;
+
+    // Đổi chỗ file HOẶC thư mục trong CÙNG volume (rename, gần như tức thì).
+    // Khác volume → NotSupported (JobQueue sẽ copy + xoá). Đích tồn tại và !overwrite → AlreadyExists.
+    // overwrite chỉ áp dụng cho file; với thư mục, platform trả AlreadyExists.
+    virtual Result<void> Move(const Path& src, const Path& dst, const MoveOptions& options,
+                              IProgressSink& progress, const CancellationToken& cancel) = 0;
+
+    // Vào Thùng rác. Ổ không có Thùng rác (mạng, USB...) → NotSupported; KHÔNG được tự xoá vĩnh viễn.
+    virtual Result<void> Trash(const Path& path) = 0;
+    virtual Result<void> Delete(const Path& path, const CancellationToken& cancel) = 0;  // xoá vĩnh viễn, đệ quy
+    // Không đặt tên CreateDirectory: windows.h định nghĩa macro CreateDirectory → CreateDirectoryW.
+    virtual Result<void> MakeDirectory(const Path& path) = 0;   // đã tồn tại → AlreadyExists
+    virtual Result<void> Rename(const Path& path, std::string_view newName) = 0;
+};

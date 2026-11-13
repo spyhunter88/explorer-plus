@@ -1,0 +1,359 @@
+#pragma once
+// Cửa sổ chính. Xem docs/ARCHITECTURE.md §11.1.
+//
+//   ┌──────────────────────── thanh tiêu đề tự vẽ ─────────────────────────────────┐
+//   │ Dual File Manager │ [tab][tab][+]         (kéo cửa sổ)   [◫]  [–][□][✕]       │
+//   ├───────────────────┴──────────────────────────────────────────────────────────┤
+//   │ toolbar: [Mới][✂][⧉][📋][✎][🗑]          [Xem ▾][Đuôi file][File ẩn][Xem trước]│
+//   ├──────────┬─────────────────────────────┬──────────────────────┬──────────────┤
+//   │ Sidebar  │ [←][→][↑] đường dẫn     [⟳] │ (panel thứ hai —     │ Xem trước    │
+//   │ Truy cập │ Tên | Kích thước | Ngày sửa │  tuỳ chọn)           │ (tuỳ chọn)   │
+//   │ nhanh    │ danh sách / lưới biểu tượng │                      │              │
+//   │ Máy tính │ trạng thái                  │                      │              │
+//   ├──────────┴─────────────────────────────┴──────────────────────┴──────────────┤
+//   │ thanh tiến độ job (khi có)                                                   │
+//   └──────────────────────────────────────────────────────────────────────────────┘
+//
+//   MainWindow.cpp       — vòng đời, window proc (kể cả khung cửa sổ tự vẽ), chuột/bàn phím, lệnh
+//   MainWindowPaint.cpp  — bố cục, vẽ, hit-test
+
+#include <windows.h>
+
+#include <d2d1.h>
+
+#include <deque>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "BackgroundRunner.h"
+#include "D2DRenderer.h"
+#include "IconCache.h"
+#include "InlineEdit.h"
+#include "JobQueue.h"
+#include "Session.h"
+#include "TabManager.h"
+#include "Theme.h"
+#include "VirtualFS.h"
+#include "Win32AppHost.h"
+#include "win32/Win32Environment.h"
+#include "win32/Win32FileSystem.h"
+#include "win32/Win32IconProvider.h"
+#include "win32/Win32Watcher.h"
+
+enum class ViewMode : int { Details = 0, List = 1, SmallIcons = 2, LargeIcons = 3 };
+
+enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview };
+
+enum class HitKind {
+    None,
+    Caption,       // vùng trống của thanh tiêu đề (kéo cửa sổ)
+    CaptionMin,
+    CaptionMax,
+    CaptionClose,
+    DualToggle,
+    Toolbar,       // index = ToolCommand
+    Sidebar,       // index = mục trong sidebar
+    Pane,          // vùng trống trong panel
+    Tab,
+    TabClose,
+    NewTab,
+    NavBack,
+    NavForward,
+    NavUp,
+    NavRefresh,
+    PathBar,
+    Header,        // index = cột (0 tên, 1 kích thước, 2 ngày sửa)
+    HeaderDivider, // index = cột có mép phải đang được kéo
+    Item,          // index = vị trí trong view.order
+    ListEmpty,
+    ScrollBar,
+    BannerParent,
+    BannerClose,
+    Preview,
+    JobPause,      // id = JobId
+    JobCancel,
+};
+
+struct Hit {
+    HitKind  kind = HitKind::None;
+    PaneSide pane = PaneSide::Left;
+    size_t   index = 0;
+    uint64_t id = 0;
+
+    bool operator==(const Hit&) const = default;
+};
+
+class MainWindow {
+public:
+    static constexpr const wchar_t* kClassName = L"DualNativeFileManager.MainWindow";
+
+    MainWindow();
+    ~MainWindow();
+
+    MainWindow(const MainWindow&) = delete;
+    MainWindow& operator=(const MainWindow&) = delete;
+
+    bool Create(int showCmd, std::vector<Path> openPaths);
+
+private:
+    // Bố cục một panel. Danh sách được chia thành "dòng" (line):
+    //   - row-major (Chi tiết, Biểu tượng nhỏ/lớn): một dòng = một hàng ngang gồm perLine mục, cuộn dọc;
+    //   - column-major (Danh sách): một dòng = một cột dọc gồm perLine mục, cuộn ngang.
+    // TabState::scrollTopRow lưu dòng đầu tiên đang hiển thị.
+    struct PaneLayout {
+        struct TabRect {
+            TabId       id;
+            D2D1_RECT_F rect;
+            D2D1_RECT_F close;
+        };
+        bool visible = false;
+        D2D1_RECT_F bounds{}, tabStrip{}, pathRow{}, pathBox{}, banner{}, header{}, list{}, status{};
+        D2D1_RECT_F navBack{}, navForward{}, navUp{}, navRefresh{};
+        D2D1_RECT_F scrollTrack{}, scrollThumb{};
+        D2D1_RECT_F newTab{}, bannerParent{}, bannerClose{};
+        std::vector<TabRect> tabRects;
+        // Lưới mục.
+        ViewMode mode = ViewMode::Details;
+        bool     rowMajor = true;
+        float    itemsLeft = 0, itemsRight = 0, itemW = 0, itemH = 24;
+        size_t   perLine = 1, visibleLines = 1, lineCount = 0, topLine = 0;
+        // Cột (chỉ chế độ Chi tiết): mép trái/phải từng cột.
+        float colLeft[3]{}, colRight[3]{};
+        bool hasBanner = false, hasScroll = false;
+    };
+    struct JobLayout {
+        JobId       id;
+        D2D1_RECT_F row, text, bar, pause, cancel;
+    };
+    struct ToolButton {
+        ToolCommand  command;
+        D2D1_RECT_F  rect;
+        const wchar_t* glyph;
+        std::wstring label;     // rỗng: chỉ icon (có tooltip)
+        std::wstring tooltip;
+        bool         toggled = false;
+        bool         enabled = true;
+    };
+    struct SidebarItem {
+        enum class Kind { Header, Place, Pinned, Drive };
+        Kind         kind;
+        std::wstring label;
+        Path         path;
+        DriveInfo    drive;   // chỉ dùng khi kind == Drive
+    };
+    struct SidebarRow {
+        size_t      item;
+        D2D1_RECT_F rect;
+    };
+    struct PendingConflict {
+        ConflictRequest request;
+        ConflictReply   reply;
+    };
+    struct PendingSelect {
+        Utf8      name;
+        ULONGLONG deadline;
+    };
+    struct ColumnDrag {
+        int   column;
+        float startX;
+        float startWidth;
+    };
+    struct PreviewText {
+        Path         path;
+        bool         loading = true;
+        bool         binary = false;
+        std::wstring text;
+    };
+
+    static LRESULT CALLBACK StaticProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT Proc(UINT msg, WPARAM wp, LPARAM lp);
+
+    // --- Vòng đời ---
+    void OnCreated();
+    bool OnClose();
+    void OnDestroy();
+    void ApplyTheme();
+    void OnDpiChanged(UINT dpi, const RECT* suggested);
+    void RecreateEditFont();
+    void SaveSessionNow();
+
+    // --- Khung cửa sổ tự vẽ (MainWindow.cpp) ---
+    LRESULT OnNcCalcSize(WPARAM wp, LPARAM lp);
+    LRESULT OnNcHitTest(LPARAM lp);
+    int  ResizeBorderPx() const;
+
+    // --- Vẽ (MainWindowPaint.cpp) ---
+    void ComputeLayout();
+    void LayoutItems(PaneLayout& L, const TabState* tab);
+    void LayoutToolbar(float width);
+    void Paint();
+    void PaintTitleBar();
+    void PaintTabs(PaneSide side);
+    void PaintToolbar();
+    void PaintSidebar();
+    void PaintPane(PaneSide side);
+    void PaintItems(PaneSide side, const TabState& tab);
+    void PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip, bool thumbnail);
+    void PaintPreview();
+    void PaintJobs();
+    void PaintTooltip();
+    void UpdateTimers();
+    Hit  HitTest(float x, float y) const;
+    std::wstring BannerText(const TabState& tab) const;
+    bool BannerVisible(const TabState& tab) const;
+    std::vector<SidebarItem> BuildSidebar() const;
+
+    // --- Hình học lưới mục ---
+    D2D1_RECT_F ItemRect(PaneSide side, size_t index) const;
+    D2D1_RECT_F NameRect(PaneSide side, size_t index) const;
+    std::optional<size_t> IndexAt(PaneSide side, float x, float y) const;
+
+    // --- Tiện ích ---
+    float Scale() const { return static_cast<float>(dpi_) / 96.0f; }
+    uint32_t Px(float dip) const { return static_cast<uint32_t>(dip * Scale() + 0.5f); }
+    RECT ToPx(const D2D1_RECT_F& r) const;
+    POINT ToScreen(float x, float y) const;
+    const TabState* ActiveTab(PaneSide side) const;
+    const TabState* ActiveTab() const { return ActiveTab(ActiveSide()); }
+    PaneSide ActiveSide() const { return dualPane_ ? tabs_->State().activePane : PaneSide::Left; }
+    static PaneSide Other(PaneSide s) { return s == PaneSide::Left ? PaneSide::Right : PaneSide::Left; }
+    std::optional<size_t> RowOfEntry(const TabState& tab, uint32_t entry) const;
+    std::vector<Path> SelectedPaths(const TabState& tab) const;
+    Path EntryPath(const TabState& tab, uint32_t entry) const;
+    std::wstring DisplayName(std::string_view name, bool isDirectory) const;   // ẩn đuôi file nếu cần
+
+    // --- Chuột / bàn phím ---
+    void OnLButtonDown(float x, float y, WPARAM keys);
+    void OnLButtonUp();
+    void OnLButtonDblClk(float x, float y);
+    void OnMouseMove(float x, float y);
+    void OnRButtonUp(float x, float y);
+    void OnMButtonUp(float x, float y);
+    void OnXButtonUp(bool forward, float x, float y);
+    void OnMouseWheel(int delta, float x, float y);
+    bool OnSetCursor();
+    bool OnKeyDown(UINT vk, bool alt);
+    void OnChar(wchar_t ch);
+    void DragScroll(float x, float y);
+    void SetHover(const Hit& hit);
+
+    // --- Chọn / cuộn ---
+    void ActivatePane(PaneSide side);
+    void SelectRow(PaneSide side, size_t row, bool ctrl, bool shift);
+    void SetFocusRow(PaneSide side, size_t row, bool extend);
+    void MoveFocus(long delta, bool extend);
+    void SelectAll();
+    void ClearSelection();
+    void ScrollTo(PaneSide side, long topLine);
+    void EnsureVisible(PaneSide side, size_t row);
+
+    // --- Lệnh ---
+    void OpenRow(PaneSide side, size_t row, bool inNewTab = false);
+    void OpenFocused();
+    void NavigateActive(const Path& path);
+    void CopyOrMoveToOtherPane(bool move);
+    void DeleteSelected(bool permanent);
+    void BeginRename();
+    void BeginNewFolder();
+    void BeginEditPath(PaneSide side);
+    void NewTab(PaneSide side, const Path& path, bool activate);
+    void CloseActiveTab();
+    void NextTab(int direction);
+    void ToggleHidden();
+    void ToggleExtensions();
+    void TogglePreview();
+    void ToggleDualPane();
+    void ToggleSidebar();
+    void SetViewMode(ViewMode mode);
+    void AutoFitColumn(int column);
+    void RunTool(ToolCommand command, const D2D1_RECT_F& buttonRect);
+    void PinFolder(const Path& path);
+    void UnpinFolder(const Path& path);
+    void ReloadPlaces();
+    void LoadPreviewText(const Path& path);
+    void ClipboardCopy(bool cut);
+    void ClipboardPaste();
+    void ShowItemMenu(POINT screen);
+    void ShowBackgroundMenu(POINT screen);
+    void ShowSidebarMenu(size_t item, POINT screen);
+    void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
+    void ShowViewMenu(POINT screen);
+    void SubmitJob(JobType type, std::vector<Path> sources, Path target);
+    void ExpectSelection(TabId tab, Utf8 name);
+    void ApplyPendingSelections();
+
+    // --- Hộp thoại ---
+    void OnConflict(const ConflictRequest& request, ConflictReply reply);
+    void ProcessConflicts();
+    bool Confirm(const std::wstring& title, const std::wstring& text, const std::wstring& okText);
+    void ShowError(const std::wstring& title, const std::wstring& text);
+
+    HWND hwnd_ = nullptr;
+    UINT dpi_ = 96;
+    int  showCmd_ = SW_SHOWDEFAULT;
+    std::vector<Path> initialPaths_;
+    Session session_;
+
+    // Dịch vụ. Thứ tự khai báo = thứ tự khởi tạo; các unique_ptr được giải phóng sớm trong OnDestroy.
+    Win32FileSystem   fs_;
+    Win32Watcher      watcher_;
+    Win32IconProvider iconProvider_;
+    Win32Environment  env_;
+    Win32AppHost      host_;
+    std::unique_ptr<VirtualFS>        vfs_;
+    std::unique_ptr<TabManager>       tabs_;
+    std::unique_ptr<JobQueue>         jobs_;
+    std::unique_ptr<IconCache>        icons_;
+    std::unique_ptr<BackgroundRunner> runner_;
+
+    D2DRenderer renderer_;
+    Theme       theme_ = MakeTheme(false);
+    InlineEdit  edit_;
+    HFONT       editFont_ = nullptr;
+
+    // Bố cục (tính lại mỗi frame và trước mỗi lần hit-test).
+    D2D1_RECT_F titleBar_{}, captionMin_{}, captionMax_{}, captionClose_{}, dualToggle_{};
+    D2D1_RECT_F commandBar_{}, sidebarArea_{}, previewArea_{};
+    std::vector<ToolButton>  tools_;
+    PaneLayout               layout_[2];
+    std::vector<SidebarItem> sidebarItems_;
+    std::vector<SidebarRow>  sidebarRows_;
+    std::vector<JobProgress> jobSnapshot_;
+    std::vector<JobLayout>   jobLayout_;
+    D2D1_RECT_F              jobsArea_{};
+
+    // Trạng thái giao diện (lưu trong phiên).
+    bool     dualPane_ = false;
+    bool     showSidebar_ = true;
+    bool     showHidden_ = false;
+    bool     showExtensions_ = true;
+    bool     showPreview_ = false;
+    ViewMode viewMode_ = ViewMode::Details;
+    float    colWidth_[3] = {360, 96, 150};   // Tên / Kích thước / Ngày sửa (DIP)
+    std::vector<Path>       pinned_;
+
+    std::vector<KnownPlace> places_;
+    std::vector<DriveInfo>  drives_;
+    std::optional<PreviewText> previewText_;
+    bool  windowActive_ = true;
+    float sidebarScroll_ = 0;
+
+    Hit  hover_;
+    bool trackingMouse_ = false;
+    bool trackingNcMouse_ = false;
+    WPARAM captionPressed_ = 0;   // HTMINBUTTON / HTMAXBUTTON / HTCLOSE đang được nhấn
+    std::optional<PaneSide>   scrollDrag_;
+    float                     scrollDragGrab_ = 0;
+    std::optional<ColumnDrag> columnDrag_;
+    std::wstring typeAhead_;
+    ULONGLONG    typeAheadTick_ = 0;
+    std::map<TabId, PendingSelect> pendingSelect_;
+    std::map<TabId, uint64_t>      dismissedError_;
+    std::deque<PendingConflict>    conflicts_;
+    bool conflictDialogOpen_ = false;
+    bool jobTimer_ = false;
+    bool clearTimer_ = false;
+};

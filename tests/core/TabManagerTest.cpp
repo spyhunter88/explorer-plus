@@ -1,0 +1,443 @@
+// Kiểm tra TabManager + VirtualFS với FakeFileSystem, FakeWatcher và QueueAppHost.
+// Luồng test đóng vai UI thread: mọi thao tác TabManager và PumpUntil chạy trên nó.
+
+#include <chrono>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "TabManager.h"
+#include "VirtualFS.h"
+
+#include "TestHarness.h"
+#include "fakes/FakeFileSystem.h"
+#include "fakes/FakeWatcher.h"
+#include "fakes/QueueAppHost.h"
+
+using namespace std::chrono_literals;
+
+namespace {
+
+struct Fixture {
+    explicit Fixture(TabManagerOptions tabOptions = {}) {
+        fs.AddDir("/a");
+        fs.AddDir("/a/Sub");
+        fs.AddFile("/a/file10.txt", 100);
+        fs.AddFile("/a/file2.txt", 20);
+        fs.AddFile("/a/.hidden", 1, 0, EntryFlag_Hidden);
+        fs.AddFile("/a/Sub/inner.txt", 5);
+
+        VirtualFSOptions vfsOptions;
+        vfsOptions.debounce = 5ms;
+        vfs = std::make_unique<VirtualFS>(fs, watcher, host, vfsOptions);
+        tabs = std::make_unique<TabManager>(*vfs, host, tabOptions);
+    }
+
+    ~Fixture() {
+        tabs.reset();
+        vfs.reset();
+    }
+
+    const TabState& Tab(TabId id) const { return *tabs->FindTab(id); }
+
+    bool WaitIdle(TabId id) {
+        return host.PumpUntil([&] { return Tab(id).loadState != LoadState::Loading; });
+    }
+
+    std::vector<std::string> Rows(TabId id) const {
+        std::vector<std::string> out;
+        const DirectoryView& v = Tab(id).view;
+        for (size_t r = 0; r < v.RowCount(); ++r) out.emplace_back(v.RowName(r));
+        return out;
+    }
+
+    std::optional<uint32_t> EntryIndex(TabId id, std::string_view name) const {
+        const auto& s = *Tab(id).view.snapshot;
+        for (size_t i = 0; i < s.entries.size(); ++i)
+            if (s.Name(s.entries[i]) == name) return static_cast<uint32_t>(i);
+        return std::nullopt;
+    }
+
+    std::string EntryName(TabId id, uint32_t index) const {
+        const auto& s = *Tab(id).view.snapshot;
+        return std::string(s.Name(s.entries[index]));
+    }
+
+    FakeFileSystem fs;
+    FakeWatcher    watcher;
+    QueueAppHost   host;
+    std::unique_ptr<VirtualFS>  vfs;
+    std::unique_ptr<TabManager> tabs;
+};
+
+using Rows_t = std::vector<std::string>;
+
+} // namespace
+
+TEST(Tabs_InitialLoad) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    CHECK(f.Tab(id).loadState == LoadState::Loading);
+    REQUIRE(f.WaitIdle(id));
+
+    const TabState& tab = f.Tab(id);
+    CHECK(tab.loadState == LoadState::Idle);
+    CHECK(tab.currentPath.Str() == "/a");
+    CHECK(tab.backStack.empty());
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file2.txt", "file10.txt"}));
+    CHECK(f.watcher.WatchCount(Path("/a")) == 1);
+    CHECK(f.host.renderRequests > 0);
+}
+
+TEST(Tabs_NavigateHistoryAndFocusOnGoUp) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.tabs->Navigate(id, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+    CHECK(f.Rows(id) == (Rows_t{"inner.txt"}));
+    CHECK(f.watcher.WatchCount(Path("/a")) == 0);       // đã huỷ theo dõi thư mục cũ
+    CHECK(f.watcher.WatchCount(Path("/a/Sub")) == 1);
+
+    // Đi lên: focus vào thư mục vừa rời.
+    f.tabs->GoUp(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a");
+    REQUIRE(f.Tab(id).selection.focus.has_value());
+    CHECK(f.EntryName(id, *f.Tab(id).selection.focus) == "Sub");
+    CHECK(f.Tab(id).backStack.size() == 2);   // [/a, /a/Sub]
+    CHECK(f.Tab(id).forwardStack.empty());
+
+    f.tabs->GoBack(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+    CHECK(f.Tab(id).backStack.size() == 1);
+    CHECK(f.Tab(id).forwardStack.size() == 1);
+
+    f.tabs->GoForward(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a");
+    CHECK(f.Tab(id).forwardStack.empty());
+    CHECK(f.Tab(id).backStack.size() == 2);
+}
+
+TEST(Tabs_MultiStepBackAndForward) {
+    Fixture f;
+    f.fs.AddDir("/a/Sub/Deep");
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/"));
+    REQUIRE(f.WaitIdle(id));
+    for (const char* p : {"/a", "/a/Sub", "/a/Sub/Deep"}) {
+        f.tabs->Navigate(id, Path(p));
+        REQUIRE(f.WaitIdle(id));
+    }
+    // back = [/, /a, /a/Sub], hiện tại /a/Sub/Deep
+    REQUIRE(f.Tab(id).backStack.size() == 3);
+
+    f.tabs->GoBack(id, 3);   // nhảy thẳng về "/"
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/");
+    CHECK(f.Tab(id).backStack.empty());
+    REQUIRE(f.Tab(id).forwardStack.size() == 3);
+    CHECK(f.Tab(id).forwardStack.back().Str() == "/a");   // Forward tiếp theo đi đúng từng bước
+
+    f.tabs->GoForward(id, 2);   // → /a/Sub
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+    REQUIRE(f.Tab(id).backStack.size() == 2);
+    CHECK(f.Tab(id).backStack.back().Str() == "/a");
+    REQUIRE(f.Tab(id).forwardStack.size() == 1);
+    CHECK(f.Tab(id).forwardStack.back().Str() == "/a/Sub/Deep");
+
+    f.tabs->GoBack(id, 5);   // quá số bước: bỏ qua
+    f.host.PumpFor(30ms);
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+}
+
+TEST(Tabs_FailedNavigationStaysOnCurrentDirectory) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.tabs->Navigate(id, Path("/missing"));
+    REQUIRE(f.WaitIdle(id));
+    const TabState& tab = f.Tab(id);
+    CHECK(tab.loadState == LoadState::Error);
+    REQUIRE(tab.lastError.has_value());
+    CHECK(tab.lastError->code == FsErrorCode::NotFound);
+    CHECK(tab.currentPath.Str() == "/a");
+    CHECK(tab.backStack.empty());
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file2.txt", "file10.txt"}));
+
+    f.fs.SetError("/a/Sub", FsErrorCode::AccessDenied);
+    f.tabs->Navigate(id, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).lastError && f.Tab(id).lastError->code == FsErrorCode::AccessDenied);
+    CHECK(f.Tab(id).currentPath.Str() == "/a");
+}
+
+TEST(Tabs_StaleResultIsIgnored) {
+    Fixture f;
+    f.fs.AddDir("/slow");
+    f.fs.AddFile("/slow/x", 1);
+    f.fs.SetDelay("/slow", 150ms);
+
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.tabs->Navigate(id, Path("/slow"));
+    f.tabs->Navigate(id, Path("/a/Sub"));   // người dùng đổi ý ngay
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+
+    f.host.PumpFor(250ms);   // cho lần liệt kê /slow (đã huỷ) kịp trả về
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+    CHECK(f.Tab(id).loadState == LoadState::Idle);
+    CHECK(f.Tab(id).backStack.size() == 1);   // chỉ /a, không có /slow
+}
+
+TEST(Tabs_WatcherUpdatePreservesSelectionByName) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    auto idx = f.EntryIndex(id, "file2.txt");
+    REQUIRE(idx.has_value());
+    Selection sel;
+    sel.entries = {*idx};
+    sel.focus = *idx;
+    f.tabs->SetSelection(id, sel);
+    f.tabs->SetScrollTop(id, 2);
+
+    f.fs.AddFile("/a/aaa.txt", 1);
+    f.fs.Remove("/a/file10.txt");
+    ChangeBatch batch;
+    batch.changes.push_back({ChangeKind::Added, "aaa.txt", {}});
+    batch.changes.push_back({ChangeKind::Removed, "file10.txt", {}});
+    f.watcher.Fire(Path("/a"), batch);
+    f.watcher.Fire(Path("/a"), batch);   // sự kiện lặp phải được gộp
+
+    REQUIRE(f.host.PumpUntil([&] { return f.Rows(id) == Rows_t{"Sub", "aaa.txt", "file2.txt"}; }));
+    const TabState& tab = f.Tab(id);
+    REQUIRE(tab.selection.entries.size() == 1);
+    CHECK(f.EntryName(id, tab.selection.entries[0]) == "file2.txt");
+    REQUIRE(tab.selection.focus.has_value());
+    CHECK(f.EntryName(id, *tab.selection.focus) == "file2.txt");
+    CHECK(tab.scrollTopRow == 2);
+    CHECK(tab.currentPath.Str() == "/a");
+    CHECK(tab.backStack.empty());
+
+    f.host.PumpFor(50ms);
+    CHECK(f.fs.enumerateCalls == 2);   // 1 lần tải + 1 lần sau debounce
+}
+
+TEST(Tabs_SortAndFilterSync) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    SortSpec bySizeDesc;
+    bySizeDesc.column = SortColumn::Size;
+    bySizeDesc.descending = true;
+    f.tabs->SetSort(id, bySizeDesc);
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file10.txt", "file2.txt"}));   // ngưỡng mặc định → sort ngay
+
+    FilterSpec filter;
+    filter.showHidden = true;
+    filter.text = "FILE";
+    f.tabs->SetFilter(id, filter);
+    CHECK(f.Rows(id) == (Rows_t{"file10.txt", "file2.txt"}));
+}
+
+TEST(Tabs_SortAsyncForLargeDirectories) {
+    TabManagerOptions options;
+    options.asyncSortThreshold = 0;   // mọi thư mục đều sort trên worker
+    Fixture f(options);
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+
+    SortSpec bySizeDesc;
+    bySizeDesc.column = SortColumn::Size;
+    bySizeDesc.descending = true;
+    f.tabs->SetSort(id, bySizeDesc);
+    CHECK(f.Tab(id).sort == bySizeDesc);
+    REQUIRE(f.host.PumpUntil([&] { return f.Tab(id).view.sort == bySizeDesc; }));
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file10.txt", "file2.txt"}));
+}
+
+TEST(Tabs_SortChangedWhileLoading) {
+    Fixture f;
+    f.fs.SetDelay("/a", 60ms);
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+
+    SortSpec bySize;
+    bySize.column = SortColumn::Size;
+    f.tabs->SetSort(id, bySize);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).view.sort == bySize);
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file2.txt", "file10.txt"}));
+    CHECK(f.Tab(id).currentPath.Str() == "/a");
+}
+
+TEST(Tabs_RefreshKeepsSelection) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+    auto idx = f.EntryIndex(id, "file10.txt");
+    REQUIRE(idx.has_value());
+    Selection sel;
+    sel.entries = {*idx};
+    f.tabs->SetSelection(id, sel);
+
+    f.fs.AddFile("/a/0first", 1);
+    f.tabs->Refresh(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Rows(id).size() == 4);
+    REQUIRE(f.Tab(id).selection.entries.size() == 1);
+    CHECK(f.EntryName(id, f.Tab(id).selection.entries[0]) == "file10.txt");
+    CHECK(f.Tab(id).backStack.empty());
+}
+
+TEST(Tabs_CloseAndActivate) {
+    Fixture f;
+    const TabId first = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    CHECK(!f.tabs->CloseTab(first));   // tab cuối của panel
+
+    const TabId second = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));
+    const TabId right = f.tabs->NewTab(PaneSide::Right, Path("/a"));
+    CHECK(f.tabs->State().Pane(PaneSide::Left).activeTab == 1);
+
+    f.tabs->ActivateTab(first);
+    CHECK(f.tabs->State().Pane(PaneSide::Left).activeTab == 0);
+    CHECK(f.tabs->State().activePane == PaneSide::Left);
+
+    CHECK(f.tabs->CloseTab(first));
+    CHECK(f.tabs->FindTab(first) == nullptr);
+    CHECK(f.tabs->State().Pane(PaneSide::Left).tabs.size() == 1);
+    CHECK(f.tabs->State().Pane(PaneSide::Left).activeTab == 0);
+
+    f.tabs->ActivateTab(right);
+    CHECK(f.tabs->State().activePane == PaneSide::Right);
+
+    // Kết quả của tab đã đóng không gây lỗi.
+    REQUIRE(f.WaitIdle(second));
+    REQUIRE(f.WaitIdle(right));
+    CHECK(f.Rows(second) == (Rows_t{"inner.txt"}));
+}
+
+TEST(Tabs_DeletedDirectoryOffersGoToParent) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.fs.Remove("/a/Sub");
+    f.watcher.Fire(Path("/a/Sub"), ChangeBatch{});
+    REQUIRE(f.host.PumpUntil([&] {
+        return f.Tab(id).lost && f.Tab(id).lost->parentStatus != ParentStatus::Checking;
+    }));
+
+    const TabState& tab = f.Tab(id);
+    CHECK(tab.loadState == LoadState::Error);
+    CHECK(tab.lost->error.code == FsErrorCode::NotFound);
+    CHECK(tab.lost->parentStatus == ParentStatus::Available);
+    REQUIRE(tab.lost->parent.has_value());
+    CHECK(tab.lost->parent->Str() == "/a");
+    CHECK(f.Rows(id) == (Rows_t{"inner.txt"}));   // vẫn hiện nội dung cũ
+
+    // Tab duy nhất của panel → không đóng được.
+    CHECK(!f.tabs->CanCloseTab(id));
+    CHECK(!f.tabs->ResolveLostDirectory(id, LostDirectoryAction::CloseTab));
+
+    CHECK(f.tabs->ResolveLostDirectory(id, LostDirectoryAction::GoToParent));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).currentPath.Str() == "/a");
+    CHECK(!f.Tab(id).lost.has_value());
+    CHECK(f.Tab(id).loadState == LoadState::Idle);
+    CHECK(f.Tab(id).backStack.empty());   // thư mục đã mất không vào lịch sử
+    CHECK(f.Rows(id) == (Rows_t{"file2.txt", "file10.txt"}));
+}
+
+TEST(Tabs_DeletedDirectoryWithoutParentOnlyOffersClose) {
+    Fixture f;
+    const TabId keep = f.tabs->NewTab(PaneSide::Right, Path("/"));
+    const TabId id = f.tabs->NewTab(PaneSide::Right, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(keep));
+    REQUIRE(f.WaitIdle(id));
+
+    f.fs.Remove("/a");   // xoá cả thư mục cha
+    f.watcher.Fire(Path("/a/Sub"), ChangeBatch{});
+    REQUIRE(f.host.PumpUntil([&] {
+        return f.Tab(id).lost && f.Tab(id).lost->parentStatus != ParentStatus::Checking;
+    }));
+    CHECK(f.Tab(id).lost->parentStatus == ParentStatus::Missing);
+    CHECK(!f.tabs->ResolveLostDirectory(id, LostDirectoryAction::GoToParent));
+
+    CHECK(f.tabs->CanCloseTab(id));
+    CHECK(f.tabs->ResolveLostDirectory(id, LostDirectoryAction::CloseTab));
+    CHECK(f.tabs->FindTab(id) == nullptr);
+    CHECK(f.tabs->FindTab(keep) != nullptr);
+}
+
+TEST(Tabs_RefreshOfDeletedDirectoryMarksLost) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.fs.Remove("/a/Sub");
+    f.tabs->Refresh(id);
+    REQUIRE(f.host.PumpUntil([&] {
+        return f.Tab(id).lost && f.Tab(id).lost->parentStatus == ParentStatus::Available;
+    }));
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+
+    // Thư mục được tạo lại → Refresh thành công thì hết trạng thái "mất".
+    f.fs.AddDir("/a/Sub");
+    f.fs.AddFile("/a/Sub/new.txt", 1);
+    f.tabs->Refresh(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(!f.Tab(id).lost.has_value());
+    CHECK(f.Tab(id).loadState == LoadState::Idle);
+    CHECK(f.Rows(id) == (Rows_t{"new.txt"}));
+}
+
+TEST(Tabs_GoToParentThatFailsKeepsLostState) {
+    Fixture f;
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+
+    f.fs.Remove("/a/Sub");
+    f.watcher.Fire(Path("/a/Sub"), ChangeBatch{});
+    REQUIRE(f.host.PumpUntil([&] {
+        return f.Tab(id).lost && f.Tab(id).lost->parentStatus == ParentStatus::Available;
+    }));
+
+    f.fs.SetError("/a", FsErrorCode::AccessDenied);   // cha bị khoá ngay sau khi kiểm tra
+    CHECK(f.tabs->ResolveLostDirectory(id, LostDirectoryAction::GoToParent));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).loadState == LoadState::Error);
+    CHECK(f.Tab(id).lastError && f.Tab(id).lastError->code == FsErrorCode::AccessDenied);
+    CHECK(f.Tab(id).lost.has_value());
+    CHECK(f.Tab(id).currentPath.Str() == "/a/Sub");
+}
+
+TEST(Tabs_ShutdownWithWorkInFlight) {
+    QueueAppHost host;
+    FakeFileSystem fs;
+    FakeWatcher watcher;
+    fs.AddDir("/slow");
+    fs.SetDelay("/slow", 100ms);
+    fs.AddDir("/fast");
+    {
+        VirtualFS vfs(fs, watcher, host);
+        TabManager tabs(vfs, host);
+        tabs.NewTab(PaneSide::Left, Path("/slow"));
+        const TabId fast = tabs.NewTab(PaneSide::Right, Path("/fast"));
+        host.PumpUntil([&] { return tabs.FindTab(fast)->loadState == LoadState::Idle; });
+        watcher.Fire(Path("/fast"), ChangeBatch{});
+        // TabManager và VirtualFS bị huỷ khi còn việc đang chạy / chờ.
+    }
+    CHECK(watcher.WatchCount(Path("/fast")) == 0);
+    host.PumpFor(150ms);   // task còn trong hàng đợi UI phải bị bỏ qua an toàn
+    CHECK(true);
+}

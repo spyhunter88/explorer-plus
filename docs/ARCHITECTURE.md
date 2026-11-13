@@ -1,0 +1,650 @@
+# Kiến trúc DualNativeFileManager
+
+> Trạng thái: **Bản đề xuất (Draft)** — các mục đánh dấu **[QĐ]** là quyết định kiến trúc cần chốt trước khi viết code.
+> Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
+
+## Mục lục
+
+1. [Mục tiêu và phi mục tiêu](#1-mục-tiêu-và-phi-mục-tiêu)
+2. [Tổng quan các tầng](#2-tổng-quan-các-tầng)
+3. [Quy tắc phụ thuộc](#3-quy-tắc-phụ-thuộc)
+4. [Mô hình luồng (Threading)](#4-mô-hình-luồng-threading)
+5. [Mã hoá chuỗi và đường dẫn](#5-mã-hoá-chuỗi-và-đường-dẫn)
+6. [Mô hình dữ liệu và ownership](#6-mô-hình-dữ-liệu-và-ownership)
+7. [Interface giữa các tầng](#7-interface-giữa-các-tầng)
+8. [Các luồng dữ liệu chính](#8-các-luồng-dữ-liệu-chính)
+9. [JobQueue — thao tác file nền](#9-jobqueue--thao-tác-file-nền)
+10. [Xử lý lỗi](#10-xử-lý-lỗi)
+11. [Rendering](#11-rendering)
+12. [Khởi động, single-instance và vòng đời](#12-khởi-động-single-instance-và-vòng-đời)
+13. [Mục tiêu hiệu năng](#13-mục-tiêu-hiệu-năng)
+14. [Kiểm thử](#14-kiểm-thử)
+15. [Bảng quyết định kiến trúc](#15-bảng-quyết-định-kiến-trúc)
+16. [Câu hỏi còn mở](#16-câu-hỏi-còn-mở)
+
+---
+
+## 1. Mục tiêu và phi mục tiêu
+
+**Mục tiêu**
+- File manager hai panel (side-by-side), nhiều tab mỗi panel, chạy native trên Windows 10+ và macOS 13+.
+- Cảm giác "tức thì": mở thư mục, cuộn, chọn file không bao giờ làm đứng UI, kể cả thư mục 100k+ file hoặc ổ mạng chậm.
+- Logic nghiệp vụ viết **một lần** trong Core (C++20 chuẩn), kiểm thử được mà không cần OS thật.
+
+**Phi mục tiêu (giai đoạn đầu)**
+- Linux, mobile.
+- Cross-platform UI toolkit (Qt, Electron, ...). UI được viết riêng cho từng OS — đây là chủ đích, không phải nợ kỹ thuật.
+- Plugin system, scripting.
+
+---
+
+## 2. Tổng quan các tầng
+
+```mermaid
+flowchart TB
+    subgraph UI["ui/ (win32 | macos)"]
+        Window["Window + Input"]
+        Renderer["Renderer (Direct2D | CoreAnimation/Metal)"]
+    end
+
+    subgraph Core["core/ (C++20 thuần)"]
+        App["AppController"]
+        Tabs["TabManager"]
+        VFS["VirtualFS (snapshot + view)"]
+        Jobs["JobQueue"]
+    end
+
+    subgraph Platform["platform/ (win32 | macos)"]
+        FS["IFileSystem"]
+        Watch["IDirectoryWatcher"]
+        Shell["IShellIntegration"]
+        Host["IAppHost (dispatch, IPC)"]
+    end
+
+    Window -- "lệnh người dùng" --> App
+    App --> Tabs --> VFS
+    App --> Jobs
+    VFS -- "liệt kê, đọc metadata" --> FS
+    Jobs -- "copy/move/delete" --> FS
+    VFS -- "đăng ký theo dõi" --> Watch
+    App -- "PostToUI, RequestRender" --> Host
+    Renderer -- "đọc ViewModel (read-only)" --> App
+    Window -- "context menu, icon" --> Shell
+```
+
+| Tầng | Ngôn ngữ | Được phép dùng | Trách nhiệm |
+|---|---|---|---|
+| `core/` | C++20 chuẩn | STL, không gì khác | Trạng thái ứng dụng, tab, sắp xếp/lọc, hàng đợi job, chính sách xử lý xung đột |
+| `platform/` | C++ (Win), Objective-C++ (Mac) | API hệ điều hành | Hiện thực các interface trong `core/ports/`: liệt kê file, copy, watcher, shell, IPC |
+| `ui/` | C++ (Win), Objective-C++ (Mac) | Direct2D/DirectWrite/WIC; AppKit/CoreGraphics/Metal | Cửa sổ, input, layout, vẽ, upload icon lên GPU |
+
+**Điểm khác với tài liệu cũ:** `IOSBackend` được tách thành nhiều interface nhỏ (xem §7), và **vị trí trên màn hình (x, y) không bao giờ đi vào Core**.
+
+---
+
+## 3. Quy tắc phụ thuộc
+
+```
+ui/        ──► core/   (và platform/ cho phần shell cần HWND/NSView)
+platform/  ──► core/ports/   (chỉ hiện thực interface)
+core/      ──► (không phụ thuộc gì ngoài STL)
+```
+
+Quy tắc:
+1. `core/` **không** `#include` bất kỳ header nào của OS (`<windows.h>`, `<Foundation/...>`, `<CoreServices/...>`), không chứa tên hàm OS kể cả trong comment hướng dẫn hiện thực (ví dụ `CopyFileExW` phải nằm trong `platform/win32`).
+2. `core/` không include file nào từ `platform/` hay `ui/`.
+3. `platform/` không include `ui/`.
+
+**[QĐ-1] Ép quy tắc bằng build, không bằng kỷ luật.** Hiện `CMakeLists.txt` build tất cả vào một target và thêm cả 3 thư mục include cho mọi file, nên `core/` vẫn include được `platform/`. Đề xuất:
+
+```cmake
+add_library(dnfm_core STATIC ${CORE_SOURCES})
+target_include_directories(dnfm_core PUBLIC src/core)      # core chỉ thấy chính nó
+
+add_library(dnfm_platform STATIC ${PLATFORM_SOURCES})
+target_link_libraries(dnfm_platform PUBLIC dnfm_core)
+
+add_executable(${PROJECT_NAME} ... ${UI_SOURCES})
+target_link_libraries(${PROJECT_NAME} PRIVATE dnfm_core dnfm_platform)
+```
+
+Đã hiện thực trong [CMakeLists.txt](../CMakeLists.txt):
+- Target `dnfm_check_core_includes` chạy [cmake/CheckCoreIncludes.cmake](../cmake/CheckCoreIncludes.cmake) mỗi lần build và báo lỗi nếu `src/core` include header OS (`windows.h`, `Foundation/`, `unistd.h`...), `platform/`, `ui/` hoặc `../`.
+- Mặc định build `dnfm_core` + `dnfm_core_tests` (mọi OS); trên Windows thêm `dnfm_platform` + `dnfm_platform_tests` (`DNFM_BUILD_PLATFORM`) và ứng dụng `DualNativeFileManager.exe` (`DNFM_BUILD_APP`). Trên macOS hiện chỉ build core + test cho tới khi có mã nguồn platform/UI.
+
+Bố cục `src/core` hiện tại:
+
+```text
+src/core/
+ ├── IPlatform.h          # include gộp các port + struct PlatformPorts
+ ├── JobQueue.h           # §9
+ ├── VirtualFS.h          # §6.3, §8
+ ├── TabManager.h         # §6.4
+ ├── model/               # Path, FileEntry/DirectorySnapshot, FsError, Bitmap
+ ├── ports/               # IFileSystem, IDirectoryWatcher, IIconProvider, IAppHost, IEnvironment
+ └── util/                # Expected, CancellationToken
+```
+
+---
+
+## 4. Mô hình luồng (Threading)
+
+Đây là quyết định quan trọng nhất của kiến trúc vì cả AppKit lẫn Direct2D đều yêu cầu thao tác UI trên một luồng duy nhất.
+
+**[QĐ-2] Mô hình "single owner": toàn bộ trạng thái Core thuộc về UI thread.**
+
+| Luồng | Số lượng | Được làm | Không được làm |
+|---|---|---|---|
+| **UI thread** (main) | 1 | Xử lý input, đọc/ghi trạng thái Core (`TabManager`, `VirtualFS`), vẽ, gọi shell context menu | Gọi I/O đồng bộ (liệt kê thư mục, đọc metadata, mở file mạng) |
+| **Enumeration workers** | pool nhỏ (2–4) | Liệt kê thư mục, sắp xếp snapshot lớn | Chạm vào trạng thái Core |
+| **Job workers** | 1 cho mỗi ổ vật lý đích (§9) | Copy/move/delete | Chạm vào trạng thái Core |
+| **Thumbnail/icon workers** | pool nhỏ; trên Win là luồng **COM STA** | Trích icon/thumbnail ra bitmap CPU | Upload GPU (việc của UI) |
+| **Watcher thread** | 1 (Win) / dispatch queue (Mac) | Nhận sự kiện thay đổi file | Chạm vào trạng thái Core |
+
+Quy tắc giao tiếp:
+1. Luồng nền **chỉ tạo ra dữ liệu bất biến** (ví dụ `DirectorySnapshot`, `JobProgress`, `IconBitmap`) rồi gửi về UI thread qua `IAppHost::PostToUI(std::function<void()>)`.
+   - Win: `PostMessage(hwnd, WM_APP_DISPATCH, ...)` + hàng đợi có mutex.
+   - Mac: `dispatch_async(dispatch_get_main_queue(), ...)`.
+2. `IAppHost::RequestRender()` **an toàn khi gọi từ mọi luồng** và được gộp (coalesce): gọi 1000 lần trong một frame chỉ vẽ một lần.
+3. Không có mutex nào bảo vệ trạng thái Core — vì chỉ một luồng chạm vào nó. Mutex chỉ xuất hiện bên trong hạ tầng (hàng đợi job, hàng đợi dispatch).
+4. Mọi tác vụ nền nhận một `CancellationToken`. Khi người dùng rời thư mục, token của lần liệt kê cũ bị huỷ và kết quả trả về muộn bị bỏ qua (kiểm tra `generation` trước khi áp dụng).
+
+> Ghi chú portability: không dựa vào `std::jthread`/`std::stop_token` — libc++ của Apple hỗ trợ chậm. Dùng `CancellationToken` tự viết (một `std::shared_ptr<std::atomic<bool>>`).
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant W as Enumeration worker
+    UI->>W: Enumerate(path, token, gen=42)
+    Note over UI: vẫn vẽ, nhận input; hiển thị spinner sau 150ms
+    W-->>UI: PostToUI(snapshot, gen=42)
+    UI->>UI: if gen == tab.currentGen → áp dụng snapshot
+    UI->>UI: RequestRender()
+```
+
+---
+
+## 5. Mã hoá chuỗi và đường dẫn
+
+Vấn đề: `std::wstring` là UTF-16 trên Windows nhưng UTF-32 trên macOS. Code Core dùng `wstring` sẽ chạy khác nhau (độ dài, cắt chuỗi, so sánh) giữa hai nền tảng.
+
+**[QĐ-3] Core dùng UTF-8 (`std::string`) cho mọi tên file và đường dẫn.**
+- Platform chịu trách nhiệm chuyển đổi tại biên: Win `MultiByteToWideChar/WideCharToMultiByte` (CP_UTF8), Mac `NSString`/`fileSystemRepresentation`.
+- Kiểu tiện ích trong Core: `using Utf8 = std::string;` và `struct Path { Utf8 value; }` với các hàm `Parent()`, `Join()`, `FileName()` dùng dấu phân cách chuẩn hoá `/`; platform đổi sang `\` khi gọi API Windows.
+- Đường dẫn dài trên Windows: platform tự thêm tiền tố `\\?\` (và khai báo `longPathAware` trong manifest).
+- Chuẩn hoá Unicode: macOS (APFS) giữ nguyên dạng byte nhưng HFS+ trả về NFD. Core **không** tự chuẩn hoá tên; khi so sánh/tìm kiếm, dùng khoá so sánh do platform cung cấp (xem dưới).
+
+**Sắp xếp tự nhiên ("file2" < "file10") và không phân biệt hoa thường:** việc này phụ thuộc locale. Đề xuất platform tính trước một `sortKey` (byte string) cho mỗi item khi liệt kê (Win: `LCMapStringEx` với `LCMAP_SORTKEY | SORT_DIGITSASNUMBERS`; Mac: dùng `localizedStandardCompare` khi sắp xếp trong platform, hoặc tạo key tương đương). Core chỉ so sánh `sortKey` bằng `memcmp` → nhanh và giống hành vi Explorer/Finder.
+
+Giá phải trả: chuyển UTF-16 → UTF-8 cho 100k tên mất vài ms trên Windows. Chấp nhận được so với lợi ích một code path duy nhất.
+
+---
+
+## 6. Mô hình dữ liệu và ownership
+
+### 6.1 Bỏ `void* osSpecificHandle` trên từng item
+
+Thiết kế hiện tại giữ một PIDL/file-id cho **mỗi** file. Vấn đề:
+- Không rõ ai cấp phát/giải phóng → rò rỉ hoặc use-after-free khi copy `FileItem`.
+- Tạo PIDL cho 100k file (`SHParseDisplayName`) chậm hơn nhiều so với bản thân việc liệt kê.
+- Phần lớn item không bao giờ cần handle (chỉ cần khi mở context menu hoặc lấy thumbnail).
+
+**[QĐ-4] Item không giữ handle OS. Handle được tạo lười (lazy) từ đường dẫn khi cần, bên trong platform.**
+
+### 6.2 Cấu trúc dữ liệu
+
+```cpp
+// core/model/FileEntry.h
+struct FileEntry {
+    uint32_t nameOffset;     // vào DirectorySnapshot::nameArena
+    uint16_t nameLength;
+    uint16_t flags;          // IsDirectory, IsHidden, IsSymlink, IsSystem, IsReadOnly...
+    uint64_t size;
+    int64_t  modifiedTime;   // Unix time, đơn vị 100ns
+    uint32_t sortKeyOffset;  // vào sortKeyArena
+    uint32_t iconClass;      // id nhóm icon (theo phần mở rộng), 0 = cần icon riêng
+};
+
+// Bất biến sau khi tạo. Chia sẻ giữa các luồng bằng shared_ptr<const>.
+struct DirectorySnapshot {
+    Path                   path;
+    std::vector<FileEntry> entries;
+    std::string            nameArena;     // tất cả tên nối liền, UTF-8
+    std::string            sortKeyArena;
+    uint64_t               generation;
+    std::optional<FsError> partialError;  // ví dụ: một số file không đọc được
+};
+```
+
+Lý do dùng arena thay vì `std::vector<std::string>`: 100k file → 1 lần cấp phát thay vì 100k, cache-friendly khi sắp xếp và vẽ.
+
+### 6.3 View (sắp xếp/lọc)
+
+```cpp
+struct DirectoryView {
+    std::shared_ptr<const DirectorySnapshot> snapshot;
+    std::vector<uint32_t> order;      // chỉ số vào snapshot->entries sau sort/filter
+    SortSpec   sort;                  // cột + chiều
+    FilterSpec filter;                // chuỗi lọc, ẩn file ẩn...
+};
+```
+
+Đổi cột sắp xếp chỉ tạo lại `order`, không đụng snapshot. Với snapshot > 20k item, việc sắp xếp chạy trên worker rồi gửi `order` mới về UI.
+
+### 6.4 Tab và panel
+
+```cpp
+struct TabState {
+    TabId id;
+    Path  currentPath;
+    std::vector<Path> backStack, forwardStack;
+    DirectoryView view;
+    Selection selection;              // tập chỉ số + anchor + focus, theo FileEntry
+    uint32_t  scrollTopIndex;         // theo hàng, không phải pixel
+    uint64_t  pendingGeneration;
+    LoadState loadState;              // Idle | Loading | Error
+};
+
+struct PaneState { std::vector<TabState> tabs; size_t activeTab; };
+
+struct AppState  { PaneState left, right; PaneSide activePane; };
+```
+
+Lưu ý: `selection` phải được ánh xạ lại theo **tên** khi snapshot mới đến (do watcher), vì chỉ số thay đổi.
+
+Ownership tóm tắt:
+
+| Đối tượng | Chủ sở hữu | Luồng được ghi |
+|---|---|---|
+| `AppState`, `TabState`, `DirectoryView` | `AppController` | UI |
+| `DirectorySnapshot` | `shared_ptr<const>` chia sẻ | Không ai (bất biến) |
+| Handle OS (PIDL, `NSURL`, `HANDLE`) | Platform, phạm vi RAII trong một lời gọi | Platform |
+| Bitmap GPU (`ID2D1Bitmap`, `MTLTexture`) | UI, cache theo `iconClass` / đường dẫn | UI |
+
+---
+
+## 7. Interface giữa các tầng
+
+Các interface ("ports") đặt trong `core/ports/`. Tất cả có destructor ảo.
+
+```cpp
+// core/ports/IFileSystem.h — gọi từ luồng nền, KHÔNG gọi từ UI thread
+class IFileSystem {
+public:
+    virtual ~IFileSystem() = default;
+
+    virtual Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken&) = 0;
+    virtual Result<FileEntryDetails>  Stat(const Path& p) = 0;
+    virtual VolumeInfo                GetVolume(const Path& p) = 0;   // id ổ vật lý, loại (SSD/HDD/mạng), clone support
+
+    virtual Result<void> Copy  (const Path& src, const Path& dst, CopyOptions, IProgressSink&, const CancellationToken&) = 0;
+    virtual Result<void> Move  (const Path& src, const Path& dst, MoveOptions, IProgressSink&, const CancellationToken&) = 0;
+    virtual Result<void> Trash (const Path& p) = 0;
+    virtual Result<void> Delete(const Path& p, const CancellationToken&) = 0;   // xoá vĩnh viễn
+    virtual Result<void> MakeDirectory(const Path& p) = 0;
+    virtual Result<void> Rename(const Path& p, const Utf8& newName) = 0;
+};
+
+// core/ports/IDirectoryWatcher.h
+class IDirectoryWatcher {
+public:
+    virtual ~IDirectoryWatcher() = default;
+    // Callback gọi trên luồng watcher; Core tự PostToUI.
+    virtual WatchId Watch(const Path& dir, std::function<void(const ChangeBatch&)> onChange) = 0;
+    virtual void    Unwatch(WatchId) = 0;
+};
+
+// core/ports/IAppHost.h — hiện thực bởi ui/
+class IAppHost {
+public:
+    virtual ~IAppHost() = default;
+    virtual void PostToUI(std::function<void()> task) = 0;   // an toàn mọi luồng
+    virtual void RequestRender() = 0;                         // an toàn mọi luồng, coalesce
+};
+
+// core/ports/IIconProvider.h — trả về bitmap CPU, UI tự upload GPU
+class IIconProvider {
+public:
+    virtual ~IIconProvider() = default;
+    virtual Result<Bitmap> GetIcon(const Path& p, uint32_t sizePx) = 0;
+    virtual Result<Bitmap> GetThumbnail(const Path& p, uint32_t sizePx, const CancellationToken&) = 0;
+};
+```
+
+Những thứ **cố ý không** nằm trong Core:
+- **Context menu native** (`IContextMenu` trên Win, `NSMenu` trên Mac): cần `HWND`/`NSView` và phải chạy modal trên UI thread → do `ui/` gọi thẳng `platform/` với danh sách `Path` lấy từ Core.
+- **Drag & drop, clipboard**: tương tự, thuộc `ui/` + `platform/`. Core chỉ cung cấp "danh sách path đang chọn" và nhận lệnh "dán các path này vào thư mục X" (đi qua JobQueue).
+- **`DrawThumbnail(x, y)`**: bỏ. Core không biết layout; UI hỏi Core "item ở hàng i là gì" và tự vẽ.
+
+Interface cũ → mới:
+
+| Cũ | Mới |
+|---|---|
+| `IUIBackend::RequestRenderFrame` | `IAppHost::RequestRender` |
+| `IUIBackend::OnProgressUpdate` | Core cập nhật `JobProgress` trong state + `RequestRender` |
+| `IUIBackend::DrawThumbnail` | Bỏ — UI tự vẽ từ ViewModel |
+| `IOSBackend::ListDirectoryFast` | `IFileSystem::Enumerate` (có cancel, có lỗi) |
+| `IOSBackend::OpenNativeContextMenu` | `ui/` gọi `platform/` trực tiếp |
+| `IOSBackend::ExtractIconToGPU` | `IIconProvider::GetIcon` (CPU) + UI upload |
+| `IOSBackend::CheckSingleInstanceIPC` | `ui/` gọi trong hàm `main`, trước khi tạo Core (§12) |
+
+### 7.1 Hiện thực Windows ([src/platform/win32](../src/platform/win32))
+
+| Port | Lớp | API chính | Ghi chú |
+|---|---|---|---|
+| `IFileSystem` | `Win32FileSystem` | `FindFirstFileExW` (`FindExInfoBasic`, `LARGE_FETCH`), `CopyFileExW`, `MoveFileExW`, `IFileOperation` | Mọi đường dẫn đi qua `\\?\` → không giới hạn 260 ký tự |
+| `IDirectoryWatcher` | `Win32Watcher` | `ReadDirectoryChangesW` + 1 I/O completion port, 1 luồng | Mở thư mục với `FILE_SHARE_DELETE` để không chặn việc xoá/đổi tên |
+| `IIconProvider` | `Win32IconProvider` | `SHGetFileInfoW` + system image list; `IShellItemImageFactory` cho thumbnail | Trả bitmap premultiplied; cỡ thật theo image list (16/32/48/256) |
+| `IEnvironment` | `Win32Environment` | `SHGetKnownFolderPath` | |
+
+Chi tiết đáng chú ý:
+- **Sort key:** `LCMapStringEx(LCMAP_SORTKEY | LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS)` → cùng thứ tự với Explorer.
+- **iconClass:** băm phần mở rộng; `.exe`, `.lnk`, `.ico`, `.url`... và thư mục có thể tuỳ biến icon (ReadOnly/System) → 0 (icon riêng). Hằng số ở [Win32Util.h](../src/platform/win32/Win32Util.h).
+- **Ổ vật lý (lane của JobQueue):** `IOCTL_STORAGE_GET_DEVICE_NUMBER` trên volume mở với quyền 0 (không cần admin) → `PhysicalDriveN`; SSD/HDD qua `StorageDeviceSeekPenaltyProperty`; ổ mạng: mỗi share một lane.
+- **Copy:** huỷ bằng `PROGRESS_CANCEL` → Windows tự xoá file đích ghi dở. File ≥ 256 MB dùng `COPY_FILE_NO_BUFFERING`.
+- **Move:** không dùng `MOVEFILE_COPY_ALLOWED`; khác volume trả `NotSupported` để JobQueue tự copy + xoá (có tiến độ, hỏi xung đột).
+- **Delete (vĩnh viễn):** tự duyệt cây, gỡ thuộc tính chỉ đọc, **không đi vào junction/symlink** (chỉ xoá liên kết).
+- **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). Không có test tự động (sẽ ghi vào Thùng rác thật).
+- **Tên phương thức:** `IFileSystem::MakeDirectory` (không phải `CreateDirectory`) vì `windows.h` định nghĩa macro `CreateDirectory`.
+
+Test tích hợp ([tests/platform/win32](../tests/platform/win32), 22 test) chạy trên thư mục tạm thật: Unicode, đường dẫn > 260 ký tự, huỷ copy, junction, watcher (thêm/đổi tên/xoá, thư mục bị xoá, huỷ khi còn I/O chờ), icon, và một test đầu-cuối Core + Win32 (copy bằng JobQueue → tab đích tự cập nhật qua watcher → xoá thư mục đang mở → lên thư mục cha).
+
+---
+
+## 8. Các luồng dữ liệu chính
+
+### 8.1 Mở thư mục
+
+1. UI nhận Enter/double-click → `AppController::Navigate(tab, path)`.
+2. Core tăng `pendingGeneration`, huỷ token lần liệt kê trước, đặt `loadState = Loading`, giữ snapshot cũ trên màn hình.
+3. Worker gọi `IFileSystem::Enumerate`.
+   - Win: `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` hoặc `GetFileInformationByHandleEx(FileIdBothDirectoryInfo)`.
+   - Mac: `getattrlistbulk()`.
+4. Worker gửi snapshot về UI → Core kiểm tra generation → tạo `DirectoryView` → `RequestRender`.
+5. Sau đó (nền): đăng ký watcher, yêu cầu icon cho các hàng **đang hiển thị**.
+
+Thư mục rất lớn hoặc ổ mạng: cho phép worker gửi **snapshot từng phần** (ví dụ mỗi 5k item hoặc mỗi 100ms) để hàng đầu tiên hiện ra sớm. *(Chưa hiện thực.)*
+
+Đã hiện thực trong [TabManager.cpp](../src/core/TabManager.cpp):
+- **Chỉ commit khi thành công.** `currentPath`, `backStack`, `forwardStack` chỉ đổi khi liệt kê thành công. Lỗi (`NotFound`, `AccessDenied`...) → tab ở lại thư mục cũ, `loadState = Error`, `lastError` có chi tiết.
+- **Đi lên thư mục cha** (GoUp, Back, hoặc gõ đường dẫn cha) → focus vào thư mục vừa rời.
+- **Đổi sort/filter khi đang tải** → kết quả đến được dựng lại theo cấu hình mới, không cần tải lại.
+- Thư mục < `asyncSortThreshold` (mặc định 20.000 mục) sort ngay trên UI thread; lớn hơn thì sort trên worker (`VirtualFS::BuildView`).
+
+### 8.2 Thay đổi trên đĩa (watcher)
+
+1. Win `ReadDirectoryChangesW` / Mac FSEvents (`kFSEventStreamCreateFlagFileEvents`) gửi sự kiện.
+2. Core gộp sự kiện trong cửa sổ ~100ms (debounce).
+3. **Liệt kê lại toàn bộ** thư mục (đã hiện thực trong [VirtualFS.cpp](../src/core/VirtualFS.cpp)). Không vá snapshot bằng `Stat` vì `sortKey` và `iconClass` chỉ platform tính được trong `Enumerate`. Nếu đo thấy chậm với thư mục lớn, cân nhắc thêm `IFileSystem::EnumerateEntries(dir, names)` để chỉ lấy các mục thay đổi.
+4. Ánh xạ lại selection (entries, anchor, focus) theo tên; giữ vị trí cuộn (kẹp lại nếu vượt số hàng).
+
+Debounce dùng một luồng timer riêng trong VirtualFS (không chiếm worker). Mỗi subscription có tối đa một lần flush đang chờ; sự kiện đến trong lúc chờ được gộp.
+
+### 8.2.1 Thư mục đang mở bị mất
+
+Khi thư mục đang mở không liệt kê lại được (bị xoá, mất quyền, mất mạng) — phát hiện qua watcher hoặc khi Refresh thất bại:
+
+1. Tab chuyển sang `loadState = Error`, `lastError` và `lost` (`DirectoryLost`) có giá trị. **View cũ vẫn được giữ** để người dùng còn thấy nội dung trước đó.
+2. Core kiểm tra thư mục cha trực tiếp trên worker (`VirtualFS::ProbeDirectory`): `lost.parentStatus` đi từ `Checking` sang `Available` hoặc `Missing`.
+3. UI hiện thông báo kèm hai lựa chọn, gọi `TabManager::ResolveLostDirectory(id, action)`:
+
+| Lựa chọn | Bật khi | Kết quả |
+|---|---|---|
+| Lên thư mục cha | `parentStatus == Available` | Mở thư mục cha; thư mục đã mất **không** được đẩy vào lịch sử Back |
+| Đóng tab | `CanCloseTab(id)` (không phải tab cuối của panel) | Đóng tab |
+
+4. Nếu mở thư mục cha cũng thất bại, tab vẫn ở trạng thái "mất" để người dùng chọn lại. Nếu thư mục được tạo lại và Refresh thành công, trạng thái "mất" tự xoá.
+
+Yêu cầu với platform watcher: khi thư mục đang theo dõi bị xoá hoặc handle theo dõi hỏng (Win: `ReadDirectoryChangesW` trả lỗi; Mac: `kFSEventStreamEventFlagRootChanged`), phải gửi một `ChangeBatch` (có thể rỗng) để VirtualFS liệt kê lại và phát hiện lỗi.
+
+### 8.3 Copy/Move
+
+Xem §9. Người dùng nhấn F5 → Core tạo `Job` với danh sách nguồn + đích → `JobQueue::Submit` → tiến độ cập nhật vào `AppState.jobs` → UI vẽ thanh tiến độ.
+
+---
+
+## 9. JobQueue — thao tác file nền
+
+Thiết kế hiện tại: 1 worker, 1 cờ `isCanceled` chung, `ProcessJob` trả về `bool`. Không đủ cho: nhiều ổ song song, huỷ từng job, hỏi người dùng khi trùng tên.
+
+**[QĐ-5] Mỗi ổ vật lý đích có một hàng đợi tuần tự riêng.**
+- "Wait 1-by-1" trong tài liệu cũ được hiểu là: các job ghi vào **cùng một ổ** chạy tuần tự (tránh HDD bị seek loạn, SSD bị chia băng thông). Job ghi vào ổ khác chạy song song.
+- `VolumeInfo.physicalId` do platform cung cấp. Ổ mạng: mỗi share là một hàng đợi.
+- Người dùng có thể kéo một job sang "chạy ngay" (bỏ qua hàng đợi).
+
+Vòng đời một job:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued
+    Queued --> Scanning: tới lượt
+    Scanning --> Running: đã đếm tổng size/số file
+    Running --> WaitingForUser: trùng tên / lỗi cần quyết định
+    WaitingForUser --> Running: người dùng chọn
+    Running --> Paused
+    Paused --> Running
+    Running --> Completed
+    Running --> Failed
+    Queued --> Cancelled
+    Running --> Cancelled
+    Paused --> Cancelled
+    WaitingForUser --> Cancelled
+```
+
+Chi tiết:
+- **Mỗi job có `JobId` và `CancellationToken` riêng.** Bỏ cờ `isCanceled` chung.
+- **Pause** hiện thực bằng chờ trên condition variable giữa các chunk; platform copy theo chunk để có thể dừng (Win `CopyFileExW` với progress routine trả `PROGRESS_STOP`/`PROGRESS_CANCEL`; Mac `copyfile()` với callback, hoặc `clonefile()` trên APFS khi cùng volume — tức thì).
+- **Xung đột (file đã tồn tại):** worker gửi `ConflictRequest` về UI và **chờ** câu trả lời (Ghi đè / Bỏ qua / Đổi tên / Áp dụng cho tất cả). Chính sách "áp dụng cho tất cả" lưu trong job.
+- **Tiến độ:** worker cập nhật số liệu nguyên tử (`bytesDone`, `filesDone`, `currentFile`); UI đọc theo nhịp frame, không đẩy sự kiện cho mỗi chunk. Tốc độ MB/s tính bằng trung bình trượt 2–3 giây.
+- **Move cùng volume** = rename (tức thì). Khác volume = copy + xoá nguồn, chỉ xoá sau khi copy thành công từng file.
+- **Delete** mặc định là đưa vào Thùng rác (Win `IFileOperation` với `FOFX_RECYCLEONDELETE`; Mac `-[NSFileManager trashItemAtURL:...]`). Xoá vĩnh viễn cần xác nhận riêng.
+- **Kết thúc ứng dụng khi còn job:** hỏi người dùng; nếu thoát thì huỷ và chờ tối đa vài giây cho file đang ghi dở được dọn.
+
+### 9.1 Hiện thực ([JobQueue.cpp](../src/core/JobQueue.cpp))
+
+**Luồng:** một *router thread* gọi `IFileSystem::GetVolume` để xác định lane (I/O không chạy trên UI thread); mỗi `physicalId` có một *lane thread*; `RunNow` chạy job trên một thread riêng. Job tạm dừng khi chưa chạy không chặn lane.
+
+**Phân chia việc giữa Core và platform:**
+
+| Thao tác | Core (JobQueue) | Platform (`IFileSystem`) |
+|---|---|---|
+| Copy | Duyệt cây thư mục, tạo thư mục đích, hỏi xung đột, đếm tiến độ | `Copy` **một file**, gọi `IProgressSink` giữa các chunk |
+| Move cùng volume | Thử `Move` cả file/thư mục (rename) | `Move`; khác volume → `NotSupported` |
+| Move khác volume, hoặc rename bị xung đột | Copy từng file rồi xoá nguồn; chỉ xoá thư mục nguồn khi **mọi** file bên trong đã chuyển thành công | `Copy`, `Delete` |
+| Trash / Delete | Lặp qua từng nguồn | `Trash`, `Delete` (đệ quy) |
+
+**Quy tắc:**
+- Copy vào chính thư mục chứa nó → tự đặt tên `tên (2).ext`. Copy/move thư mục vào chính nó hoặc thư mục con → lỗi `InvalidName`.
+- Thư mục đích đã tồn tại → gộp (merge); xung đột chỉ xét ở mức file.
+- `InUse` / `NetworkUnavailable` → tự thử lại 3 lần (100, 200, 400ms) trước khi hỏi.
+- Xung đột tên: UI chọn Overwrite / Rename / Skip / CancelJob. Lỗi khác: Retry / Skip / CancelJob. `applyToAll` lưu riêng cho hai loại.
+- Không đặt `ConflictHandler` → xung đột và lỗi tính là file lỗi.
+- Kết thúc: `Cancelled` nếu bị huỷ; `Failed` nếu `filesFailed > 0`; còn lại `Completed` (file người dùng chọn bỏ qua đếm ở `filesSkipped`).
+- Thư mục không tạo được → mọi thứ bên trong bị bỏ qua.
+
+**Chưa có:** ghi log thao tác để hoàn tác (Undo); kiểm tra dung lượng trống trước khi copy; giữ thuộc tính/thời gian của thư mục; xử lý symlink (hiện copy như file thường).
+
+---
+
+## 10. Xử lý lỗi
+
+**[QĐ-6] Không dùng exception xuyên biên giới Core ↔ Platform. Dùng `Result<T>`.**
+
+```cpp
+enum class FsErrorCode {
+    NotFound, AccessDenied, InUse, AlreadyExists, DiskFull,
+    PathTooLong, InvalidName, NotSupported, NetworkUnavailable,
+    Cancelled, Unknown
+};
+
+struct FsError {
+    FsErrorCode code;
+    Path        path;          // file gây lỗi
+    int64_t     nativeCode;    // GetLastError() / errno / NSError.code — để log
+    Utf8        nativeMessage; // đã dịch sang UTF-8 bởi platform
+};
+
+template <class T> using Result = Expected<T, FsError>;   // tự viết hoặc tl::expected (vcpkg)
+```
+
+(`std::expected` là C++23; dự án đang ở C++20 nên dùng bản tự viết hoặc `tl::expected`.)
+
+Nguyên tắc:
+- Platform ánh xạ mã lỗi native sang `FsErrorCode`; Core chỉ ra quyết định dựa trên `code`.
+- Liệt kê thư mục lỗi một phần (một vài file không đọc được) vẫn trả snapshot, kèm `partialError`.
+- Lỗi trong job: theo `code` → tự thử lại (`InUse`, `NetworkUnavailable`: 3 lần, backoff), hỏi người dùng, hoặc fail.
+- Exception chỉ dùng cho lỗi lập trình/hết bộ nhớ; bắt ở biên của mỗi worker và ghi log.
+
+---
+
+## 11. Rendering
+
+- **Danh sách ảo hoá:** chỉ vẽ các hàng đang hiển thị (`scrollTopIndex` … `+ visibleRows`). Chi phí vẽ không phụ thuộc số file.
+- **Render theo yêu cầu**, không vẽ liên tục: frame chỉ vẽ khi có `RequestRender`, khi đang cuộn có quán tính, hoặc khi có job đang chạy (giới hạn ~10 fps cho thanh tiến độ).
+- **Win:** `ID2D1DeviceContext` + swap chain flip model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`), DirectWrite cache `IDWriteTextLayout` cho các tên đang hiển thị. Xử lý mất thiết bị (`D2DERR_RECREATE_TARGET`).
+- **Mac:** `NSView` layer-backed; ưu tiên CoreAnimation/CoreText. Chỉ chuyển sang Metal nếu đo thấy chưa đủ — ghi lại số liệu đo khi quyết định.
+- **HiDPI / nhiều màn hình:** layout tính bằng DIP/point; đổi DPI (`WM_DPICHANGED` / `viewDidChangeBackingProperties`) thì xoá cache text và icon.
+- **Icon:** cache 2 tầng — theo `iconClass` (phần mở rộng, dùng chung) và theo đường dẫn (thumbnail, `.exe`, `.app`, có icon riêng). Hàng chưa có icon dùng icon mặc định, không chặn frame.
+
+### 11.1 UI Windows ([src/ui/win32](../src/ui/win32))
+
+| File | Vai trò |
+|---|---|
+| `WinMain.cpp` | Điểm vào: single instance, `OleInitialize` (STA), vòng lặp thông điệp |
+| `MainWindow.cpp` | Window proc, chuột/bàn phím, lệnh, hộp thoại (`TaskDialog`) |
+| `MainWindowPaint.cpp` | Bố cục (DIP), vẽ, hit-test |
+| `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
+| `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
+| `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
+| `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard |
+| `ShellIntegration` | Menu chuột phải của Explorer (`IContextMenu2/3`), clipboard `CF_HDROP` tương thích Explorer |
+| `Session` | Lưu tab, panel đang hoạt động, vị trí cửa sổ vào `%APPDATA%\DualNativeFileManager\session.txt` (ghi file tạm rồi thay thế) |
+| `BackgroundRunner` | Luồng STA cho việc lẻ có thể chặn: đổi tên, tạo thư mục, `ShellExecuteEx` |
+| `app.manifest` | Common Controls v6, PerMonitorV2 DPI, `longPathAware`, code page UTF-8 |
+
+**Bố cục** (xem sơ đồ ở đầu [MainWindow.h](../src/ui/win32/MainWindow.h)):
+- **Thanh tiêu đề tự vẽ chứa tab.** `WM_NCCALCSIZE` bỏ thanh tiêu đề chuẩn nhưng giữ viền trái/phải/dưới của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11). `WM_NCHITTEST` trả `HTCAPTION` cho vùng trống (kéo, nháy đúp phóng to, chuột phải ra menu hệ thống), `HTMAXBUTTON` cho nút phóng to để Windows 11 hiện Snap Layouts, `HTTOP` cho mép trên. Glyph nút dùng Segoe Fluent Icons (Win11) hoặc Segoe MDL2 Assets (Win10).
+- **Sidebar** (Ctrl+B): *Truy cập nhanh* = thư mục quen thuộc (`IEnvironment::KnownPlaces`, tên theo ngôn ngữ Windows) + thư mục người dùng ghim (lưu trong phiên); *Máy tính* = ổ đĩa (`IEnvironment::Drives`) kèm thanh dung lượng. Lấy trên luồng nền, làm mới khi cắm/rút thiết bị (`WM_DEVICECHANGE`) và mỗi 30 giây.
+- **Một panel là mặc định.** Panel thứ hai bật bằng nút trên thanh tiêu đề hoặc Ctrl+\\. Khi bật, thanh tiêu đề chia theo đường chia panel: tab của panel nào nằm ngay trên panel đó. Ở chế độ một panel, F5/F6 mở panel thứ hai để chọn nơi đến.
+- Mỗi panel có hàng điều hướng: Back / Forward / Lên / đường dẫn / Làm mới. **Chuột phải** vào Back/Forward hiện danh sách lịch sử (tối đa 20 mục); chọn mục nào thì nhảy thẳng tới đó (`TabManager::GoBack/GoForward(id, steps)` — các mục bị nhảy qua chuyển sang ngăn bên kia đúng thứ tự). Nút Back/Forward bên hông chuột (`WM_XBUTTONUP`) và phím media (`WM_APPCOMMAND`) cũng điều hướng.
+- **Đường kẻ** ngăn thanh tab với phần dưới; chừa khoảng trống dưới tab đang mở để tab nối liền toolbar.
+- **Toolbar** (dưới thanh tab, toàn chiều rộng): Thư mục mới / Cắt / Copy / Dán / Đổi tên / Xoá (tự mờ khi không dùng được, có tooltip) và bên phải: Kiểu xem ▾, Đuôi file, File ẩn, Xem trước.
+- **Kiểu xem** (dùng chung cho mọi tab, lưu trong phiên): Chi tiết, Danh sách (xếp theo cột, cuộn ngang), Biểu tượng nhỏ (lưới), Biểu tượng lớn (lưới 64px, thumbnail cho ảnh/video/PDF). Một lớp lưới chung (`ItemRect` / `IndexAt`, "dòng" = hàng hoặc cột) phục vụ vẽ, hit-test, phím mũi tên và cuộn cho cả 4 kiểu.
+- **Cột** Tên / Kích thước / Ngày sửa kéo đổi độ rộng được (mép phải tiêu đề cột); nháy đúp mép cột Tên để vừa tên dài nhất. Độ rộng lưu trong phiên.
+- **Overlay của Shell** (Dropbox, OneDrive, shortcut...): `IIconProvider::GetOverlayIndex` (`SHGFI_OVERLAYINDEX`, gọi shell extension của hãng thứ ba → chỉ trên luồng nền) + `GetOverlayImage`; hỏi lại mỗi 15 giây để cập nhật trạng thái đồng bộ.
+- **Panel xem trước** (Alt+P): ảnh/video/PDF → thumbnail lớn; không có thumbnail → đọc 32 KB đầu file trên luồng nền và hiện văn bản (UTF-16 có BOM, UTF-8, hoặc mã ANSI); file nhị phân → icon lớn. Kèm loại, kích thước, ngày sửa; chọn nhiều mục → tổng số và dung lượng.
+- Icon lớn: loại file không có icon 256px thì Windows trả icon 48px nằm ở góc khung 256px — `Win32IconProvider` phát hiện và dùng bản 48px.
+
+Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `DrawText` trực tiếp cho các hàng hiển thị — đủ nhanh ở mức hiện tại, cần đo với thư mục lớn); không có lớp `AppController` riêng — `MainWindow` tạo và nối trực tiếp `VirtualFS`, `TabManager`, `JobQueue`.
+
+**Phím tắt**
+
+| Phím | Lệnh |
+|---|---|
+| ↑ ↓ PgUp PgDn Home End (+Shift: chọn dải) | Di chuyển con trỏ |
+| ← / → / Tab | Chọn panel trái / phải / đổi panel (khi bật hai panel) |
+| Ctrl+\\ | Bật/tắt panel thứ hai |
+| Ctrl+B | Ẩn/hiện sidebar |
+| Alt+P | Ẩn/hiện panel xem trước |
+| Ctrl+Shift+1 / 2 / 3 / 4 | Biểu tượng lớn / nhỏ / Danh sách / Chi tiết |
+| Nút bên hông chuột, phím Back/Forward | Back / Forward |
+| Enter, nháy đúp | Mở thư mục / mở file bằng ứng dụng mặc định |
+| Backspace, Alt+↑ | Lên thư mục cha |
+| Alt+← / Alt+→ | Back / Forward |
+| F2 | Đổi tên |
+| F4, Ctrl+L, bấm thanh đường dẫn | Sửa đường dẫn (hỗ trợ `%USERPROFILE%`...) |
+| F5 / F6 | Copy / di chuyển sang panel kia (có xác nhận); một panel → mở panel thứ hai |
+| F7, Ctrl+Shift+N | Thư mục mới |
+| Del / Shift+Del | Vào Thùng rác / xoá vĩnh viễn (có xác nhận) |
+| Ctrl+C / Ctrl+X / Ctrl+V | Clipboard, dùng chung với Explorer |
+| Ctrl+A, Esc | Chọn tất cả, bỏ chọn |
+| Ctrl+T / Ctrl+W / Ctrl+Tab | Tab mới / đóng tab / chuyển tab |
+| Ctrl+R, Ctrl+F5 | Làm mới |
+| Ctrl+H | Hiện/ẩn file ẩn |
+| Gõ chữ | Nhảy tới tên bắt đầu bằng chuỗi vừa gõ |
+| Chuột giữa | Đóng tab; mở thư mục ở tab mới |
+| Chuột phải / phím Menu | Menu Explorer cho mục đang chọn; menu riêng cho vùng trống (có "Ghim vào Truy cập nhanh") và cho mục sidebar (mở tab mới, mở ở panel kia, bỏ ghim) |
+
+**Đã kiểm tra bằng cách chạy app thật** (gửi phím/chuột và chụp cửa sổ): liệt kê + icon, sắp xếp tự nhiên, sửa đường dẫn, F5 + hộp thoại xác nhận, xung đột tên → "Giữ cả hai", F2, F7, thư mục đang mở bị xoá → banner → "Lên thư mục cha", lưu/khôi phục phiên, single instance chuyển đường dẫn.
+
+**Chưa có / chưa kiểm tra:** kéo-thả; kéo thanh chia hai panel / sidebar / xem trước; kiểu xem riêng cho từng thư mục (hiện dùng chung); preview handler thật của Windows (Office, PDF dạng trang) — hiện chỉ thumbnail + văn bản; ô lọc nhanh; chế độ tối (có code theo cài đặt Windows nhưng chưa chạy thử); xoá vào Thùng rác qua app (cố ý không chạy thử để không ghi vào Thùng rác thật); hiệu năng với thư mục 100k file chưa đo theo §13; trình đọc màn hình (UI Automation) chưa hỗ trợ.
+
+---
+
+## 12. Khởi động, single-instance và vòng đời
+
+Thứ tự khởi động (Win `wWinMain` / Mac `applicationDidFinishLaunching` + `main`):
+
+1. **Single-instance** (chỉ Win): tạo named mutex; nếu đã có instance, gửi đường dẫn tham số qua named pipe (hoặc `WM_COPYDATA`) rồi thoát. Trên macOS, LaunchServices đã đảm bảo một instance; đường dẫn đến qua `application:openURLs:`.
+2. Tạo các đối tượng platform: `Win32FileSystem`, `Win32Watcher`, `Win32IconProvider`.
+3. Tạo `AppHost` (gắn với cửa sổ chính để `PostToUI` hoạt động).
+4. Tạo `AppController` và **inject** các port qua constructor:
+   ```cpp
+   AppController app(fs, watcher, icons, host, settings);
+   ```
+5. Nạp trạng thái phiên trước (tab, đường dẫn) → điều hướng các tab.
+6. Hiện cửa sổ **trước khi** liệt kê xong để thời gian mở app cảm giác tức thì.
+
+Tắt ứng dụng: hỏi nếu còn job → lưu phiên → huỷ mọi token → join worker (có timeout) → huỷ Core → huỷ platform → huỷ cửa sổ. Thứ tự huỷ ngược thứ tự tạo.
+
+Cấu hình người dùng (settings, phiên làm việc) lưu trong `%APPDATA%\DualNativeFileManager\` và `~/Library/Application Support/DualNativeFileManager/`; đường dẫn do platform cung cấp (`IEnvironment`).
+
+Hiện thực Windows (§11.1): instance thứ hai gửi đường dẫn bằng `WM_COPYDATA` tới cửa sổ của instance đầu (tìm theo tên lớp cửa sổ), mở thành tab mới trong panel đang hoạt động. Phiên làm việc hiện là file văn bản `key=value` do UI đọc/ghi (chưa phải JSON, chưa nằm trong Core).
+
+---
+
+## 13. Mục tiêu hiệu năng
+
+"Nhanh ngang File Pilot" cần chuyển thành số đo được. Đề xuất ban đầu (đo trên SSD NVMe, máy tầm trung, build Release):
+
+| Kịch bản | Mục tiêu |
+|---|---|
+| Khởi động lạnh tới khi cửa sổ hiện | < 150 ms |
+| Mở thư mục 1.000 file (cache nóng) tới khi vẽ xong | < 16 ms |
+| Mở thư mục 100.000 file tới khi vẽ hàng đầu tiên | < 200 ms |
+| Đổi cột sắp xếp, 100.000 file | < 50 ms |
+| Cuộn | 60 fps ổn định (120 fps trên màn hình 120Hz) |
+| Input → phản hồi trên màn hình | < 1 frame |
+| Bộ nhớ khi rảnh, 2 panel × 3 tab | < 60 MB |
+| Copy file lớn cùng ổ | ≥ 95% tốc độ copy của Explorer/Finder |
+
+Cần một thư mục benchmark (`bench/`) tạo dữ liệu giả (100k file) và đo các kịch bản trên, chạy trước mỗi lần release.
+
+---
+
+## 14. Kiểm thử
+
+- **Core:** unit test trong [tests/core](../tests/core) với các fake ở [tests/core/fakes](../tests/core/fakes):
+  - `FakeFileSystem`: in-memory, giả lập được độ trễ (có kiểm tra huỷ) và lỗi theo thư mục.
+  - `FakeWatcher`: test gọi `Fire()` để giả lập sự kiện OS.
+  - `QueueAppHost`: `PostToUI` xếp hàng; luồng test đóng vai UI thread và gọi `PumpUntil(...)`. Worker là luồng thật nên test kiểm tra được cả race (kết quả đến muộn, huỷ khi đang chạy).
+
+  Đã có (50 test): sắp xếp/lọc; điều hướng, lịch sử, lỗi điều hướng, kết quả cũ bị bỏ qua; watcher + giữ selection; thư mục đang mở bị mất; sort đồng bộ/bất đồng bộ; đóng tab; JobQueue (copy cây, xung đột, thử lại, move cùng/khác volume, trash/delete, pause/resume/cancel, lane theo ổ, RunNow, huỷ khi đang chờ người dùng); huỷ khi còn việc đang chạy.
+  Bộ test tự viết ([TestHarness.h](../tests/core/TestHarness.h)); có thể chuyển sang Catch2/GoogleTest qua vcpkg khi cần. Chạy riêng một nhóm: `dnfm_core_tests Tabs_`.
+- **Platform:** integration test trên thư mục tạm thật: liệt kê file Unicode/đường dẫn dài/symlink, copy có huỷ giữa chừng, watcher bắt được tạo/xoá/đổi tên.
+- **UI:** kiểm thử tay theo checklist + benchmark ở §13.
+- CI: build `core` + test trên Windows, macOS (và Linux cho nhanh); build đầy đủ trên Windows và macOS.
+
+---
+
+## 15. Bảng quyết định kiến trúc
+
+| ID | Quyết định | Lý do | Phương án đã cân nhắc |
+|---|---|---|---|
+| QĐ-1 | Tách `core`, `platform`, app thành các target CMake riêng | Ép quy tắc phụ thuộc bằng compiler; build Core trên CI | Chỉ dựa vào code review — không đáng tin khi có AI sinh code |
+| QĐ-2 | Trạng thái Core chỉ thuộc UI thread; nền tạo dữ liệu bất biến + `PostToUI` | AppKit/D2D đơn luồng; không cần mutex trong logic; dễ suy luận | Core có luồng riêng + mutex — phức tạp, dễ deadlock, vẫn phải marshal sang UI |
+| QĐ-3 | UTF-8 `std::string` trong Core | `wstring` khác nhau giữa hai OS | `wstring` (sai trên Mac); `std::u8string` (ít thư viện hỗ trợ, phiền khi in/log); kiểu native theo OS (logic Core phân nhánh) |
+| QĐ-4 | Item không giữ handle OS; handle tạo lười trong platform | Không rõ ownership; tạo PIDL cho mọi file rất chậm | `shared_ptr` cho handle mỗi item — chi phí refcount và bộ nhớ cho 100k item |
+| QĐ-5 | Một hàng đợi tuần tự cho mỗi ổ vật lý đích | Giữ tinh thần "1-by-1" mà không chặn ổ khác | Một worker toàn cục (chậm khi copy sang nhiều ổ); song song tuỳ ý (HDD bị seek loạn) |
+| QĐ-6 | `Result<T>` thay vì exception/`bool` | Lỗi file là chuyện bình thường; cần mã lỗi để ra quyết định | `bool` (mất thông tin); exception (đắt, khó vượt biên Objective-C++) |
+
+---
+
+## 16. Câu hỏi còn mở
+
+1. **Phiên bản OS tối thiểu:** Windows 10 1809+? macOS 13+? Ảnh hưởng tới API dùng được (ví dụ `QLThumbnailGenerator` cần macOS 10.15+).
+2. **Ổ mạng / SFTP / archive (zip) như thư mục ảo** có nằm trong phạm vi không? Nếu có, `IFileSystem` cần trở thành nhiều provider đăng ký theo scheme (`file://`, `sftp://`, `zip://`).
+3. **Tìm kiếm file** (theo tên trong cây thư mục, hoặc dùng Windows Search/Spotlight) — chưa thiết kế.
+4. **Phím tắt và lệnh:** có cần lớp `Command` trong Core (dùng chung cho menu, phím tắt, command palette) không? Đề xuất: có.
+5. **Theme / dark mode** và **đa ngôn ngữ giao diện**: chuỗi giao diện lưu ở đâu, ai dịch.
+6. **Telemetry / crash report:** có hay không.

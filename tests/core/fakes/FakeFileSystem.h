@@ -1,0 +1,320 @@
+#pragma once
+// IFileSystem giả, trong bộ nhớ. An toàn đa luồng.
+// - Không tính sortKey (giống platform chưa hỗ trợ) → Core dùng so sánh tự nhiên.
+// - File chỉ có kích thước, không có nội dung.
+// - Giả lập được: độ trễ liệt kê, lỗi theo đường dẫn, nhiều volume/ổ vật lý, tốc độ copy.
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include "ports/IFileSystem.h"
+
+class FakeFileSystem : public IFileSystem {
+public:
+    FakeFileSystem() { nodes_["/"] = Node{true, 0, 0, 0}; }
+
+    // ----- Dựng dữ liệu -----
+
+    void AddDir(const Utf8& path, uint16_t flags = 0) {
+        std::lock_guard lock(mutex_);
+        nodes_[path] = Node{true, 0, 0, flags};
+    }
+
+    void AddFile(const Utf8& path, uint64_t size = 0, int64_t mtime = 0, uint16_t flags = 0) {
+        std::lock_guard lock(mutex_);
+        nodes_[path] = Node{false, size, mtime, flags};
+    }
+
+    void Remove(const Utf8& path) {
+        std::lock_guard lock(mutex_);
+        RemoveLocked(path);
+    }
+
+    bool Exists(const Utf8& path) {
+        std::lock_guard lock(mutex_);
+        return nodes_.count(path) != 0;
+    }
+
+    std::optional<uint64_t> SizeOf(const Utf8& path) {
+        std::lock_guard lock(mutex_);
+        auto it = nodes_.find(path);
+        if (it == nodes_.end() || it->second.isDir) return std::nullopt;
+        return it->second.size;
+    }
+
+    // ----- Giả lập -----
+
+    // Enumerate(dir) chờ `delay` (vẫn kiểm tra cancel) trước khi trả kết quả.
+    void SetDelay(const Utf8& dir, std::chrono::milliseconds delay) {
+        std::lock_guard lock(mutex_);
+        delays_[dir] = delay;
+    }
+
+    // Enumerate(dir) luôn trả lỗi này.
+    void SetError(const Utf8& dir, FsErrorCode code) {
+        std::lock_guard lock(mutex_);
+        errors_[dir] = code;
+    }
+
+    // Copy/Move/Trash/Delete/MakeDirectory trên `path` (nguồn) trả lỗi `times` lần; -1 = mãi mãi.
+    void FailOp(const Utf8& path, FsErrorCode code, int times = -1) {
+        std::lock_guard lock(mutex_);
+        failures_[path] = {code, times};
+    }
+
+    // Mọi đường dẫn dưới `prefix` thuộc volume này. Mặc định: physicalId "disk0", volumeId "vol0".
+    void SetVolume(const Utf8& prefix, const Utf8& physicalId, const Utf8& volumeId) {
+        std::lock_guard lock(mutex_);
+        volumes_.push_back({prefix, physicalId, volumeId});
+    }
+
+    // Copy chia file thành chunk `chunkBytes`, mỗi chunk chờ `chunkDelay`.
+    void SetCopySpeed(uint64_t chunkBytes, std::chrono::milliseconds chunkDelay) {
+        std::lock_guard lock(mutex_);
+        chunkBytes_ = std::max<uint64_t>(1, chunkBytes);
+        chunkDelay_ = chunkDelay;
+    }
+
+    std::atomic<int> enumerateCalls{0};
+    std::atomic<int> copyCalls{0};
+    std::atomic<int> moveCalls{0};
+
+    std::vector<Utf8> Trashed() {
+        std::lock_guard lock(mutex_);
+        return trashed_;
+    }
+
+    // ----- IFileSystem -----
+
+    Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) override {
+        ++enumerateCalls;
+
+        std::chrono::milliseconds delay{0};
+        {
+            std::lock_guard lock(mutex_);
+            if (auto it = delays_.find(dir.Str()); it != delays_.end()) delay = it->second;
+        }
+        const auto until = std::chrono::steady_clock::now() + delay;
+        while (std::chrono::steady_clock::now() < until) {
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dir);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+
+        std::lock_guard lock(mutex_);
+        if (auto it = errors_.find(dir.Str()); it != errors_.end()) return MakeFsError(it->second, dir);
+        auto self = nodes_.find(dir.Str());
+        if (self == nodes_.end()) return MakeFsError(FsErrorCode::NotFound, dir);
+        if (!self->second.isDir) return MakeFsError(FsErrorCode::InvalidName, dir);
+
+        DirectorySnapshot snap;
+        snap.path = dir;
+        for (const auto& [p, node] : nodes_) {
+            const Path child(p);
+            if (!(child.Parent() == dir)) continue;
+            const std::string_view name = child.FileName();
+            FileEntry e;
+            e.nameOffset = static_cast<uint32_t>(snap.nameArena.size());
+            e.nameLength = static_cast<uint16_t>(name.size());
+            e.flags = FlagsOf(node);
+            e.size = node.size;
+            e.modifiedTime = node.mtime;
+            snap.nameArena.append(name);
+            snap.entries.push_back(e);
+        }
+        return snap;
+    }
+
+    Result<FileEntryDetails> Stat(const Path& path) override {
+        std::lock_guard lock(mutex_);
+        auto it = nodes_.find(path.Str());
+        if (it == nodes_.end()) return MakeFsError(FsErrorCode::NotFound, path);
+        FileEntryDetails d;
+        d.path = path;
+        d.flags = FlagsOf(it->second);
+        d.size = it->second.size;
+        d.modifiedTime = it->second.mtime;
+        return d;
+    }
+
+    Result<VolumeInfo> GetVolume(const Path& path) override {
+        std::lock_guard lock(mutex_);
+        return VolumeOf(path);
+    }
+
+    Result<void> Copy(const Path& src, const Path& dst, const CopyOptions& options, IProgressSink& progress,
+                      const CancellationToken& cancel) override {
+        ++copyCalls;
+        Node source;
+        uint64_t chunk;
+        std::chrono::milliseconds delay;
+        {
+            std::lock_guard lock(mutex_);
+            if (auto f = TakeFailure(src.Str())) return MakeFsError(*f, src);
+            auto s = nodes_.find(src.Str());
+            if (s == nodes_.end()) return MakeFsError(FsErrorCode::NotFound, src);
+            if (s->second.isDir) return MakeFsError(FsErrorCode::NotSupported, src);
+            if (!ParentIsDirLocked(dst)) return MakeFsError(FsErrorCode::NotFound, dst);
+            if (auto d = nodes_.find(dst.Str()); d != nodes_.end() && (!options.overwrite || d->second.isDir))
+                return MakeFsError(FsErrorCode::AlreadyExists, dst);
+            source = s->second;
+            chunk = chunkBytes_;
+            delay = chunkDelay_;
+        }
+
+        // Không giữ khoá khi gọi progress: JobQueue có thể chặn ở đó để tạm dừng.
+        uint64_t done = 0;
+        progress.OnProgress(0, source.size);
+        while (done < source.size) {
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+            if (delay.count() > 0) std::this_thread::sleep_for(delay);
+            done = std::min(source.size, done + chunk);
+            progress.OnProgress(done, source.size);
+        }
+        if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+
+        std::lock_guard lock(mutex_);
+        nodes_[dst.Str()] = Node{false, source.size, source.mtime, source.flags};
+        return {};
+    }
+
+    Result<void> Move(const Path& src, const Path& dst, const MoveOptions& options, IProgressSink&,
+                      const CancellationToken&) override {
+        ++moveCalls;
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(src.Str())) return MakeFsError(*f, src);
+        auto s = nodes_.find(src.Str());
+        if (s == nodes_.end()) return MakeFsError(FsErrorCode::NotFound, src);
+        if (VolumeOf(src).volumeId != VolumeOf(dst).volumeId) return MakeFsError(FsErrorCode::NotSupported, src);
+        if (!ParentIsDirLocked(dst)) return MakeFsError(FsErrorCode::NotFound, dst);
+        if (auto d = nodes_.find(dst.Str()); d != nodes_.end()) {
+            if (!options.overwrite || d->second.isDir || s->second.isDir)
+                return MakeFsError(FsErrorCode::AlreadyExists, dst);
+        }
+
+        const Utf8 from = src.Str();
+        const Utf8 prefix = from + "/";
+        std::vector<std::pair<Utf8, Node>> moved;
+        for (auto it = nodes_.begin(); it != nodes_.end();) {
+            if (it->first == from) {
+                moved.emplace_back(dst.Str(), it->second);
+                it = nodes_.erase(it);
+            } else if (it->first.rfind(prefix, 0) == 0) {
+                moved.emplace_back(dst.Str() + it->first.substr(from.size()), it->second);
+                it = nodes_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto& [p, n] : moved) nodes_[p] = n;
+        return {};
+    }
+
+    Result<void> Trash(const Path& p) override {
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
+        if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
+        RemoveLocked(p.Str());
+        trashed_.push_back(p.Str());
+        return {};
+    }
+
+    Result<void> Delete(const Path& p, const CancellationToken&) override {
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
+        if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
+        RemoveLocked(p.Str());
+        return {};
+    }
+
+    Result<void> MakeDirectory(const Path& p) override {
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
+        if (nodes_.count(p.Str())) return MakeFsError(FsErrorCode::AlreadyExists, p);
+        if (!ParentIsDirLocked(p)) return MakeFsError(FsErrorCode::NotFound, p);
+        nodes_[p.Str()] = Node{true, 0, 0, 0};
+        return {};
+    }
+
+    Result<void> Rename(const Path& p, std::string_view) override {
+        return MakeFsError(FsErrorCode::NotSupported, p);
+    }
+
+private:
+    struct Node {
+        bool     isDir = false;
+        uint64_t size = 0;
+        int64_t  mtime = 0;
+        uint16_t flags = 0;
+    };
+
+    struct Failure {
+        FsErrorCode code;
+        int         remaining;   // -1 = mãi mãi
+    };
+
+    struct Volume {
+        Utf8 prefix;
+        Utf8 physicalId;
+        Utf8 volumeId;
+    };
+
+    static uint16_t FlagsOf(const Node& n) {
+        return static_cast<uint16_t>(n.flags | (n.isDir ? EntryFlag_Directory : 0));
+    }
+
+    void RemoveLocked(const Utf8& path) {
+        const Utf8 prefix = path + "/";
+        for (auto it = nodes_.begin(); it != nodes_.end();) {
+            if (it->first == path || it->first.rfind(prefix, 0) == 0) it = nodes_.erase(it);
+            else ++it;
+        }
+    }
+
+    bool ParentIsDirLocked(const Path& p) {
+        auto parent = p.Parent();
+        if (!parent) return false;
+        auto it = nodes_.find(parent->Str());
+        return it != nodes_.end() && it->second.isDir;
+    }
+
+    std::optional<FsErrorCode> TakeFailure(const Utf8& path) {
+        auto it = failures_.find(path);
+        if (it == failures_.end() || it->second.remaining == 0) return std::nullopt;
+        if (it->second.remaining > 0) --it->second.remaining;
+        return it->second.code;
+    }
+
+    VolumeInfo VolumeOf(const Path& path) {
+        VolumeInfo v;
+        v.physicalId = "disk0";
+        v.volumeId = "vol0";
+        size_t best = 0;
+        for (const Volume& vol : volumes_) {
+            const Utf8& s = path.Str();
+            const bool match = s == vol.prefix ||
+                               (s.rfind(vol.prefix + "/", 0) == 0);
+            if (match && vol.prefix.size() > best) {
+                best = vol.prefix.size();
+                v.physicalId = vol.physicalId;
+                v.volumeId = vol.volumeId;
+            }
+        }
+        return v;
+    }
+
+    std::mutex mutex_;
+    std::map<Utf8, Node> nodes_;
+    std::map<Utf8, std::chrono::milliseconds> delays_;
+    std::map<Utf8, FsErrorCode> errors_;
+    std::map<Utf8, Failure> failures_;
+    std::vector<Volume> volumes_;
+    std::vector<Utf8> trashed_;
+    uint64_t chunkBytes_ = 1 << 20;
+    std::chrono::milliseconds chunkDelay_{0};
+};

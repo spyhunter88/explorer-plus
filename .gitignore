@@ -1,0 +1,25 @@
+# Thư mục build
+build/
+build*/
+out/
+cmake-build-*/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeSettings.json
+CMakeUserPresets.json
+
+# Sản phẩm biên dịch
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.lib
+*.exp
+*.res
+
+# vcpkg
+vcpkg_installed/
