@@ -15,6 +15,8 @@ public:
     Result<void> Move(const Path& src, const Path& dst, const MoveOptions& options, IProgressSink& progress,
                       const CancellationToken& cancel) override;
     Result<void> Trash(const Path& path) override;
+    Result<void> TrashMany(const std::vector<Path>& paths, ITrashSink& sink,
+                           const CancellationToken& cancel) override;
     Result<void> Delete(const Path& path, const CancellationToken& cancel) override;
     Result<void> MakeDirectory(const Path& path) override;
     Result<void> Rename(const Path& path, std::string_view newName) override;

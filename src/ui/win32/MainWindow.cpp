@@ -2434,11 +2434,14 @@ void MainWindow::ProcessConflicts() {
         if (type == JobType::Trash && r.error.code == FsErrorCode::NotSupported) {
             const std::wstring why = r.error.nativeMessage.empty() ? L"This drive has no Recycle Bin"
                                                                  : win32::Widen(r.error.nativeMessage);
-            const bool nuke = Confirm(why,
-                                      L"Permanently delete \"" + TabTitle(r.source) + L"\"? This cannot be undone.",
+            // Một câu hỏi cho mọi mục cùng lý do (JobQueue gom lại); "xoá vĩnh viễn" chạy ngay trong job đó.
+            const std::wstring what = r.itemCount > 1
+                                          ? std::to_wstring(r.itemCount) + L" items (\"" + TabTitle(r.source) +
+                                                L"\" and others)"
+                                          : L"\"" + TabTitle(r.source) + L"\"";
+            const bool nuke = Confirm(why, L"Permanently delete " + what + L"? This cannot be undone.",
                                       L"Delete permanently");
-            c.reply(ConflictDecision{ConflictAction::Skip, false});
-            if (nuke) SubmitJob(JobType::Delete, {r.source}, Path());
+            c.reply(ConflictDecision{nuke ? ConflictAction::Overwrite : ConflictAction::Skip, false});
             continue;
         }
 

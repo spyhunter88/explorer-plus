@@ -1,6 +1,8 @@
 // Win32FileSystem trên hệ thống file thật (thư mục tạm).
-// Cố ý KHÔNG test Trash: sẽ đưa file vào Thùng rác thật của người dùng.
+// Trash / TrashMany đưa file vào Thùng rác thật của người dùng: chỉ có test tuỳ chọn (Win32Fs_TrashManyOptIn).
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -225,4 +227,66 @@ TEST(Win32Fs_GetVolume) {
     CHECK(v2->physicalId == v->physicalId);
     std::printf("    temp: %s, %s, kind=%d\n", v->physicalId.c_str(), v->volumeId.c_str(),
                 static_cast<int>(v->kind));
+}
+
+// TrashMany dùng Thùng rác THẬT, nên chỉ chạy khi đặt biến môi trường DNFM_TEST_RECYCLE_BIN=<số file>
+// (ví dụ 2000). In thời gian để so với SHFileOperation / Explorer. Các file tên "dnfm-test-trash-*".
+TEST(Win32Fs_TrashManyOptIn) {
+    char* env = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&env, &len, "DNFM_TEST_RECYCLE_BIN") != 0 || !env) return;
+    const int count = std::max(1, std::atoi(env));
+    free(env);
+
+    TempDir t;
+    std::vector<Path> paths;
+    for (int i = 0; i < count; ++i) {
+        const Utf8 name = "dnfm-test-trash-" + std::to_string(i) + ".txt";
+        t.WriteFile(name, 1);
+        paths.push_back(t / name);
+    }
+    struct Sink final : ITrashSink {
+        int ok = 0, failed = 0;
+        bool OnItemDone(size_t, const Result<void>& r) override {
+            r ? ++ok : ++failed;
+            return true;
+        }
+    } sink;
+    Win32FileSystem fs;
+    const ULONGLONG start = GetTickCount64();
+    REQUIRE(fs.TrashMany(paths, sink, CancellationToken{}).HasValue());
+    const ULONGLONG ms = GetTickCount64() - start;
+    std::fprintf(stderr, "TrashMany %d files: %llu ms (%.1f ms/file)\n", count, ms, static_cast<double>(ms) / count);
+    CHECK(sink.ok == count);
+    CHECK(sink.failed == 0);
+    for (const Path& p : paths) CHECK(GetFileAttributesW(win32::ToNativePath(p).c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
+// Huỷ giữa lô (sink trả false): TrashMany dừng, trả Cancelled, các file còn lại vẫn ở chỗ cũ.
+TEST(Win32Fs_TrashManyCancelOptIn) {
+    char* env = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&env, &len, "DNFM_TEST_RECYCLE_BIN") != 0 || !env) return;
+    free(env);
+
+    TempDir t;
+    std::vector<Path> paths;
+    for (int i = 0; i < 200; ++i) {
+        const Utf8 name = "dnfm-test-trash-cancel-" + std::to_string(i) + ".txt";
+        t.WriteFile(name, 1);
+        paths.push_back(t / name);
+    }
+    struct Sink final : ITrashSink {
+        int reported = 0;
+        bool OnItemDone(size_t, const Result<void>&) override { return ++reported < 20; }
+    } sink;
+    Win32FileSystem fs;
+    auto r = fs.TrashMany(paths, sink, CancellationToken{});
+    REQUIRE(!r.HasValue());
+    CHECK(r.Error().code == FsErrorCode::Cancelled);
+    int remaining = 0;
+    for (const Path& p : paths) remaining += GetFileAttributesW(win32::ToNativePath(p).c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::fprintf(stderr, "TrashMany cancel: reported %d, %d of 200 left\n", sink.reported, remaining);
+    CHECK(sink.reported == 20);
+    CHECK(remaining >= 170);
 }

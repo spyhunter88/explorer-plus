@@ -57,6 +57,8 @@ struct JobRequest {
 
 // Với xung đột tên (error.code == AlreadyExists): UI cho chọn Overwrite / Rename / Skip / CancelJob.
 // Với lỗi khác (AccessDenied, InUse, DiskFull...):  UI cho chọn Retry / Skip / CancelJob.
+// Job Trash, error.code == NotSupported (ổ không có Thùng rác, tên Thùng rác không nhận): hỏi MỘT lần cho cả
+// itemCount mục; Overwrite = xoá vĩnh viễn các mục đó, Skip = giữ nguyên, CancelJob = huỷ job.
 enum class ConflictAction : uint8_t { Overwrite, Rename, Skip, Retry, CancelJob };
 
 struct ConflictRequest {
@@ -64,6 +66,7 @@ struct ConflictRequest {
     Path    source;
     Path    target;
     FsError error;
+    size_t  itemCount = 1;   // > 1: một câu hỏi cho nhiều mục cùng lỗi (source là mục đầu tiên)
 
     bool IsNameConflict() const noexcept { return error.code == FsErrorCode::AlreadyExists; }
 };
@@ -132,7 +135,8 @@ private:
     // Thực thi
     void RunJob(Job& job);
     void RunCopyOrMove(Job& job);
-    void RunTrashOrDelete(Job& job);
+    void RunTrash(Job& job);
+    void RunDelete(Job& job);
     bool Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkItem>& items,
               std::vector<bool>& topClean);
     void ExecuteItems(Job& job, const std::vector<WorkItem>& items, std::vector<bool>& topClean,

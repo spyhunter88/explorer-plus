@@ -344,7 +344,7 @@ Chi tiết đáng chú ý:
 - **Copy:** huỷ bằng `PROGRESS_CANCEL` → Windows tự xoá file đích ghi dở. File ≥ 256 MB dùng `COPY_FILE_NO_BUFFERING`.
 - **Move:** không dùng `MOVEFILE_COPY_ALLOWED`; khác volume trả `NotSupported` để JobQueue tự copy + xoá (có tiến độ, hỏi xung đột).
 - **Delete (vĩnh viễn):** tự duyệt cây, gỡ thuộc tính chỉ đọc, **không đi vào junction/symlink** (chỉ xoá liên kết).
-- **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). Không có test tự động (sẽ ghi vào Thùng rác thật).
+- **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). `TrashMany` gom tối đa 2.000 mục vào một `IFileOperation` (kèm `IFileOperationProgressSink`: báo từng mục, huỷ trong `PreDeleteItem`) — gọi `Trash` từng mục tốn ~60 ms/lần. Test chỉ chạy khi đặt `DNFM_TEST_RECYCLE_BIN` (ghi vào Thùng rác thật).
 - **Tên phương thức:** `IFileSystem::MakeDirectory` (không phải `CreateDirectory`) vì `windows.h` định nghĩa macro `CreateDirectory`.
 
 Test tích hợp ([tests/platform/win32](../tests/platform/win32), 22 test) chạy trên thư mục tạm thật: Unicode, đường dẫn > 260 ký tự, huỷ copy, junction, watcher (thêm/đổi tên/xoá, thư mục bị xoá, huỷ khi còn I/O chờ), icon, và một test đầu-cuối Core + Win32 (copy bằng JobQueue → tab đích tự cập nhật qua watcher → xoá thư mục đang mở → lên thư mục cha).
@@ -451,7 +451,8 @@ Chi tiết:
 | Copy | Duyệt cây thư mục, tạo thư mục đích, hỏi xung đột, đếm tiến độ | `Copy` **một file**, gọi `IProgressSink` giữa các chunk |
 | Move cùng volume | Thử `Move` cả file/thư mục (rename) | `Move`; khác volume → `NotSupported` |
 | Move khác volume, hoặc rename bị xung đột | Copy từng file rồi xoá nguồn; chỉ xoá thư mục nguồn khi **mọi** file bên trong đã chuyển thành công | `Copy`, `Delete` |
-| Trash / Delete | Lặp qua từng nguồn | `Trash`, `Delete` (đệ quy) |
+| Trash | Cả lô qua `TrashMany`; mục `NotSupported` hỏi chung một lần (`ConflictRequest::itemCount`, Overwrite = xoá vĩnh viễn), lỗi khác hỏi Thử lại / Bỏ qua từng mục | `TrashMany`, `Trash`, `Delete` |
+| Delete | Liệt kê trước (tổng số mục), xoá từng mục con trước thư mục; mục bị bỏ qua giữ lại các thư mục chứa nó; không đi vào symlink/junction | `Enumerate`, `Delete` |
 
 **Quy tắc:**
 - Copy vào chính thư mục chứa nó → tự đặt tên `tên (2).ext`. Copy/move thư mục vào chính nó hoặc thư mục con → lỗi `InvalidName`.

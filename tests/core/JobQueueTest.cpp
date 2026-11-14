@@ -272,6 +272,116 @@ TEST(Job_TrashAndDelete) {
     CHECK(!f.fs.Exists("/src/sub"));
 }
 
+namespace {
+JobRequest ManyFiles(JobFixture& f, JobType type, const char* dir, int count) {
+    f.fs.AddDir(dir);
+    JobRequest r;
+    r.type = type;
+    for (int i = 0; i < count; ++i) {
+        const Utf8 path = Utf8(dir) + "/f" + std::to_string(i);
+        f.fs.AddFile(path, 1);
+        r.sources.emplace_back(path);
+    }
+    return r;
+}
+} // namespace
+
+TEST(Job_TrashManyItems) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(ManyFiles(f, JobType::Trash, "/many", 300));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesDone == 300);
+    CHECK(f.fs.Trashed().size() == 300u);
+}
+
+TEST(Job_TrashNoRecycleBinAsksOnceThenDeletes) {
+    JobFixture f;
+    JobRequest r = ManyFiles(f, JobType::Trash, "/usb", 5);
+    for (int i : {1, 2, 4}) f.fs.FailTrash("/usb/f" + std::to_string(i), FsErrorCode::NotSupported);
+    f.AnswerWith({{ConflictAction::Overwrite, false}});   // = xoá vĩnh viễn
+    const JobId id = f.jobs->Submit(std::move(r));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    REQUIRE(f.asked.size() == 1u);
+    CHECK(f.asked[0].itemCount == 3u);
+    CHECK(f.asked[0].error.code == FsErrorCode::NotSupported);
+    CHECK(f.fs.Trashed().size() == 2u);
+    for (int i = 0; i < 5; ++i) CHECK(!f.fs.Exists("/usb/f" + std::to_string(i)));
+    CHECK(f.Get(id)->filesDone == 5);
+}
+
+TEST(Job_TrashNoRecycleBinSkipKeepsItems) {
+    JobFixture f;
+    JobRequest r = ManyFiles(f, JobType::Trash, "/usb", 4);
+    for (int i : {0, 3}) f.fs.FailTrash("/usb/f" + std::to_string(i), FsErrorCode::NotSupported);
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(std::move(r));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesSkipped == 2);
+    CHECK(f.asked.size() == 1u);
+    CHECK(f.fs.Exists("/usb/f0"));
+    CHECK(f.fs.Exists("/usb/f3"));
+    CHECK(!f.fs.Exists("/usb/f1"));
+}
+
+TEST(Job_TrashOtherErrorAsksPerItem) {
+    JobFixture f;
+    JobRequest r = ManyFiles(f, JobType::Trash, "/d", 3);
+    f.fs.FailOp("/d/f1", FsErrorCode::AccessDenied);
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(std::move(r));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    REQUIRE(f.asked.size() == 1u);
+    CHECK(f.asked[0].itemCount == 1u);
+    CHECK(f.asked[0].error.code == FsErrorCode::AccessDenied);
+    CHECK(f.fs.Exists("/d/f1"));
+    CHECK(f.fs.Trashed().size() == 2u);
+}
+
+TEST(Job_DeleteCountsEveryItem) {
+    JobFixture f;
+    f.fs.AddDir("/t");
+    for (const char* d : {"/t/a", "/t/b"}) {
+        f.fs.AddDir(d);
+        for (int i = 0; i < 3; ++i) f.fs.AddFile(Utf8(d) + "/x" + std::to_string(i), 10);
+    }
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Delete, {"/t"}));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesTotal == 9);   // /t, 2 thư mục, 6 file
+    CHECK(p->filesDone == 9);
+    CHECK(!f.fs.Exists("/t"));
+}
+
+TEST(Job_DeleteSkippedFileKeepsItsFolders) {
+    JobFixture f;
+    f.fs.AddDir("/t");
+    f.fs.AddDir("/t/a");
+    f.fs.AddFile("/t/a/locked", 1);
+    f.fs.AddFile("/t/a/x", 1);
+    f.fs.AddDir("/t/b");
+    f.fs.AddFile("/t/b/y", 1);
+    f.fs.FailOp("/t/a/locked", FsErrorCode::AccessDenied);
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Delete, {"/t"}));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesSkipped == 1);
+    CHECK(p->filesFailed == 0);
+    CHECK(f.fs.Exists("/t/a/locked"));
+    CHECK(f.fs.Exists("/t/a"));
+    CHECK(f.fs.Exists("/t"));
+    CHECK(!f.fs.Exists("/t/a/x"));
+    CHECK(!f.fs.Exists("/t/b"));
+}
+
 TEST(Job_CancelDuringCopy) {
     JobFixture f;
     f.fs.AddFile("/src/big", 1000);

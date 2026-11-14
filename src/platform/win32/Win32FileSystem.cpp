@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <map>
 #include <cwctype>
 
 using Microsoft::WRL::ComPtr;
@@ -347,11 +348,21 @@ Result<void> Win32FileSystem::Move(const Path& src, const Path& dst, const MoveO
     return {};
 }
 
-Result<void> Win32FileSystem::Trash(const Path& path) {
+namespace {
+
+// Kiểm tra trước khi đưa vào Thùng rác. driveTypes: bộ nhớ đệm loại ổ theo gốc volume (tuỳ chọn).
+Result<void> TrashPrecheck(const Path& path, std::map<std::wstring, UINT>* driveTypes) {
     const std::wstring root = VolumeRootOf(path);
     if (root.empty()) return Fail(GetLastError(), path);
+    UINT type = 0;
+    if (driveTypes) {
+        auto it = driveTypes->find(root);
+        type = it != driveTypes->end() ? it->second : (*driveTypes)[root] = GetDriveTypeW(root.c_str());
+    } else {
+        type = GetDriveTypeW(root.c_str());
+    }
     // Chỉ ổ cố định có Thùng rác. Ổ khác: báo NotSupported để UI hỏi xoá vĩnh viễn.
-    if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) {
+    if (type != DRIVE_FIXED) {
         FsError e{FsErrorCode::NotSupported, path, 0, "This drive has no Recycle Bin"};
         return MakeUnexpected(e);
     }
@@ -362,16 +373,102 @@ Result<void> Win32FileSystem::Trash(const Path& path) {
         FsError e{FsErrorCode::NotSupported, path, 0, "The Recycle Bin can't take a name that ends with a space or a dot"};
         return MakeUnexpected(e);
     }
+    return {};
+}
+
+std::wstring LowerPath(std::wstring s) {
+    if (!s.empty()) CharLowerBuffW(s.data(), static_cast<DWORD>(s.size()));
+    return s;
+}
+
+// Theo dõi từng mục của một IFileOperation: báo kết quả, dừng khi bị huỷ.
+class TrashProgress final : public IFileOperationProgressSink {
+public:
+    TrashProgress(const std::vector<Path>& paths, const std::vector<size_t>& batch, ITrashSink& sink,
+                  const CancellationToken& cancel)
+        : paths_(paths), sink_(sink), cancel_(cancel) {
+        for (size_t i : batch) index_.emplace(LowerPath(ToShellPath(paths[i])), i);
+    }
+
+    bool Stopped() const { return stopped_ || cancel_.IsCancelled(); }
+    const std::map<std::wstring, size_t>& Pending() const { return index_; }
+
+    // IUnknown (đối tượng sống trên stack, không đếm tham chiếu thật)
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(IFileOperationProgressSink)) {
+            *ppv = static_cast<IFileOperationProgressSink*>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+    HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD, IShellItem*) override {
+        return Stopped() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* item, HRESULT hr, IShellItem*) override {
+        PWSTR name = nullptr;
+        if (!item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) || !name) return S_OK;
+        const std::wstring key = LowerPath(name);
+        CoTaskMemFree(name);
+        auto it = index_.find(key);
+        if (it == index_.end()) return S_OK;   // mục con bên trong thư mục: không theo dõi
+        const size_t i = it->second;
+        index_.erase(it);
+        Result<void> r;
+        if (FAILED(hr)) r = MakeUnexpected(ErrorFromHResult(hr, paths_[i]));
+        if (!sink_.OnItemDone(i, r)) stopped_ = true;
+        return Stopped() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE StartOperations() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE UpdateProgress(UINT, UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResetTimer() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PauseTimer() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
+
+private:
+    const std::vector<Path>&       paths_;
+    ITrashSink&                    sink_;
+    const CancellationToken&       cancel_;
+    std::map<std::wstring, size_t> index_;   // đường dẫn (chữ thường) → chỉ số, các mục chưa có kết quả
+    bool                           stopped_ = false;
+};
+
+// FOF_NOERRORUI: lỗi từng mục không hiện hộp thoại, báo qua PostDeleteItem (không dùng FOFX_EARLYFAILURE:
+// một mục lỗi không được làm dừng cả lô). FOF_WANTNUKEWARNING: mục Thùng rác không nhận (quá lớn...)
+// → Shell hỏi lại thay vì âm thầm xoá vĩnh viễn.
+constexpr DWORD kTrashFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING |
+                              FOFX_RECYCLEONDELETE;
+
+} // namespace
+
+Result<void> Win32FileSystem::Trash(const Path& path) {
+    if (auto pre = TrashPrecheck(path, nullptr); !pre) return pre;
 
     ComScope com;
     ComPtr<IFileOperation> op;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
     if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
-
-    // FOF_WANTNUKEWARNING: nếu Thùng rác không nhận được (file quá lớn...), Shell hỏi lại
-    // thay vì âm thầm xoá vĩnh viễn (FOF_NOCONFIRMATION một mình sẽ xoá luôn).
-    hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
-                               FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+    hr = op->SetOperationFlags(kTrashFlags | FOFX_EARLYFAILURE);
     if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, path));
 
     ComPtr<IShellItem> item;
@@ -386,6 +483,62 @@ Result<void> Win32FileSystem::Trash(const Path& path) {
     op->GetAnyOperationsAborted(&aborted);
     if (aborted) return MakeFsError(FsErrorCode::Cancelled, path);
     return {};
+}
+
+Result<void> Win32FileSystem::TrashMany(const std::vector<Path>& paths, ITrashSink& sink,
+                                         const CancellationToken& cancel) {
+    constexpr size_t kBatch = 2000;   // mục mỗi IFileOperation: huỷ có tác dụng trong vòng một lô
+    std::map<std::wstring, UINT> driveTypes;
+    std::vector<size_t> batch;
+    ComScope com;
+
+    auto runBatch = [&]() -> Result<void> {
+        if (batch.empty()) return {};
+        const Path& first = paths[batch.front()];
+        TrashProgress progress(paths, batch, sink, cancel);
+        ComPtr<IFileOperation> op;
+        HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
+        if (FAILED(hr)) return MakeUnexpected(ErrorFromHResult(hr, first));
+        op->SetOperationFlags(kTrashFlags);
+        DWORD cookie = 0;
+        op->Advise(&progress, &cookie);
+        bool queued = false;
+        for (size_t i : batch) {
+            ComPtr<IShellItem> item;
+            hr = SHCreateItemFromParsingName(ToShellPath(paths[i]).c_str(), nullptr, IID_PPV_ARGS(&item));
+            if (SUCCEEDED(hr)) hr = op->DeleteItem(item.Get(), nullptr);
+            if (SUCCEEDED(hr)) queued = true;
+        }
+        hr = queued ? op->PerformOperations() : S_OK;
+        op->Unadvise(cookie);
+        if (progress.Stopped()) return MakeFsError(FsErrorCode::Cancelled, first);
+        // Mục không được báo (không tạo được IShellItem, người dùng từ chối xoá vĩnh viễn ở hộp thoại
+        // của Shell...): báo lỗi để JobQueue hỏi Thử lại / Bỏ qua.
+        for (const auto& [key, i] : progress.Pending()) {
+            FsError e = FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) ? ErrorFromHResult(hr, paths[i])
+                                                                               : FsError{};
+            if (!FAILED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                e.code = FsErrorCode::Unknown;
+                e.path = paths[i];
+                e.nativeMessage = "The Recycle Bin didn't take this item";
+            }
+            if (!sink.OnItemDone(i, MakeUnexpected(e))) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+        }
+        batch.clear();
+        return {};
+    };
+
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+        if (auto pre = TrashPrecheck(paths[i], &driveTypes); !pre) {
+            if (!sink.OnItemDone(i, pre)) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+            continue;
+        }
+        batch.push_back(i);
+        if (batch.size() >= kBatch)
+            if (auto r = runBatch(); !r) return r;
+    }
+    return runBatch();
 }
 
 Result<void> Win32FileSystem::Delete(const Path& path, const CancellationToken& cancel) {

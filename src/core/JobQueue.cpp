@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <set>
 
 #include "ports/IAppHost.h"
 #include "ports/IFileSystem.h"
@@ -336,8 +337,10 @@ void JobQueue::RunJob(Job& job) {
             RunCopyOrMove(job);
             break;
         case JobType::Trash:
+            RunTrash(job);
+            break;
         case JobType::Delete:
-            RunTrashOrDelete(job);
+            RunDelete(job);
             break;
         }
     } catch (const std::exception& e) {
@@ -570,23 +573,166 @@ void JobQueue::ExecuteItems(Job& job, const std::vector<WorkItem>& items, std::v
     }
 }
 
-void JobQueue::RunTrashOrDelete(Job& job) {
+// Thùng rác: cả lô qua IFileSystem::TrashMany (Windows gom nhiều mục vào một IFileOperation), rồi mới
+// xử lý các mục lỗi: mục không vào được Thùng rác hỏi chung một lần, lỗi khác hỏi Thử lại / Bỏ qua từng mục.
+void JobQueue::RunTrash(Job& job) {
     SetState(job, JobState::Running);
-    const bool trash = job.request.type == JobType::Trash;
+    const std::vector<Path>& sources = job.request.sources;
     const CancellationToken token = job.cancel.Token();
-    job.filesTotal = job.request.sources.size();
+    job.filesTotal = sources.size();
 
-    for (const Path& src : job.request.sources) {
+    struct Sink final : ITrashSink {
+        JobQueue& queue;
+        Job&      job;
+        std::vector<std::pair<size_t, FsError>> failed;
+        Sink(JobQueue& q, Job& j) : queue(q), job(j) {}
+        bool OnItemDone(size_t index, const Result<void>& result) override {
+            if (result) ++job.filesDone;
+            else failed.emplace_back(index, result.Error());
+            queue.SetCurrentFile(job, job.request.sources[index]);
+            queue.WaitIfPaused(job);
+            return !job.cancel.IsCancelled();
+        }
+    } sink(*this, job);
+
+    (void)fs_.TrashMany(sources, sink, token);
+    if (job.cancel.IsCancelled()) return;
+
+    std::vector<size_t> noBin;   // không vào được Thùng rác
+    std::vector<std::pair<size_t, FsError>> others;
+    for (auto& f : sink.failed) {
+        if (f.second.code == FsErrorCode::NotSupported) noBin.push_back(f.first);
+        else others.push_back(std::move(f));
+    }
+
+    if (!noBin.empty()) {
+        ConflictRequest request{job.id, sources[noBin.front()], Path(), {}};
+        for (const auto& f : sink.failed)
+            if (f.first == noBin.front()) request.error = f.second;
+        request.itemCount = noBin.size();
+        RecordError(job, request.error);
+        // Câu hỏi này không được thành chính sách "áp dụng cho tất cả" cho các lỗi khác (Overwrite ở đây
+        // nghĩa là xoá vĩnh viễn, với lỗi thường sẽ thành thử lại vô hạn).
+        const auto savedPolicy = job.errorPolicy;
+        const auto decision = Decide(job, request);
+        job.errorPolicy = savedPolicy;
+        const ConflictAction action = decision ? decision->action : ConflictAction::Skip;
+        if (action == ConflictAction::CancelJob) {
+            job.cancel.Cancel();
+            return;
+        }
+        for (size_t i : noBin) {
+            if (job.cancel.IsCancelled()) return;
+            if (action != ConflictAction::Overwrite) {
+                decision ? ++job.filesSkipped : ++job.filesFailed;
+                ++job.filesDone;
+                continue;
+            }
+            WaitIfPaused(job);
+            SetCurrentFile(job, sources[i]);
+            Path unused = sources[i];
+            const Outcome o = Attempt(job, sources[i], unused, false,
+                                      [&](const Path&, bool) { return fs_.Delete(sources[i], token); });
+            if (o == Outcome::Cancelled) return;
+            if (o == Outcome::Skipped) ++job.filesSkipped;
+            if (o == Outcome::Failed) ++job.filesFailed;
+            ++job.filesDone;
+        }
+    }
+
+    for (const auto& [i, error] : others) {
         if (job.cancel.IsCancelled()) return;
         WaitIfPaused(job);
-        SetCurrentFile(job, src);
-        Path unused = src;
-        const Outcome o = Attempt(job, src, unused, false, [&](const Path&, bool) {
-            return trash ? fs_.Trash(src) : fs_.Delete(src, token);
-        });
+        SetCurrentFile(job, sources[i]);
+        Path unused = sources[i];
+        // Attempt thử lại một lần ngay (lỗi tạm thời có thể đã hết) rồi mới hỏi.
+        const Outcome o = Attempt(job, sources[i], unused, false, [&](const Path&, bool) { return fs_.Trash(sources[i]); });
         if (o == Outcome::Cancelled) return;
         if (o == Outcome::Skipped) ++job.filesSkipped;
         if (o == Outcome::Failed) ++job.filesFailed;
+        ++job.filesDone;
+    }
+}
+
+// Xoá vĩnh viễn: liệt kê trước để có tổng số mục, rồi xoá từng mục (con trước, thư mục sau) — tiến độ,
+// tạm dừng, huỷ giữa chừng; mục lỗi hỏi Thử lại / Bỏ qua thay vì hỏng cả cây. Thư mục còn mục bị bỏ qua
+// / lỗi bên trong thì giữ lại (không xoá đệ quy).
+void JobQueue::RunDelete(Job& job) {
+    SetState(job, JobState::Scanning);
+    const CancellationToken token = job.cancel.Token();
+
+    struct Item {
+        Path path;
+        bool directory;
+    };
+    std::vector<Item> items;
+    std::set<Utf8> keep;   // thư mục không được xoá vì bên trong còn mục
+
+    for (const Path& top : job.request.sources) {
+        if (job.cancel.IsCancelled()) return;
+        SetCurrentFile(job, top);
+        auto st = fs_.Stat(top);
+        if (!st) {
+            RecordError(job, st.Error());
+            ++job.filesFailed;
+            continue;
+        }
+        // Liên kết (symlink / junction) tới thư mục: chỉ xoá liên kết, không đi vào bên trong.
+        const bool isDir = (st->flags & EntryFlag_Directory) && !(st->flags & EntryFlag_Symlink);
+        items.push_back(Item{top, isDir});
+        ++job.filesTotal;
+        if (!isDir) continue;
+
+        std::vector<Path> stack{top};
+        while (!stack.empty()) {
+            const Path dir = std::move(stack.back());
+            stack.pop_back();
+            auto listing = fs_.Enumerate(dir, token);
+            if (!listing) {
+                if (job.cancel.IsCancelled()) return;
+                RecordError(job, listing.Error());
+                ++job.filesFailed;
+                keep.insert(dir.Str());
+                continue;
+            }
+            const DirectorySnapshot& snap = listing.Value();
+            for (const FileEntry& e : snap.entries) {
+                Path child = dir.Join(snap.Name(e));
+                const bool childDir = e.IsDirectory() && !(e.flags & EntryFlag_Symlink);
+                if (childDir) stack.push_back(child);
+                items.push_back(Item{std::move(child), childDir});
+                ++job.filesTotal;
+            }
+        }
+    }
+
+    SetState(job, JobState::Running);
+    auto keepParent = [&](const Path& p) {
+        if (auto parent = p.Parent()) keep.insert(parent->Str());
+    };
+    // Thứ tự ngược với lúc liệt kê: mọi mục con đứng trước thư mục chứa nó.
+    for (auto it = items.rbegin(); it != items.rend(); ++it) {
+        if (job.cancel.IsCancelled()) return;
+        WaitIfPaused(job);
+        if (job.cancel.IsCancelled()) return;
+        const Item& item = *it;
+        if (item.directory && keep.count(item.path.Str())) {   // lý do đã được báo ở mục con
+            keepParent(item.path);
+            ++job.filesDone;
+            continue;
+        }
+        SetCurrentFile(job, item.path);
+        Path unused = item.path;
+        const Outcome o = Attempt(job, item.path, unused, false,
+                                  [&](const Path&, bool) { return fs_.Delete(item.path, token); });
+        if (o == Outcome::Cancelled) return;
+        if (o == Outcome::Skipped) {
+            ++job.filesSkipped;
+            keepParent(item.path);
+        } else if (o == Outcome::Failed) {
+            ++job.filesFailed;
+            keepParent(item.path);
+        }
         ++job.filesDone;
     }
 }

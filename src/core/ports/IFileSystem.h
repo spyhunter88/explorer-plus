@@ -6,6 +6,7 @@
 // Hiện thực phải an toàn khi được gọi đồng thời từ nhiều luồng.
 
 #include <cstdint>
+#include <vector>
 
 #include "model/FileEntry.h"
 #include "model/FsError.h"
@@ -42,9 +43,30 @@ public:
     virtual void OnProgress(uint64_t bytesDone, uint64_t bytesTotal) = 0;
 };
 
+// Báo từng mục của TrashMany xong (thành công hoặc lỗi), trên luồng gọi TrashMany.
+// Hiện thực (trong JobQueue) ĐƯỢC PHÉP chặn ở đây để tạm dừng. Trả false để dừng phần còn lại (huỷ).
+class ITrashSink {
+public:
+    virtual ~ITrashSink() = default;
+    virtual bool OnItemDone(size_t index, const Result<void>& result) = 0;
+};
+
 class IFileSystem {
 public:
     virtual ~IFileSystem() = default;
+
+    // Vào Thùng rác nhiều mục một lần. Mỗi mục được báo đúng một lần qua sink (theo thứ tự bất kỳ),
+    // trừ khi bị huỷ: khi đó trả Cancelled và các mục chưa xử lý không được báo.
+    // Lỗi từng mục (kể cả NotSupported) đi qua sink, không làm dừng cả lô.
+    // Mặc định gọi Trash() từng mục; platform nên gom lô (Windows: một IFileOperation cho nhiều mục —
+    // mỗi IFileOperation tốn ~60 ms cố định, nên 30.000 mục lẻ từng cái một mất ~30 phút).
+    virtual Result<void> TrashMany(const std::vector<Path>& paths, ITrashSink& sink, const CancellationToken& cancel) {
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+            if (!sink.OnItemDone(i, Trash(paths[i]))) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+        }
+        return {};
+    }
 
     // Liệt kê một cấp. Snapshot trả về đã có sortKey và iconClass.
     // Lỗi một phần (vài mục không đọc được) → vẫn trả snapshot, kèm partialError.

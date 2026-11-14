@@ -68,6 +68,12 @@ public:
         failures_[path] = {code, times};
     }
 
+    // Chỉ Trash(path) trả lỗi này (Delete vẫn được) — giả lập ổ không có Thùng rác.
+    void FailTrash(const Utf8& path, FsErrorCode code) {
+        std::lock_guard lock(mutex_);
+        trashFailures_[path] = code;
+    }
+
     // Mọi đường dẫn dưới `prefix` thuộc volume này. Mặc định: physicalId "disk0", volumeId "vol0".
     void SetVolume(const Utf8& prefix, const Utf8& physicalId, const Utf8& volumeId) {
         std::lock_guard lock(mutex_);
@@ -217,6 +223,7 @@ public:
 
     Result<void> Trash(const Path& p) override {
         std::lock_guard lock(mutex_);
+        if (auto it = trashFailures_.find(p.Str()); it != trashFailures_.end()) return MakeFsError(it->second, p);
         if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
         if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
         RemoveLocked(p.Str());
@@ -313,6 +320,7 @@ private:
     std::map<Utf8, std::chrono::milliseconds> delays_;
     std::map<Utf8, FsErrorCode> errors_;
     std::map<Utf8, Failure> failures_;
+    std::map<Utf8, FsErrorCode> trashFailures_;
     std::vector<Volume> volumes_;
     std::vector<Utf8> trashed_;
     uint64_t chunkBytes_ = 1 << 20;

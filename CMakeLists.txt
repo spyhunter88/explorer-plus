@@ -194,6 +194,7 @@ if(WIN32)
         src/ui/win32/ConflictDialog.cpp
         src/ui/win32/ShellFileOperation.cpp
         src/ui/win32/ProgressDialog.cpp
+        src/ui/win32/AnimatedProgress.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )
@@ -224,7 +225,7 @@ endif()
 
 if(WIN32)
     add_executable(${PROJECT_NAME} WIN32 ${UI_SOURCES})
-    target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${UI_SOURCES})

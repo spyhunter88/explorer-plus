@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "AnimatedProgress.h"
 #include "DialogTemplate.h"
 #include "Format.h"
 
@@ -62,6 +63,7 @@ int Percent(const JobProgress& j) {
 
 bool ProgressDialog::Create(HWND owner) {
     if (hwnd_) return true;
+    animated_progress::Register();
     DialogTemplate t(L"File operations", kWidth, 40);
     hwnd_ = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), t.Get(), owner, Proc, reinterpret_cast<LPARAM>(this));
     if (!hwnd_) return false;
@@ -141,8 +143,7 @@ void ProgressDialog::Rebuild(const std::vector<JobProgress>& jobs) {
         r.id = jobs[i].id;
         const int base = kIdBase + static_cast<int>(i) * kIdStride;
         r.title = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0xFFFF, boldFont_);
-        r.bar = Child(PROGRESS_CLASSW, 0, 0xFFFF, nullptr);
-        SendMessageW(r.bar, PBM_SETRANGE32, 0, 1000);
+        r.bar = Child(animated_progress::kClassName, 0, 0xFFFF, nullptr);
         r.status = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0xFFFF, nullptr);
         r.file = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 0xFFFF, nullptr);
         r.pause = Child(L"BUTTON", BS_PUSHBUTTON | WS_TABSTOP, base + kPauseOffset, nullptr);
@@ -210,12 +211,8 @@ void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map
 
         // Đang đếm: thanh chạy qua lại (marquee); còn lại: phần trăm.
         const bool marquee = j.state == JobState::Scanning || j.state == JobState::Queued;
-        const LONG_PTR style = GetWindowLongPtrW(r.bar, GWL_STYLE);
-        if (marquee != ((style & PBS_MARQUEE) != 0)) {
-            SetWindowLongPtrW(r.bar, GWL_STYLE, marquee ? (style | PBS_MARQUEE) : (style & ~PBS_MARQUEE));
-            SendMessageW(r.bar, PBM_SETMARQUEE, marquee, 30);
-        }
-        if (!marquee) SendMessageW(r.bar, PBM_SETPOS, Percent(j), 0);
+        SendMessageW(r.bar, PBM_SETMARQUEE, marquee, 0);
+        SendMessageW(r.bar, PBM_SETPOS, marquee ? 0 : Percent(j), 0);
         SendMessageW(r.bar, PBM_SETSTATE,
                      j.state == JobState::Paused ? PBST_PAUSED
                      : j.state == JobState::WaitingForUser ? PBST_ERROR
@@ -239,8 +236,9 @@ void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map
     if (!jobs.empty()) {
         const std::wstring what = jobs.size() == 1
                                       ? (jobs[0].type == JobType::Copy   ? L"Copying"
-                                         : jobs[0].type == JobType::Move ? L"Moving"
-                                                                         : L"Deleting")
+                                         : jobs[0].type == JobType::Move  ? L"Moving"
+                                         : jobs[0].type == JobType::Trash ? L"Moving to the Recycle Bin"
+                                                                          : L"Deleting")
                                       : std::to_wstring(jobs.size()) + L" operations";
         title = total > 0 ? std::to_wstring(done * 100 / total) + L"% — " + what : what;
     }
