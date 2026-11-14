@@ -12,11 +12,11 @@
 #include <cmath>
 #include <cwctype>
 
+#include "ConflictDialog.h"
 #include "DragDrop.h"
 #include "Format.h"
 #include "SettingsDialog.h"
 #include "ShellIntegration.h"
-#include "Win32SingleInstance.h"
 #include "win32/Win32Util.h"
 
 float MinColumnWidth(int column);   // MainWindowPaint.cpp
@@ -26,6 +26,11 @@ namespace {
 constexpr UINT_PTR kJobTimer = 1;
 constexpr UINT_PTR kClearJobsTimer = 2;
 constexpr UINT_PTR kDrivesTimer = 3;   // cập nhật dung lượng ổ đĩa định kỳ
+constexpr UINT_PTR kBackgroundTimer = 4;   // chế độ chạy nền: cập nhật tiến độ, kiểm tra đã xong chưa
+constexpr UINT kShellOpDoneMessage = WM_APP + 20;      // ShellFileOperations báo xong một thao tác
+constexpr UINT kBackgroundDoneMessage = WM_APP + 21;   // chạy nền xong hết → huỷ cửa sổ, thoát
+// Cài đặt đổi ở một instance → báo các instance khác (wParam: bit 0 confirmTrash, bit 1 hộp thoại Windows).
+const UINT kSettingsChangedMessage = RegisterWindowMessageW(L"DualNativeFileManager.SettingsChanged");
 constexpr float kTitleHeight = 40;     // phải khớp MainWindowPaint.cpp
 constexpr size_t kPreviewTextBytes = 32 * 1024;
 
@@ -227,6 +232,7 @@ void MainWindow::OnCreated() {
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
     icons_ = std::make_unique<IconCache>(iconProvider_, host_);
     runner_ = std::make_unique<BackgroundRunner>();
+    shellOps_ = std::make_unique<ShellFileOperations>(hwnd_, kShellOpDoneMessage);
 
     // Khôi phục phiên làm việc.
     showHidden_ = session_.showHidden;
@@ -235,6 +241,7 @@ void MainWindow::OnCreated() {
     showExtensions_ = session_.showExtensions;
     showPreview_ = session_.showPreview;
     confirmTrash_ = session_.confirmTrash;
+    windowsFileDialogs_ = session_.windowsFileDialogs;
     viewMode_ = static_cast<ViewMode>(std::clamp(session_.viewMode, 0, 3));
     for (int c = 0; c < 3; ++c)
         if (session_.columns[c] >= MinColumnWidth(c)) colWidth_[c] = session_.columns[c];
@@ -280,12 +287,102 @@ void MainWindow::OnCreated() {
 }
 
 bool MainWindow::OnClose() {
-    if (jobs_ && jobs_->HasActiveJobs() &&
-        !Confirm(L"File operations are still running", L"Quitting now cancels the running operations. Quit anyway?",
-                 L"Cancel and quit"))
+    if (backgroundMode_) return false;   // đã ẩn, đang chờ thao tác xong
+    if (!HasActiveOperations()) {
+        SaveSessionNow();
+        return true;
+    }
+    // Không bao giờ đóng âm thầm khi đang copy: mặc định là chạy tiếp ở nền.
+    enum { kKeep = 100, kCancelQuit = 101 };
+    const bool shellRunning = shellOps_ && shellOps_->Active() > 0;
+    const TASKDIALOG_BUTTON buttons[] = {
+        {kKeep, L"Keep running in the background\nThe window closes now; the app exits by itself when the "
+                L"operations finish."},
+        {kCancelQuit, shellRunning ? L"Cancel my operations and quit\nOperations in Windows progress windows "
+                                     L"can only be cancelled there; the app waits for them."
+                                   : L"Cancel the operations and quit"},
+    };
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = hwnd_;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_USE_COMMAND_LINKS;
+    cfg.pszWindowTitle = L"Dual File Manager";
+    cfg.pszMainIcon = TD_WARNING_ICON;
+    cfg.pszMainInstruction = L"File operations are still running";
+    cfg.pButtons = buttons;
+    cfg.cButtons = ARRAYSIZE(buttons);
+    cfg.nDefaultButton = kKeep;
+    cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    int button = IDCANCEL;
+    TaskDialogIndirect(&cfg, &button, nullptr, nullptr);
+    if (button == kCancelQuit) {
+        if (jobs_) jobs_->CancelAll();
+        if (!(shellOps_ && shellOps_->Active() > 0) && !conflictDialogOpen_) {
+            SaveSessionNow();
+            return true;
+        }
+        EnterBackgroundMode();
         return false;
+    }
+    if (button == kKeep) EnterBackgroundMode();
+    return false;
+}
+
+bool MainWindow::HasActiveOperations() const {
+    return (jobs_ && jobs_->HasActiveJobs()) || (shellOps_ && shellOps_->Active() > 0) || !conflicts_.empty() ||
+           conflictDialogOpen_;
+}
+
+HWND MainWindow::DialogOwner() const {
+    return backgroundMode_ && background_.Hwnd() ? background_.Hwnd() : hwnd_;
+}
+
+void MainWindow::EnterBackgroundMode() {
     SaveSessionNow();
-    return true;
+    backgroundMode_ = true;
+    edit_.Cancel();
+    BackgroundProgress::Callbacks cb;
+    cb.pause = [this](bool pause) {
+        if (!jobs_) return;
+        for (const JobProgress& j : jobs_->Snapshot()) {
+            if (IsFinished(j.state)) continue;
+            if (pause) jobs_->Pause(j.id);
+            else jobs_->Resume(j.id);
+        }
+    };
+    cb.cancelAll = [this] {
+        if (jobs_) jobs_->CancelAll();
+    };
+    background_.Create(std::move(cb));
+    ShowWindow(hwnd_, SW_HIDE);
+    SetTimer(hwnd_, kBackgroundTimer, 300, nullptr);
+    CheckBackgroundDone();
+}
+
+void MainWindow::CheckBackgroundDone() {
+    UpdateShutdownBlock();
+    if (!backgroundMode_) return;
+    if (HasActiveOperations()) {
+        background_.Update(jobs_ ? jobs_->Snapshot() : std::vector<JobProgress>{}, shellOps_ ? shellOps_->Active() : 0);
+        return;
+    }
+    // Hộp thoại xung đột đang mở thì chưa được huỷ cửa sổ (đang ở trong vòng lặp modal của nó).
+    KillTimer(hwnd_, kBackgroundTimer);
+    PostMessageW(hwnd_, kBackgroundDoneMessage, 0, 0);
+}
+
+// Đăng xuất / tắt máy khi đang copy: Windows hiện lý do và cho người dùng chọn chờ.
+void MainWindow::UpdateShutdownBlock() {
+    const bool busy = HasActiveOperations();
+    if (busy == shutdownBlocked_) return;
+    shutdownBlocked_ = busy;
+    if (busy) ShutdownBlockReasonCreate(hwnd_, L"Dual File Manager is still copying, moving or deleting files.");
+    else ShutdownBlockReasonDestroy(hwnd_);
+}
+
+void MainWindow::ApplySettings(bool confirmTrash, bool windowsFileDialogs) {
+    confirmTrash_ = confirmTrash;
+    windowsFileDialogs_ = windowsFileDialogs;
 }
 
 void MainWindow::SaveSessionNow() {
@@ -298,6 +395,7 @@ void MainWindow::SaveSessionNow() {
     s.showExtensions = showExtensions_;
     s.showPreview = showPreview_;
     s.confirmTrash = confirmTrash_;
+    s.windowsFileDialogs = windowsFileDialogs_;
     s.viewMode = static_cast<int>(viewMode_);
     for (int c = 0; c < 3; ++c) s.columns[c] = colWidth_[c];
     s.previewWidth = previewWidth_;
@@ -330,6 +428,10 @@ void MainWindow::OnDestroy() {
     KillTimer(hwnd_, kJobTimer);
     KillTimer(hwnd_, kClearJobsTimer);
     KillTimer(hwnd_, kDrivesTimer);
+    KillTimer(hwnd_, kBackgroundTimer);
+    background_.Destroy();
+    if (shutdownBlocked_) ShutdownBlockReasonDestroy(hwnd_);
+    shellOps_.reset();   // chờ thao tác Windows còn chạy (không huỷ được từ ngoài)
     // Thứ tự: job (huỷ thao tác đang chạy) → tab → VirtualFS → icon → runner → host.
     jobs_.reset();
     tabs_.reset();
@@ -477,12 +579,30 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     };
     const auto isCaptionButton = [](WPARAM ht) { return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE; };
 
+    if (msg == kSettingsChangedMessage && msg != 0) {
+        ApplySettings((wp & 1) != 0, (wp & 2) != 0);
+        return 0;
+    }
     switch (msg) {
     case WM_CREATE:
         OnCreated();
         return 0;
     case WM_CLOSE:
         if (OnClose()) DestroyWindow(hwnd_);
+        return 0;
+    case WM_QUERYENDSESSION:
+        UpdateShutdownBlock();
+        return HasActiveOperations() ? FALSE : TRUE;
+    case kShellOpDoneMessage:
+        CheckBackgroundDone();
+        return 0;
+    case kBackgroundDoneMessage:
+        if (backgroundMode_ && !HasActiveOperations()) {
+            background_.Destroy();
+            DestroyWindow(hwnd_);
+        } else if (backgroundMode_) {
+            SetTimer(hwnd_, kBackgroundTimer, 300, nullptr);   // có việc mới chen vào: chờ tiếp
+        }
         return 0;
     case WM_DESTROY:
         OnDestroy();
@@ -580,6 +700,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == kJobTimer) InvalidateRect(hwnd_, nullptr, FALSE);
         if (wp == kDrivesTimer) ReloadPlaces();
+        if (wp == kBackgroundTimer) CheckBackgroundDone();
         if (wp == kClearJobsTimer) {
             KillTimer(hwnd_, kClearJobsTimer);
             clearTimer_ = false;
@@ -592,11 +713,6 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     case Win32AppHost::kRenderMessage:
         host_.OnRenderMessage();
         return 0;
-    case WM_COPYDATA: {
-        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
-        for (const auto& p : SingleInstance::DecodePaths(*data)) NewTab(ActiveSide(), ParseUserPath(p), true);
-        return TRUE;
-    }
 
     // --- Chuột ---
     case WM_LBUTTONDOWN:
@@ -1407,11 +1523,17 @@ void MainWindow::DeleteSelected(bool permanent) {
 }
 
 void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target) {
+    if (windowsFileDialogs_ && shellOps_) {   // hộp thoại của Windows (Cài đặt)
+        shellOps_->Start(type, std::move(sources), std::move(target));
+        UpdateShutdownBlock();
+        return;
+    }
     JobRequest r;
     r.type = type;
     r.sources = std::move(sources);
     r.targetDir = std::move(target);
     jobs_->Submit(std::move(r));
+    UpdateShutdownBlock();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1708,9 +1830,11 @@ DWORD MainWindow::OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::ve
     ScreenToClient(hwnd_, &p);
     const float x = static_cast<float>(p.x) / Scale(), y = static_cast<float>(p.y) / Scale();
     if (hover_.kind != HitKind::None) SetHover(Hit{});   // không nhận WM_MOUSEMOVE trong lúc kéo
-    const auto dest = DropTargetAt(x, y);
+    const auto dest = DropTargetAt(x, y);   // tính lại bố cục
+    SpringLoad(HitTest(x, y));
     const DWORD effect = dest ? ChooseDropEffect(dest->dir, keys, allowed, paths) : DROPEFFECT_NONE;
-    const std::optional<Hit> highlight = dest && effect != DROPEFFECT_NONE ? dest->highlight : std::nullopt;
+    std::optional<Hit> highlight = dest && effect != DROPEFFECT_NONE ? dest->highlight : std::nullopt;
+    if (!highlight && springHit_.kind != HitKind::None) highlight = springHit_;   // vẫn tô nút + / tiêu đề mục
     if (highlight != dropHover_) {
         dropHover_ = highlight;
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1718,7 +1842,59 @@ DWORD MainWindow::OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::ve
     return effect;
 }
 
+// OLE gọi DragOver liên tục (cả khi chuột đứng yên), nên đo thời gian ngay tại đây, không cần timer.
+void MainWindow::SpringLoad(const Hit& hit) {
+    constexpr ULONGLONG kDelay = 600;   // ms, gần với Explorer
+    Hit target;
+    switch (hit.kind) {
+    case HitKind::Tab:
+    case HitKind::TabClose: {
+        const auto& pane = tabs_->State().Pane(hit.pane);
+        const bool active = !pane.tabs.empty() && pane.tabs[pane.activeTab].id == hit.id;
+        if (!active || ActiveSide() != hit.pane) target = Hit{HitKind::Tab, hit.pane, 0, hit.id};
+        break;
+    }
+    case HitKind::NewTab:
+        target = Hit{HitKind::NewTab, hit.pane};
+        break;
+    case HitKind::SidebarSection:
+        if (sidebarCollapsed_ & (1u << hit.index)) target = hit;
+        break;
+    default:
+        break;
+    }
+    if (!(target == springHit_)) {
+        springHit_ = target;
+        springStart_ = GetTickCount64();
+        springFired_ = false;
+        return;
+    }
+    // Chỉ một lần cho mỗi lần dừng chuột; phải rời khỏi rồi quay lại mới kích hoạt tiếp.
+    if (target.kind == HitKind::None || springFired_ || GetTickCount64() - springStart_ < kDelay) return;
+    springFired_ = true;
+
+    switch (target.kind) {
+    case HitKind::Tab:
+        tabs_->ActivateTab(target.id);
+        ActivatePane(target.pane);
+        break;
+    case HitKind::NewTab: {
+        const TabState* t = ActiveTab(target.pane);
+        NewTab(target.pane, t ? t->currentPath : env_.HomeDirectory(), true);
+        ActivatePane(target.pane);
+        break;
+    }
+    case HitKind::SidebarSection:
+        sidebarCollapsed_ &= ~(1u << target.index);
+        break;
+    default:
+        break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void MainWindow::OnDragLeave() {
+    springHit_ = Hit{};
     if (dropHover_) {
         dropHover_.reset();
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1774,9 +1950,24 @@ void MainWindow::ShowSettings() {
     edit_.Cancel();
     SettingsValues values;
     values.confirmTrash = confirmTrash_;
+    values.windowsFileDialogs = windowsFileDialogs_;
     ShowSettingsDialog(hwnd_, values);
-    confirmTrash_ = values.confirmTrash;
+    ApplySettings(values.confirmTrash, values.windowsFileDialogs);
     SaveSessionNow();
+    // Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác.
+    struct Ctx {
+        HWND   self;
+        WPARAM bits;
+    } ctx{hwnd_, static_cast<WPARAM>((values.confirmTrash ? 1 : 0) | (values.windowsFileDialogs ? 2 : 0))};
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+            const auto* c = reinterpret_cast<const Ctx*>(lp);
+            wchar_t cls[64];
+            if (w != c->self && GetClassNameW(w, cls, 64) && wcscmp(cls, kClassName) == 0)
+                PostMessageW(w, kSettingsChangedMessage, c->bits, 0);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
 }
 
 void MainWindow::NextTab(int direction) {
@@ -2195,6 +2386,10 @@ void MainWindow::ProcessConflicts() {
         }
 
         const bool nameConflict = r.IsNameConflict();
+        if (nameConflict) {   // hộp thoại so sánh hai mục cạnh nhau
+            c.reply(ShowNameConflictDialog(DialogOwner(), r.source, r.target, type));
+            continue;
+        }
         std::wstring instruction = nameConflict ? L"\"" + TabTitle(r.target) + L"\" already exists in the destination"
                                                 : ErrorText(r.error);
         std::wstring content = L"Source: " + DisplayPath(r.source);
@@ -2204,7 +2399,7 @@ void MainWindow::ProcessConflicts() {
         const TASKDIALOG_BUTTON errorButtons[] = {{200, L"Try again"}, {201, L"Skip"}};
         TASKDIALOGCONFIG cfg{};
         cfg.cbSize = sizeof(cfg);
-        cfg.hwndParent = hwnd_;
+        cfg.hwndParent = DialogOwner();
         cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
         cfg.pszWindowTitle = nameConflict ? L"Name conflict" : L"Operation failed";
         cfg.pszMainIcon = nameConflict ? TD_WARNING_ICON : TD_ERROR_ICON;
@@ -2231,13 +2426,14 @@ void MainWindow::ProcessConflicts() {
         c.reply(d);
     }
     conflictDialogOpen_ = false;
+    CheckBackgroundDone();
 }
 
 bool MainWindow::Confirm(const std::wstring& title, const std::wstring& text, const std::wstring& okText) {
     const TASKDIALOG_BUTTON buttons[] = {{IDOK, okText.c_str()}};
     TASKDIALOGCONFIG cfg{};
     cfg.cbSize = sizeof(cfg);
-    cfg.hwndParent = hwnd_;
+    cfg.hwndParent = DialogOwner();
     cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     cfg.pszWindowTitle = L"Dual File Manager";
     cfg.pszMainInstruction = title.c_str();

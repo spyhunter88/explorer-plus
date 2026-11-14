@@ -45,6 +45,8 @@ Session LoadSession(const Path& file) {
             s.showExtensions = value != "0";
         } else if (key == "confirmTrash") {
             s.confirmTrash = value != "0";
+        } else if (key == "fileDialogs") {
+            s.windowsFileDialogs = value == "windows";
         } else if (key == "preview") {
             s.showPreview = value == "1";
         } else if (key == "columns") {

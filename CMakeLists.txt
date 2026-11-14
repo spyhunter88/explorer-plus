@@ -190,7 +190,10 @@ if(WIN32)
         src/ui/win32/SettingsDialog.cpp
         src/ui/win32/Format.cpp
         src/ui/win32/Win32AppHost.cpp
-        src/ui/win32/Win32SingleInstance.cpp
+        src/ui/win32/WinEAgent.cpp
+        src/ui/win32/ConflictDialog.cpp
+        src/ui/win32/ShellFileOperation.cpp
+        src/ui/win32/BackgroundProgress.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )

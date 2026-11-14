@@ -5,6 +5,8 @@
 //   - Win+E: HKCU\...\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command
 //     (ghi đè lệnh "mở cửa sổ mới" của This PC — cách các trình quản lý file khác thay Explorer cho Win+E).
 //     Tắt = xoá khoá ghi đè → Win+E về lại Explorer. Khoá do ứng dụng khác để lại (đã gỡ) cũng xoá được.
+//     Windows 11 mới bỏ qua khoá này, nên bật Win+E còn đăng ký tiến trình nền bắt phím (WinEAgent.h,
+//     HKCU\...\Run\DualFileManager.WinE).
 //   - Menu chuột phải "Mở bằng Dual File Manager" cho thư mục, ổ đĩa, nền thư mục.
 
 #include <windows.h>
@@ -17,6 +19,7 @@ struct WinEStatus {
     std::wstring command;           // lệnh đang ghi đè (rỗng nếu Explorer)
     std::wstring exe;               // file thực thi trong lệnh
     bool         exeExists = true;
+    bool         helperMissing = false;   // ThisApp nhưng tiến trình nền bắt Win+E chưa đăng ký
 };
 
 WinEStatus QueryWinE();
@@ -26,6 +29,7 @@ bool SetFolderMenu(bool install, std::wstring& error);
 
 struct SettingsValues {
     bool confirmTrash = true;
+    bool windowsFileDialogs = false;   // false: hộp thoại riêng của app; true: hộp thoại của Windows
 };
 
 // Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.

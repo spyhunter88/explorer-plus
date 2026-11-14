@@ -12,9 +12,12 @@
 
 #include "Format.h"
 #include "MainWindow.h"
-#include "Win32SingleInstance.h"
+#include "WinEAgent.h"
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
+    // Tiến trình nền bắt Win+E (không có cửa sổ). Xem WinEAgent.h.
+    if (wcsstr(GetCommandLineW(), wine_agent::kArgument)) return wine_agent::Run();
+
     // Tham số dòng lệnh: các thư mục cần mở (đường dẫn tương đối → tuyệt đối).
     std::vector<std::wstring> args;
     int argc = 0;
@@ -31,11 +34,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
         LocalFree(argv);
     }
 
-    // 1. Chỉ một instance: instance thứ hai chuyển đường dẫn sang instance đầu rồi thoát.
-    SingleInstance single;
-    if (!single.Acquire() && SingleInstance::ForwardToPrimary(MainWindow::kClassName, args)) return 0;
+    // Mỗi lần mở app (kể cả Win+E, menu chuột phải) là một instance riêng; kéo-thả giữa các instance
+    // đi qua OLE (CF_HDROP) như với Explorer.
+    wine_agent::EnsureRunning();
 
-    // 2. COM STA + OLE (clipboard, menu Shell).
+    // COM STA + OLE (clipboard, menu Shell).
     if (FAILED(OleInitialize(nullptr))) return 1;
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);

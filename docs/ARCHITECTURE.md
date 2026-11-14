@@ -510,14 +510,19 @@ Nguyên tắc:
 
 | File | Vai trò |
 |---|---|
-| `WinMain.cpp` | Điểm vào: single instance, `OleInitialize` (STA), vòng lặp thông điệp |
+| `WinMain.cpp` | Điểm vào: mỗi lần mở là một instance riêng; `--wine-agent` chạy tiến trình nền bắt Win+E; `OleInitialize` (STA), vòng lặp thông điệp |
+| `WinEAgent` | Tiến trình nền (cùng exe, `--wine-agent`, cửa sổ message-only): hook `WH_KEYBOARD_LL` nuốt Win+E, gửi phím mặt nạ `0xE8` để Start không bật, mở instance mới. Đăng ký `HKCU\…\Run\DualFileManager.WinE` khi bật Win+E trong Cài đặt (Windows 11 mới bỏ qua khoá `opennewwindow`) |
 | `MainWindow.cpp` | Window proc, chuột/bàn phím, lệnh, hộp thoại (`TaskDialog`) |
 | `MainWindowPaint.cpp` | Bố cục (DIP), vẽ, hit-test |
 | `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
 | `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
 | `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
 | `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard. Nằm trong **popup top-level** do cửa sổ chính sở hữu, không phải cửa sổ con: swap chain flip model che mất cửa sổ con GDI. Cửa sổ chính giữ trạng thái active khi popup có focus (`WM_ACTIVATE`/`WM_NCACTIVATE`), huỷ ô khi cửa sổ di chuyển/đổi cỡ |
-| `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng Dual File Manager" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong phiên). Chỉ ghi HKCU |
+| `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command` + đăng ký `WinEAgent`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng Dual File Manager" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong phiên). Chỉ ghi HKCU |
+| `ConflictDialog` | Hộp thoại trùng tên của chế độ hộp thoại riêng: hai mục cạnh nhau (icon Shell 48 px, kích thước, ngày sửa, nhãn Newer/Older · Larger/Smaller), Replace (Merge với thư mục) / Keep both / Skip / Cancel, "áp dụng cho tất cả". Lỗi khác vẫn dùng TaskDialog |
+| `ShellFileOperation` | Chế độ hộp thoại Windows (Cài đặt → File operations, `fileDialogs=windows` trong phiên): `IFileOperation` trên luồng STA riêng, hộp thoại không có cửa sổ chủ; `SubmitJob` rẽ nhánh sang đây thay vì `JobQueue` |
+| `BackgroundProgress` | Đóng cửa sổ khi còn thao tác: hỏi (mặc định "chạy tiếp ở nền"), ẩn cửa sổ chính, hiện cửa sổ tiến độ nhỏ (có nút taskbar, tạm dừng / huỷ tất cả); xong hết thì tiến trình tự thoát. Kèm `ShutdownBlockReasonCreate` khi đăng xuất / tắt máy. Thao tác bằng hộp thoại Windows không huỷ được từ ngoài, app luôn chờ chúng |
+| `DialogTemplate.h` | Dựng template hộp thoại trong bộ nhớ (dùng chung cho Cài đặt, xung đột, tiến độ nền) |
 | `ShellIntegration` | Menu chuột phải của Explorer (`IContextMenu2/3`), clipboard `CF_HDROP` tương thích Explorer, `SetClipboardText` |
 | `DragDrop` | Kéo-thả OLE: `StartFileDrag` (`SHCreateDataObject` + `SHDoDragDrop`), `DropTarget` (`IDropTarget` + `IDropTargetHelper` cho ảnh kéo) |
 | `app.rc` / `app.ico` | Icon ứng dụng (sinh bằng `tools/make-app-icon.ps1`) |
@@ -597,7 +602,7 @@ Tắt ứng dụng: hỏi nếu còn job → lưu phiên → huỷ mọi token �
 
 Cấu hình người dùng (settings, phiên làm việc) lưu trong `%APPDATA%\DualNativeFileManager\` và `~/Library/Application Support/DualNativeFileManager/`; đường dẫn do platform cung cấp (`IEnvironment`).
 
-Hiện thực Windows (§11.1): instance thứ hai gửi đường dẫn bằng `WM_COPYDATA` tới cửa sổ của instance đầu (tìm theo tên lớp cửa sổ), mở thành tab mới trong panel đang hoạt động. Phiên làm việc hiện là file văn bản `key=value` do UI đọc/ghi (chưa phải JSON, chưa nằm trong Core).
+Hiện thực Windows (§11.1): **đã bỏ single-instance** (2026-11-14) — mỗi lần mở app (kể cả Win+E, menu chuột phải) là một tiến trình riêng; kéo-thả giữa các instance đi qua OLE (`CF_HDROP`) như với Explorer. Instance đóng sau cùng ghi đè file phiên; đổi Cài đặt ở một instance thì báo các instance khác bằng thông điệp `DualNativeFileManager.SettingsChanged`. Phiên làm việc hiện là file văn bản `key=value` do UI đọc/ghi (chưa phải JSON, chưa nằm trong Core).
 
 ---
 

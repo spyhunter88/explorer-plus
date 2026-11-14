@@ -4,6 +4,9 @@
 
 #include <vector>
 
+#include "DialogTemplate.h"
+#include "WinEAgent.h"
+
 namespace {
 
 constexpr const wchar_t* kWinEClsid = L"Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
@@ -31,6 +34,8 @@ enum : WORD {
     kIdWinERestore,
     kIdMenu,
     kIdConfirmTrash,
+    kIdDialogsOwn,
+    kIdDialogsWindows,
 };
 
 std::wstring ThisExe() {
@@ -111,61 +116,21 @@ void NotifyShell() {
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
-// ---------------------------------------------------------------------------
-// Template hộp thoại dựng trong bộ nhớ (DLGTEMPLATE + DLGITEMTEMPLATE), font Segoe UI 9pt.
-// ---------------------------------------------------------------------------
-
-class DialogTemplate {
-public:
-    enum : WORD { kButton = 0x0080, kStatic = 0x0082 };
-
-    DialogTemplate(const wchar_t* title, short cx, short cy) {
-        Dword(WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER);
-        Dword(0);
-        count_ = data_.size();
-        data_.push_back(0);
-        Words({0, 0, static_cast<WORD>(cx), static_cast<WORD>(cy), 0, 0});   // x, y, cx, cy, menu, class
-        Str(title);
-        data_.push_back(9);
-        Str(L"Segoe UI");
-    }
-
-    void Add(WORD cls, DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* text) {
-        if (data_.size() % 2) data_.push_back(0);   // mỗi mục bắt đầu ở biên DWORD
-        Dword(style | WS_CHILD | WS_VISIBLE);
-        Dword(0);
-        Words({static_cast<WORD>(x), static_cast<WORD>(y), static_cast<WORD>(cx), static_cast<WORD>(cy), id, 0xFFFF,
-               cls});
-        Str(text);
-        data_.push_back(0);   // không có creation data
-        ++data_[count_];
-    }
-
-    const DLGTEMPLATE* Get() const { return reinterpret_cast<const DLGTEMPLATE*>(data_.data()); }
-
-private:
-    void Dword(DWORD v) { Words({LOWORD(v), HIWORD(v)}); }
-    void Words(std::initializer_list<WORD> w) { data_.insert(data_.end(), w); }
-    void Str(const wchar_t* s) {
-        while (*s) data_.push_back(static_cast<WORD>(*s++));
-        data_.push_back(0);
-    }
-
-    std::vector<WORD> data_;
-    size_t            count_ = 0;
-};
-
 struct DialogContext {
     SettingsValues* values;
 };
 
 void SyncIntegration(HWND dlg) {
     const WinEStatus s = QueryWinE();
-    CheckDlgButton(dlg, kIdWinE, s.kind == WinEStatus::Kind::ThisApp ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, kIdWinE, s.kind == WinEStatus::Kind::ThisApp && !s.helperMissing ? BST_CHECKED : BST_UNCHECKED);
     std::wstring status;
     switch (s.kind) {
     case WinEStatus::Kind::Explorer: status = L"Currently: Win+E opens Explorer."; break;
-    case WinEStatus::Kind::ThisApp: status = L"Currently: Win+E opens Dual File Manager."; break;
+    case WinEStatus::Kind::ThisApp:
+        status = s.helperMissing ? L"⚠ Win+E is only half set up (newer Windows 11 builds ignore the registry key). "
+                                   L"Tick the box again to finish."
+                                 : L"Currently: Win+E opens Dual File Manager.";
+        break;
     case WinEStatus::Kind::OtherApp:
         status = s.exeExists ? L"Currently: Win+E opens another app:\n" + s.exe
                              : L"⚠ Win+E points to an app that no longer exists, so pressing Win+E opens nothing:\n" +
@@ -196,6 +161,8 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                          0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         CheckDlgButton(dlg, kIdConfirmTrash, ctx->values->confirmTrash ? BST_CHECKED : BST_UNCHECKED);
+        CheckRadioButton(dlg, kIdDialogsOwn, kIdDialogsWindows,
+                         ctx->values->windowsFileDialogs ? kIdDialogsWindows : kIdDialogsOwn);
         SyncIntegration(dlg);
         return TRUE;
     case WM_COMMAND: {
@@ -217,6 +184,7 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         case IDOK:
         case IDCANCEL:
             ctx->values->confirmTrash = IsDlgButtonChecked(dlg, kIdConfirmTrash) == BST_CHECKED;
+            ctx->values->windowsFileDialogs = IsDlgButtonChecked(dlg, kIdDialogsWindows) == BST_CHECKED;
             EndDialog(dlg, IDOK);
             return TRUE;
         default:
@@ -242,6 +210,8 @@ WinEStatus QueryWinE() {
     s.exe = ExeOfCommand(s.command);
     s.exeExists = !s.exe.empty() && GetFileAttributesW(s.exe.c_str()) != INVALID_FILE_ATTRIBUTES;
     s.kind = SameFile(s.exe, ThisExe()) ? WinEStatus::Kind::ThisApp : WinEStatus::Kind::OtherApp;
+    // Có khoá registry nhưng thiếu tiến trình nền: trên Windows 11 mới, Win+E vẫn mở Explorer.
+    if (s.kind == WinEStatus::Kind::ThisApp && !wine_agent::IsRegistered()) s.helperMissing = true;
     return s;
 }
 
@@ -256,7 +226,10 @@ bool SetWinE(bool useThisApp, std::wstring& error) {
         if (!SetString(kWinECommand, nullptr, L"\"" + exe + L"\"", error) ||
             !SetString(kWinECommand, L"DelegateExecute", L"", error))
             return false;
+        // Windows 11 mới bỏ qua khoá trên → cần thêm tiến trình nền bắt phím (WinEAgent.h).
+        if (!wine_agent::SetRegistered(true, error)) return false;
     } else {
+        if (!wine_agent::SetRegistered(false, error)) return false;
         const LSTATUS r = RegDeleteTreeW(HKEY_CURRENT_USER, kWinEVerb);
         if (r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND) {
             error = L"Couldn't delete the Win+E registry key, error " + std::to_wstring(r) + L".";
@@ -306,7 +279,7 @@ bool SetFolderMenu(bool install, std::wstring& error) {
 
 void ShowSettingsDialog(HWND owner, SettingsValues& values) {
     constexpr DWORD kCheck = BS_AUTOCHECKBOX | WS_TABSTOP;
-    DialogTemplate t(L"Settings", 300, 196);
+    DialogTemplate t(L"Settings", 300, 272);
     t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 6, 286, 122, 0xFFFF, L"Windows integration");
     t.Add(DialogTemplate::kButton, kCheck, 16, 20, 270, 10, kIdWinE, L"Win+E opens Dual File Manager instead of Explorer");
     t.Add(DialogTemplate::kStatic, SS_LEFT | SS_NOPREFIX, 28, 33, 258, 26, kIdWinEStatus, L"");
@@ -317,10 +290,20 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values) {
     t.Add(DialogTemplate::kStatic, SS_LEFT | SS_NOPREFIX, 28, 98, 258, 26, 0xFFFF,
           L"Applied immediately, for the current Windows account only (no administrator rights needed). "
           L"If you move the app to another folder, turn these options on again.");
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 136, 286, 32, 0xFFFF, L"File operations");
-    t.Add(DialogTemplate::kButton, kCheck, 16, 150, 270, 10, kIdConfirmTrash,
+    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 136, 286, 108, 0xFFFF, L"File operations");
+    t.Add(DialogTemplate::kStatic, SS_LEFT | SS_NOPREFIX, 16, 150, 270, 10, 0xFFFF,
+          L"Copy, move and delete using:");
+    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 16, 162, 270, 10, kIdDialogsOwn,
+          L"Dual File Manager dialogs (recommended)");
+    t.Add(DialogTemplate::kStatic, SS_LEFT | SS_NOPREFIX, 28, 173, 258, 18, 0xFFFF,
+          L"Progress inside the window with pause and queue; name clashes compare both files side by side.");
+    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, 16, 193, 270, 10, kIdDialogsWindows,
+          L"Windows dialogs (the same as File Explorer)");
+    t.Add(DialogTemplate::kStatic, SS_LEFT | SS_NOPREFIX, 28, 204, 258, 18, 0xFFFF,
+          L"Can be undone with Ctrl+Z in File Explorer; asks for administrator rights when needed.");
+    t.Add(DialogTemplate::kButton, kCheck | WS_GROUP, 16, 228, 270, 10, kIdConfirmTrash,
           L"Ask before moving files to the Recycle Bin (Del)");
-    t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, 233, 175, 60, 14, IDOK, L"Close");
+    t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, 233, 251, 60, 14, IDOK, L"Close");
 
     DialogContext ctx{&values};
     DialogBoxIndirectParamW(GetModuleHandleW(nullptr), t.Get(), owner, DialogProc, reinterpret_cast<LPARAM>(&ctx));

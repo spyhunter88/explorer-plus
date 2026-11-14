@@ -29,12 +29,14 @@
 #include <string>
 #include <vector>
 
+#include "BackgroundProgress.h"
 #include "BackgroundRunner.h"
 #include "D2DRenderer.h"
 #include "IconCache.h"
 #include "InlineEdit.h"
 #include "JobQueue.h"
 #include "Session.h"
+#include "ShellFileOperation.h"
 #include "TabManager.h"
 #include "Theme.h"
 #include "VirtualFS.h"
@@ -294,6 +296,7 @@ private:
     DWORD OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
     DWORD OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
     void  OnDragLeave();
+    void  SpringLoad(const Hit& hit);
 
     // --- Chọn / cuộn ---
     void ActivatePane(PaneSide side);
@@ -352,6 +355,14 @@ private:
     void OnConflict(const ConflictRequest& request, ConflictReply reply);
     void ProcessConflicts();
     bool Confirm(const std::wstring& title, const std::wstring& text, const std::wstring& okText);
+    HWND DialogOwner() const;   // cửa sổ tiến độ khi đang chạy nền (cửa sổ chính bị ẩn), ngược lại cửa sổ chính
+
+    // --- Đóng khi còn thao tác file đang chạy ---
+    bool HasActiveOperations() const;
+    void EnterBackgroundMode();
+    void CheckBackgroundDone();
+    void UpdateShutdownBlock();
+    void ApplySettings(bool confirmTrash, bool windowsFileDialogs);
     void ShowError(const std::wstring& title, const std::wstring& text);
 
     HWND hwnd_ = nullptr;
@@ -371,6 +382,7 @@ private:
     std::unique_ptr<JobQueue>         jobs_;
     std::unique_ptr<IconCache>        icons_;
     std::unique_ptr<BackgroundRunner> runner_;
+    std::unique_ptr<ShellFileOperations> shellOps_;   // chế độ hộp thoại Windows
 
     D2DRenderer renderer_;
     Theme       theme_ = MakeTheme(false);
@@ -396,6 +408,7 @@ private:
     bool     showExtensions_ = true;
     bool     showPreview_ = false;
     bool     confirmTrash_ = true;   // hỏi trước khi chuyển vào Thùng rác (Cài đặt)
+    bool     windowsFileDialogs_ = false;   // copy/move/xoá bằng IFileOperation (Cài đặt)
     ViewMode viewMode_ = ViewMode::Details;
     float    colWidth_[3] = {360, 96, 150};   // Tên / Kích thước / Ngày sửa (DIP)
     float    previewWidth_ = 300;             // DIP; bị kẹp theo cỡ cửa sổ khi tính bố cục
@@ -419,6 +432,10 @@ private:
     std::optional<PreviewDrag> previewDrag_;
     std::optional<DragCandidate> dragCandidate_;
     std::optional<Hit>        dropHover_;      // nơi sẽ thả khi đang kéo-thả (vẽ thay cho hover_)
+    // Giữ chuột (khi đang kéo-thả) trên tab / nút + / tiêu đề mục sidebar đang thu gọn một lúc → mở nó ra.
+    Hit                       springHit_;
+    ULONGLONG                 springStart_ = 0;
+    bool                      springFired_ = false;
     std::optional<Hit>        crumbMenuOpen_;  // nút › đang mở menu (vẽ thành ⌄)
     DropTarget*               dropTarget_ = nullptr;
     std::wstring typeAhead_;
@@ -427,6 +444,11 @@ private:
     std::map<TabId, uint64_t>      dismissedError_;
     std::deque<PendingConflict>    conflicts_;
     bool conflictDialogOpen_ = false;
+    // Người dùng đóng cửa sổ khi còn thao tác đang chạy và chọn chạy tiếp: cửa sổ chính bị ẩn,
+    // background_ hiện tiến độ; xong hết thì DestroyWindow.
+    bool               backgroundMode_ = false;
+    BackgroundProgress background_;
+    bool               shutdownBlocked_ = false;
     bool jobTimer_ = false;
     bool clearTimer_ = false;
 };
