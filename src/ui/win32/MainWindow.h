@@ -29,12 +29,12 @@
 #include <string>
 #include <vector>
 
-#include "BackgroundProgress.h"
 #include "BackgroundRunner.h"
 #include "D2DRenderer.h"
 #include "IconCache.h"
 #include "InlineEdit.h"
 #include "JobQueue.h"
+#include "ProgressDialog.h"
 #include "Session.h"
 #include "ShellFileOperation.h"
 #include "TabManager.h"
@@ -146,6 +146,7 @@ private:
     };
     struct JobLayout {
         JobId       id;
+        size_t      snap = 0;   // vị trí trong jobSnapshot_
         D2D1_RECT_F row, text, bar, pause, cancel;
     };
     struct ToolButton {
@@ -363,6 +364,9 @@ private:
     void CheckBackgroundDone();
     void UpdateShutdownBlock();
     void ApplySettings(bool confirmTrash, bool windowsFileDialogs);
+    // Hộp thoại tiến độ: hiện khi có job chạy quá ~0,3 giây, đóng khi hết job.
+    void UpdateProgressDialog();
+    std::wstring JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const;
     void ShowError(const std::wstring& title, const std::wstring& text);
 
     HWND hwnd_ = nullptr;
@@ -445,9 +449,11 @@ private:
     std::deque<PendingConflict>    conflicts_;
     bool conflictDialogOpen_ = false;
     // Người dùng đóng cửa sổ khi còn thao tác đang chạy và chọn chạy tiếp: cửa sổ chính bị ẩn,
-    // background_ hiện tiến độ; xong hết thì DestroyWindow.
+    // progress_ chuyển sang chế độ nền; xong hết thì DestroyWindow.
     bool               backgroundMode_ = false;
-    BackgroundProgress background_;
+    ProgressDialog     progress_;
+    std::map<JobId, std::wstring> jobTitles_;   // "Moving 3 items from A to B"
+    std::map<JobId, ULONGLONG>    jobSeen_;     // lúc thấy job chưa xong lần đầu (độ trễ hiện hộp thoại)
     bool               shutdownBlocked_ = false;
     bool jobTimer_ = false;
     bool clearTimer_ = false;

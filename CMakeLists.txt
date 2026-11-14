@@ -193,7 +193,7 @@ if(WIN32)
         src/ui/win32/WinEAgent.cpp
         src/ui/win32/ConflictDialog.cpp
         src/ui/win32/ShellFileOperation.cpp
-        src/ui/win32/BackgroundProgress.cpp
+        src/ui/win32/ProgressDialog.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )

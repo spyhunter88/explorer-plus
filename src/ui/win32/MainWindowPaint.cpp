@@ -340,15 +340,19 @@ void MainWindow::ComputeLayout() {
     commandBar_ = D2D1::RectF(0, kTitleH, w, kTitleH + kToolbarH);
     LayoutToolbar();
 
-    // --- Thanh job ở đáy ---
+    // --- Thanh job ở đáy: chỉ kết quả (xong / lỗi / đã huỷ). Job đang chạy nằm trong ProgressDialog. ---
     jobSnapshot_ = jobs_ ? jobs_->Snapshot() : std::vector<JobProgress>{};
-    const size_t jobRows = std::min(jobSnapshot_.size(), kMaxJobRows);
+    std::vector<size_t> finishedJobs;
+    for (size_t i = 0; i < jobSnapshot_.size(); ++i)
+        if (IsFinished(jobSnapshot_[i].state)) finishedJobs.push_back(i);
+    const size_t jobRows = std::min(finishedJobs.size(), kMaxJobRows);
     const float jobsTop = h - kJobH * static_cast<float>(jobRows);
     jobsArea_ = D2D1::RectF(0, jobsTop, w, h);
     jobLayout_.clear();
     for (size_t i = 0; i < jobRows; ++i) {
         JobLayout j;
-        j.id = jobSnapshot_[i].id;
+        j.snap = finishedJobs[i];
+        j.id = jobSnapshot_[j.snap].id;
         j.row = D2D1::RectF(0, jobsTop + kJobH * static_cast<float>(i), w, jobsTop + kJobH * static_cast<float>(i + 1));
         j.cancel = D2D1::RectF(w - 38, j.row.top + 4, w - 8, j.row.bottom - 4);
         j.pause = D2D1::RectF(j.cancel.left - 34, j.cancel.top, j.cancel.left - 4, j.cancel.bottom);
@@ -1138,7 +1142,7 @@ void MainWindow::PaintJobs() {
     renderer_.Line({jobsArea_.left, jobsArea_.top + 0.5f}, {jobsArea_.right, jobsArea_.top + 0.5f}, theme_.border);
     for (size_t i = 0; i < jobLayout_.size(); ++i) {
         const JobLayout& L = jobLayout_[i];
-        const JobProgress& j = jobSnapshot_[i];
+        const JobProgress& j = jobSnapshot_[L.snap];
         const bool finished = IsFinished(j.state);
 
         const D2D1_COLOR_F textColor = j.state == JobState::Failed ? theme_.error : theme_.text;
@@ -1175,6 +1179,8 @@ void MainWindow::UpdateTimers() {
         else KillTimer(hwnd_, 1);
         jobTimer_ = anyActive;
     }
+    // Hết job: timer không còn chạy nên cập nhật (đóng) hộp thoại tiến độ ngay tại đây.
+    if (!anyActive && progress_.Visible()) UpdateProgressDialog();
     // Mọi job đã xong và không có lỗi → tự ẩn sau 4 giây. Job lỗi giữ lại tới khi người dùng đóng.
     const bool wantClear = !jobSnapshot_.empty() && !anyActive && !anyFailed;
     if (wantClear != clearTimer_) {

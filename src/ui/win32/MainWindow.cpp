@@ -334,26 +334,15 @@ bool MainWindow::HasActiveOperations() const {
 }
 
 HWND MainWindow::DialogOwner() const {
-    return backgroundMode_ && background_.Hwnd() ? background_.Hwnd() : hwnd_;
+    return backgroundMode_ && progress_.Hwnd() ? progress_.Hwnd() : hwnd_;
 }
 
 void MainWindow::EnterBackgroundMode() {
     SaveSessionNow();
     backgroundMode_ = true;
     edit_.Cancel();
-    BackgroundProgress::Callbacks cb;
-    cb.pause = [this](bool pause) {
-        if (!jobs_) return;
-        for (const JobProgress& j : jobs_->Snapshot()) {
-            if (IsFinished(j.state)) continue;
-            if (pause) jobs_->Pause(j.id);
-            else jobs_->Resume(j.id);
-        }
-    };
-    cb.cancelAll = [this] {
-        if (jobs_) jobs_->CancelAll();
-    };
-    background_.Create(std::move(cb));
+    UpdateProgressDialog();          // tạo hộp thoại nếu chưa có
+    progress_.SetBackground(true);   // nút taskbar + ghi chú; vẫn hiện khi cửa sổ chính bị ẩn
     ShowWindow(hwnd_, SW_HIDE);
     SetTimer(hwnd_, kBackgroundTimer, 300, nullptr);
     CheckBackgroundDone();
@@ -363,7 +352,7 @@ void MainWindow::CheckBackgroundDone() {
     UpdateShutdownBlock();
     if (!backgroundMode_) return;
     if (HasActiveOperations()) {
-        background_.Update(jobs_ ? jobs_->Snapshot() : std::vector<JobProgress>{}, shellOps_ ? shellOps_->Active() : 0);
+        UpdateProgressDialog();
         return;
     }
     // Hộp thoại xung đột đang mở thì chưa được huỷ cửa sổ (đang ở trong vòng lặp modal của nó).
@@ -378,6 +367,70 @@ void MainWindow::UpdateShutdownBlock() {
     shutdownBlocked_ = busy;
     if (busy) ShutdownBlockReasonCreate(hwnd_, L"Dual File Manager is still copying, moving or deleting files.");
     else ShutdownBlockReasonDestroy(hwnd_);
+}
+
+void MainWindow::UpdateProgressDialog() {
+    constexpr ULONGLONG kShowDelay = 300;   // ms: copy/move nhỏ xong trước khi hộp thoại kịp hiện
+    const std::vector<JobProgress> all = jobs_ ? jobs_->Snapshot() : std::vector<JobProgress>{};
+    const size_t shellOps = shellOps_ ? shellOps_->Active() : 0;
+    const ULONGLONG now = GetTickCount64();
+
+    std::vector<JobProgress> active;
+    bool due = false;
+    std::map<JobId, ULONGLONG> seen;
+    for (const JobProgress& j : all) {
+        if (IsFinished(j.state)) continue;
+        active.push_back(j);
+        auto it = jobSeen_.find(j.id);
+        const ULONGLONG first = it != jobSeen_.end() ? it->second : now;
+        seen[j.id] = first;
+        if (now - first >= kShowDelay || j.state == JobState::WaitingForUser) due = true;
+    }
+    jobSeen_ = std::move(seen);
+    for (auto it = jobTitles_.begin(); it != jobTitles_.end();) {   // bỏ tiêu đề của job đã bị xoá khỏi danh sách
+        const bool known = std::any_of(all.begin(), all.end(), [&](const JobProgress& j) { return j.id == it->first; });
+        it = known ? std::next(it) : jobTitles_.erase(it);
+    }
+
+    const bool want = backgroundMode_ ? (!active.empty() || shellOps > 0) : (due || (progress_.Visible() && !active.empty()));
+    if (!want) {
+        progress_.Destroy();
+        return;
+    }
+    if (!progress_.Visible()) {
+        ProgressDialog::Callbacks cb;
+        cb.pause = [this](JobId id, bool pause) {
+            if (!jobs_) return;
+            if (pause) jobs_->Pause(id);
+            else jobs_->Resume(id);
+            UpdateProgressDialog();
+        };
+        cb.cancel = [this](JobId id) {
+            if (jobs_) jobs_->Cancel(id);
+        };
+        cb.cancelAll = [this] {
+            if (jobs_) jobs_->CancelAll();
+        };
+        progress_.SetCallbacks(std::move(cb));
+        if (!progress_.Create(hwnd_)) return;
+        if (backgroundMode_) progress_.SetBackground(true);
+    }
+    progress_.Update(active, jobTitles_, shellOps);
+}
+
+std::wstring MainWindow::JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const {
+    const std::wstring what = sources.size() == 1 ? L"\"" + TabTitle(sources[0]) + L"\""
+                                                  : std::to_wstring(sources.size()) + L" items";
+    std::wstring from;
+    if (!sources.empty())
+        if (auto parent = sources[0].Parent()) from = TabTitle(*parent);
+    switch (type) {
+    case JobType::Copy: return L"Copying " + what + L" from " + from + L" to " + TabTitle(target);
+    case JobType::Move: return L"Moving " + what + L" from " + from + L" to " + TabTitle(target);
+    case JobType::Trash: return L"Moving " + what + L" from " + from + L" to the Recycle Bin";
+    case JobType::Delete: return L"Permanently deleting " + what + L" from " + from;
+    }
+    return what;
 }
 
 void MainWindow::ApplySettings(bool confirmTrash, bool windowsFileDialogs) {
@@ -429,7 +482,7 @@ void MainWindow::OnDestroy() {
     KillTimer(hwnd_, kClearJobsTimer);
     KillTimer(hwnd_, kDrivesTimer);
     KillTimer(hwnd_, kBackgroundTimer);
-    background_.Destroy();
+    progress_.Destroy();
     if (shutdownBlocked_) ShutdownBlockReasonDestroy(hwnd_);
     shellOps_.reset();   // chờ thao tác Windows còn chạy (không huỷ được từ ngoài)
     // Thứ tự: job (huỷ thao tác đang chạy) → tab → VirtualFS → icon → runner → host.
@@ -598,7 +651,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case kBackgroundDoneMessage:
         if (backgroundMode_ && !HasActiveOperations()) {
-            background_.Destroy();
+            progress_.Destroy();
             DestroyWindow(hwnd_);
         } else if (backgroundMode_) {
             SetTimer(hwnd_, kBackgroundTimer, 300, nullptr);   // có việc mới chen vào: chờ tiếp
@@ -698,7 +751,10 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) ReloadPlaces();   // cắm/rút USB
         break;
     case WM_TIMER:
-        if (wp == kJobTimer) InvalidateRect(hwnd_, nullptr, FALSE);
+        if (wp == kJobTimer) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            UpdateProgressDialog();
+        }
         if (wp == kDrivesTimer) ReloadPlaces();
         if (wp == kBackgroundTimer) CheckBackgroundDone();
         if (wp == kClearJobsTimer) {
@@ -1528,11 +1584,12 @@ void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target)
         UpdateShutdownBlock();
         return;
     }
+    const std::wstring title = JobTitle(type, sources, target);
     JobRequest r;
     r.type = type;
     r.sources = std::move(sources);
     r.targetDir = std::move(target);
-    jobs_->Submit(std::move(r));
+    jobTitles_[jobs_->Submit(std::move(r))] = title;
     UpdateShutdownBlock();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
