@@ -30,12 +30,14 @@
 #include <vector>
 
 #include "BackgroundRunner.h"
+#include "CompactMenu.h"
 #include "D2DRenderer.h"
 #include "IconCache.h"
 #include "InlineEdit.h"
 #include "JobQueue.h"
 #include "ProgressDialog.h"
 #include "Session.h"
+#include "SettingsDialog.h"
 #include "ShellFileOperation.h"
 #include "TabManager.h"
 #include "Theme.h"
@@ -50,6 +52,9 @@ class DropTarget;   // DragDrop.h
 
 enum class ViewMode : int { Details = 0, List = 1, SmallIcons = 2, LargeIcons = 3 };
 
+// Cột ở chế độ Chi tiết (id cố định; thứ tự hiển thị nằm trong MainWindow::columns_).
+enum Column : int { kColName = 0, kColType, kColSize, kColModified, kColumnCount };
+
 enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview, Settings };
 
 enum class HitKind {
@@ -62,6 +67,7 @@ enum class HitKind {
     DualToggle,
     Toolbar,       // index = ToolCommand
     Sidebar,       // index = mục trong sidebar
+    SidebarRemove, // index = mục "Gần đây": nút × (ẩn khỏi danh sách)
     SidebarSection,// index = mục lớn (SidebarSection)
     Pane,          // vùng trống trong panel
     Tab,
@@ -75,7 +81,7 @@ enum class HitKind {
     Crumb,         // index = vị trí trong PaneLayout::crumbs
     CrumbChevron,  // index = vị trí trong PaneLayout::crumbs
     CrumbOverflow,
-    Header,        // index = cột (0 tên, 1 kích thước, 2 ngày sửa)
+    Header,        // index = id cột (Column)
     HeaderDivider, // index = cột có mép phải đang được kéo
     Item,          // index = vị trí trong view.order
     ListEmpty,
@@ -140,8 +146,10 @@ private:
         bool     rowMajor = true;
         float    itemsLeft = 0, itemsRight = 0, itemW = 0, itemH = 24;
         size_t   perLine = 1, visibleLines = 1, lineCount = 0, topLine = 0;
-        // Cột (chỉ chế độ Chi tiết): mép trái/phải từng cột.
-        float colLeft[3]{}, colRight[3]{};
+        // Cột (chỉ chế độ Chi tiết): mép trái/phải theo id cột; `cols` = id các cột đang hiện, theo thứ tự.
+        float colLeft[kColumnCount]{}, colRight[kColumnCount]{};
+        std::vector<int> cols;
+        bool drives = false;   // tab đang ở This PC: lưới ô ổ đĩa (icon, tên, thanh dung lượng), không theo viewMode_
         bool hasBanner = false, hasScroll = false;
     };
     struct JobLayout {
@@ -162,7 +170,7 @@ private:
     enum SidebarSection : int { kSectionQuick = 0, kSectionPinned, kSectionRecent, kSectionComputer, kSectionCount };
     struct SidebarItem {
         // Header: tiêu đề mục lớn. Hint: dòng chữ mờ, không bấm được.
-        enum class Kind { Header, Place, Pinned, Recent, Drive, Hint };
+        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, Hint };
         Kind         kind;
         int          section;
         std::wstring label;
@@ -203,6 +211,7 @@ private:
     struct DropDest {
         Path               dir;
         std::optional<Hit> highlight;
+        bool               pin = false;   // thả vào mục "Đã ghim": ghim thư mục thay vì copy/di chuyển
     };
     struct PreviewText {
         Path         path;
@@ -253,6 +262,11 @@ private:
     std::wstring BannerText(const TabState& tab) const;
     bool BannerVisible(const TabState& tab) const;
     std::vector<SidebarItem> BuildSidebar() const;
+    D2D1_RECT_F SidebarRemoveRect(const D2D1_RECT_F& row) const;
+    std::wstring TypeName(const TabState& tab, const FileEntry& e) const;   // cột Loại: "Text Document"...
+    std::wstring ItemLabel(const TabState& tab, const FileEntry& e) const;  // tên hiển thị (ổ đĩa trong This PC)
+    const DriveInfo* DriveFor(const Path& root) const;
+    void PaintDriveTile(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& r, D2D1_COLOR_F textColor);
 
     // --- Hình học lưới mục ---
     D2D1_RECT_F ItemRect(PaneSide side, size_t index) const;
@@ -322,7 +336,7 @@ private:
     void ShowCrumbOverflowMenu(PaneSide side);
     void ShowPathMenu(PaneSide side, POINT screen);
     void OpenRecent(const SidebarItem& item);
-    void ShowRecentFileMenu(const SidebarItem& item, POINT screen);
+
     void RefreshActive();
     void NewTab(PaneSide side, const Path& path, bool activate);
     void CloseActiveTab();
@@ -343,11 +357,34 @@ private:
     void LoadPreviewText(const Path& path);
     void ClipboardCopy(bool cut);
     void ClipboardPaste();
+    // Menu chuột phải: kiểu gọn (Windows 11) hoặc menu Explorer đầy đủ, theo Cài đặt; giữ Shift → menu đầy đủ.
+    struct MenuSubject {
+        std::vector<Path> paths;
+        bool singleDir = false;   // đúng một thư mục hoặc ổ đĩa
+        bool allFiles = false;    // toàn file (không có thư mục)
+        bool drive = false;       // ổ đĩa (trong This PC hoặc sidebar)
+        bool thisPc = false;      // chính This PC (sidebar)
+        bool recent = false;      // mục "Gần đây" (sidebar)
+        std::optional<size_t> sidebarIndex;   // nullopt: mục trong danh sách của panel đang hoạt động
+    };
+    bool ShowCompactMenu(const MenuSubject& subject, POINT screen);   // true: người dùng chọn "Show more options"
     void ShowItemMenu(POINT screen);
+    void ShowClassicItemMenu(POINT screen);
     void ShowBackgroundMenu(POINT screen);
     void ShowSidebarMenu(size_t item, POINT screen);
+    void ShowClassicSidebarMenu(size_t item, POINT screen);
+    void OpenInTerminal(const Path& dir);
     void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
     void ShowViewMenu(POINT screen);
+    void ShowHeaderMenu(PaneSide side, std::optional<int> column, POINT screen);
+    void SetColumnVisible(int column, bool visible);
+    void GoUp(const TabState& tab);
+    void BeginRenameSidebar(size_t item);
+    void RenameViaShell(const Path& item, const std::wstring& oldName, const RECT& px);
+    void HideRecent(const Path& path);
+    void ApplyRecentFilter();
+    void ApplySettingsFromSession();
+    bool IsThisPcTab(const TabState& tab) const;
     void SubmitJob(JobType type, std::vector<Path> sources, Path target);
     void ExpectSelection(TabId tab, Utf8 name, Path dir = {});
     void ApplyPendingSelections();
@@ -363,7 +400,7 @@ private:
     void EnterBackgroundMode();
     void CheckBackgroundDone();
     void UpdateShutdownBlock();
-    void ApplySettings(bool confirmTrash, bool windowsFileDialogs);
+    void ApplySettings(const SettingsValues& values);
     // Hộp thoại tiến độ: hiện khi có job chạy quá ~0,3 giây, đóng khi hết job.
     void UpdateProgressDialog();
     std::wstring JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const;
@@ -413,14 +450,23 @@ private:
     bool     showPreview_ = false;
     bool     confirmTrash_ = true;   // hỏi trước khi chuyển vào Thùng rác (Cài đặt)
     bool     windowsFileDialogs_ = false;   // copy/move/xoá bằng IFileOperation (Cài đặt)
+    bool     useCompactMenu_ = true;        // menu chuột phải kiểu Windows 11 (Cài đặt)
+    CompactMenu contextMenu_;
     ViewMode viewMode_ = ViewMode::Details;
-    float    colWidth_[3] = {360, 96, 150};   // Tên / Kích thước / Ngày sửa (DIP)
+    float    colWidth_[kColumnCount] = {360, 140, 96, 150};   // theo id cột (DIP)
+    std::vector<int> columns_ = {kColName, kColModified, kColType, kColSize};   // cột đang hiện, theo thứ tự
     float    previewWidth_ = 300;             // DIP; bị kẹp theo cỡ cửa sổ khi tính bố cục
     uint32_t sidebarCollapsed_ = 1u << kSectionRecent;
     std::vector<Path>       pinned_;
 
     std::vector<KnownPlace> places_;
-    std::vector<KnownPlace> recent_;
+    std::vector<KnownPlace> recentAll_;   // danh sách của Windows (chưa lọc)
+    std::vector<KnownPlace> recent_;      // sau khi lọc theo Cài đặt và mục bị ẩn
+    std::vector<Path>       recentHidden_;
+    std::vector<Utf8>       recentIgnorePaths_;
+    Utf8                    recentIgnoreTypes_;
+    bool                    recentHideFolders_ = false;
+    mutable std::map<std::wstring, std::wstring> typeNames_;   // đuôi file → tên loại của Shell
     std::vector<DriveInfo>  drives_;
     std::optional<PreviewText> previewText_;
     bool  windowActive_ = true;

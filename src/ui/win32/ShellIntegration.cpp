@@ -50,35 +50,79 @@ bool HandleShellMenuMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result) {
     return false;
 }
 
-void ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT pt, bool extended,
-                          const std::function<bool(const std::wstring& verb)>& intercept) {
-    if (items.empty()) return;
+namespace {
+
+void AppendAppItems(HMENU menu, const std::vector<AppMenuItem>& items) {
+    for (const AppMenuItem& it : items) {
+        if (it.text.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        else AppendMenuW(menu, MF_STRING | it.flags, it.id, it.text.c_str());
+    }
+}
+
+// Bỏ vạch ngăn thừa (đầu, cuối, hai vạch liền nhau) sau khi ghép menu app + Shell.
+void TidySeparators(HMENU menu) {
+    bool lastWasSep = true;
+    for (int i = 0; i < GetMenuItemCount(menu);) {
+        MENUITEMINFOW mi{};
+        mi.cbSize = sizeof(mi);
+        mi.fMask = MIIM_FTYPE;
+        GetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &mi);
+        const bool sep = (mi.fType & MFT_SEPARATOR) != 0;
+        if (sep && lastWasSep) {
+            DeleteMenu(menu, static_cast<UINT>(i), MF_BYPOSITION);
+            continue;
+        }
+        lastWasSep = sep;
+        ++i;
+    }
+    const int n = GetMenuItemCount(menu);
+    if (n > 0 && lastWasSep) DeleteMenu(menu, static_cast<UINT>(n - 1), MF_BYPOSITION);
+}
+
+bool ParsePath(const Path& p, PidlList& out) {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHParseDisplayName(win32::ToShellPath(p).c_str(), nullptr, &pidl, 0, nullptr)) || !pidl) return false;
+    out.items.push_back(pidl);
+    return true;
+}
+
+} // namespace
+
+UINT ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT pt, bool extended,
+                          const std::function<bool(const std::wstring& verb)>& intercept,
+                          const std::vector<AppMenuItem>& top, const std::vector<AppMenuItem>& bottom) {
+    if (items.empty()) return 0;
 
     PidlList pidls;
-    for (const Path& p : items) {
-        PIDLIST_ABSOLUTE pidl = nullptr;
-        if (FAILED(SHParseDisplayName(win32::ToShellPath(p).c_str(), nullptr, &pidl, 0, nullptr)) || !pidl) return;
-        pidls.items.push_back(pidl);
-    }
+    for (const Path& p : items)
+        if (!ParsePath(p, pidls)) return 0;
 
     ComPtr<IShellFolder> parent;
     PCUITEMID_CHILD firstChild = nullptr;
-    if (FAILED(SHBindToParent(pidls.items[0], IID_PPV_ARGS(&parent), &firstChild))) return;
+    if (FAILED(SHBindToParent(pidls.items[0], IID_PPV_ARGS(&parent), &firstChild))) return 0;
     std::vector<PCUITEMID_CHILD> children;
     for (auto pidl : pidls.items) children.push_back(ILFindLastID(pidl));
 
     ComPtr<IContextMenu> menu;
     if (FAILED(parent->GetUIObjectOf(hwnd, static_cast<UINT>(children.size()), children.data(), IID_IContextMenu,
                                      nullptr, reinterpret_cast<void**>(menu.GetAddressOf()))))
-        return;
+        return 0;
 
     HMENU popup = CreatePopupMenu();
+    AppendAppItems(popup, top);
+    if (!top.empty()) AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
     UINT flags = CMF_NORMAL | CMF_CANRENAME;
     if (extended) flags |= CMF_EXTENDEDVERBS;
-    if (FAILED(menu->QueryContextMenu(popup, 0, kFirstCommand, kLastCommand, flags))) {
+    if (FAILED(menu->QueryContextMenu(popup, static_cast<UINT>(GetMenuItemCount(popup)), kFirstCommand, kLastCommand,
+                                      flags))) {
         DestroyMenu(popup);
-        return;
+        return 0;
     }
+    if (!bottom.empty()) {
+        AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+        AppendAppItems(popup, bottom);
+    }
+    TidySeparators(popup);
 
     ComPtr<IContextMenu2> menu2;
     ComPtr<IContextMenu3> menu3;
@@ -90,7 +134,10 @@ void ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT pt, b
     g_menu2 = nullptr;
     g_menu3 = nullptr;
 
-    if (cmd >= static_cast<int>(kFirstCommand)) {
+    UINT appCommand = 0;
+    if (cmd >= static_cast<int>(kAppMenuFirst)) {
+        appCommand = static_cast<UINT>(cmd);
+    } else if (cmd >= static_cast<int>(kFirstCommand)) {
         const UINT offset = static_cast<UINT>(cmd) - kFirstCommand;
         wchar_t verb[256] = {};
         const bool hasVerb = SUCCEEDED(menu->GetCommandString(offset, GCS_VERBW, nullptr,
@@ -110,6 +157,105 @@ void ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT pt, b
         }
     }
     DestroyMenu(popup);
+    return appCommand;
+}
+
+bool ShellRename(HWND hwnd, const Path& item, const std::wstring& newName, std::wstring& error) {
+    PidlList pidls;
+    ComPtr<IShellFolder> parent;
+    PCUITEMID_CHILD child = nullptr;
+    if (!ParsePath(item, pidls) || FAILED(SHBindToParent(pidls.items[0], IID_PPV_ARGS(&parent), &child))) {
+        error = L"Windows couldn't find this item.";
+        return false;
+    }
+    PITEMID_CHILD renamed = nullptr;
+    const HRESULT hr = parent->SetNameOf(hwnd, child, newName.c_str(), SHGDN_NORMAL, &renamed);
+    if (renamed) CoTaskMemFree(renamed);
+    if (SUCCEEDED(hr)) return true;
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;   // người dùng bấm "No" ở UAC
+    wchar_t* text = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                   static_cast<DWORD>(hr), 0, reinterpret_cast<LPWSTR>(&text), 0, nullptr);
+    error = text ? std::wstring(text) : L"Error " + std::to_wstring(static_cast<unsigned long>(hr));
+    if (text) LocalFree(text);
+    return false;
+}
+
+namespace {
+
+// Tìm lệnh có verb `verb` trong menu (kể cả submenu), trả offset lệnh (id - kFirstCommand) hoặc -1.
+int FindVerb(IContextMenu* menu, HMENU popup, const wchar_t* verb) {
+    const int count = GetMenuItemCount(popup);
+    for (int i = 0; i < count; ++i) {
+        MENUITEMINFOW mi{};
+        mi.cbSize = sizeof(mi);
+        mi.fMask = MIIM_ID | MIIM_SUBMENU | MIIM_FTYPE;
+        if (!GetMenuItemInfoW(popup, static_cast<UINT>(i), TRUE, &mi) || (mi.fType & MFT_SEPARATOR)) continue;
+        if (mi.hSubMenu) {
+            const int found = FindVerb(menu, mi.hSubMenu, verb);
+            if (found >= 0) return found;
+            continue;
+        }
+        if (mi.wID < kFirstCommand || mi.wID > kLastCommand) continue;
+        const UINT offset = mi.wID - kFirstCommand;
+        wchar_t name[256] = {};
+        if (SUCCEEDED(menu->GetCommandString(offset, GCS_VERBW, nullptr, reinterpret_cast<LPSTR>(name), ARRAYSIZE(name))) &&
+            _wcsicmp(name, verb) == 0)
+            return static_cast<int>(offset);
+    }
+    return -1;
+}
+
+} // namespace
+
+bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* verb) {
+    if (items.empty()) return false;
+    PidlList pidls;
+    for (const Path& p : items)
+        if (!ParsePath(p, pidls)) return false;
+    ComPtr<IShellFolder> parent;
+    PCUITEMID_CHILD firstChild = nullptr;
+    if (FAILED(SHBindToParent(pidls.items[0], IID_PPV_ARGS(&parent), &firstChild))) return false;
+    std::vector<PCUITEMID_CHILD> children;
+    for (auto pidl : pidls.items) children.push_back(ILFindLastID(pidl));
+    ComPtr<IContextMenu> menu;
+    if (FAILED(parent->GetUIObjectOf(hwnd, static_cast<UINT>(children.size()), children.data(), IID_IContextMenu,
+                                     nullptr, reinterpret_cast<void**>(menu.GetAddressOf()))))
+        return false;
+    // Dựng menu (không hiện) để handler đăng ký lệnh của chúng, rồi tìm verb theo tên.
+    HMENU popup = CreatePopupMenu();
+    if (FAILED(menu->QueryContextMenu(popup, 0, kFirstCommand, kLastCommand, CMF_NORMAL | CMF_EXTENDEDVERBS))) {
+        DestroyMenu(popup);
+        return false;
+    }
+    const int offset = FindVerb(menu.Get(), popup, verb);
+    bool ok = false;
+    if (offset >= 0) {
+        CMINVOKECOMMANDINFOEX info{};
+        info.cbSize = sizeof(info);
+        info.fMask = CMIC_MASK_UNICODE;
+        info.hwnd = hwnd;
+        info.lpVerb = MAKEINTRESOURCEA(offset);
+        info.lpVerbW = MAKEINTRESOURCEW(offset);
+        info.nShow = SW_SHOWNORMAL;
+        ok = SUCCEEDED(menu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&info)));
+    }
+    DestroyMenu(popup);
+    return ok;
+}
+
+void ShowShellProperties(HWND hwnd, const Path& item) {
+    // Verb "properties" qua PIDL: chạy được cho file, thư mục, ổ đĩa và cả This PC.
+    PidlList pidls;
+    if (!ParsePath(item, pidls)) return;
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_INVOKEIDLIST;
+    info.hwnd = hwnd;
+    info.lpVerb = L"properties";
+    info.lpIDList = pidls.items[0];
+    info.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&info);
 }
 
 bool SetClipboardFiles(HWND hwnd, const std::vector<Path>& paths, bool cut) {

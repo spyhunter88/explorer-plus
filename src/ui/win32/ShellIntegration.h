@@ -13,10 +13,31 @@
 
 #include "model/Path.h"
 
-// Hiện menu ngữ cảnh của Explorer. Mọi mục phải cùng thư mục cha.
+// Mục menu của app chèn vào menu Shell. Chữ rỗng = vạch ngăn. id phải >= kAppMenuFirst.
+struct AppMenuItem {
+    UINT         id = 0;
+    std::wstring text;
+    UINT         flags = 0;   // MF_CHECKED, MF_GRAYED, MF_DEFAULT...
+};
+constexpr UINT kAppMenuFirst = 0x8000;   // lệnh Shell dùng 1..0x7FFF
+
+// Hiện menu ngữ cảnh của Explorer (giống "Show more options" của Windows 11). Mọi mục phải cùng thư mục cha.
+// `top` / `bottom`: lệnh riêng của app đặt trên / dưới các lệnh Shell.
 // `intercept(verb)` trả true nếu app tự xử lý verb đó (ví dụ "rename"); khi đó Shell không chạy lệnh.
-void ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT screenPoint, bool extended,
-                          const std::function<bool(const std::wstring& verb)>& intercept);
+// Trả về id lệnh của app được chọn, hoặc 0 (Shell đã chạy lệnh / người dùng huỷ).
+UINT ShowShellContextMenu(HWND hwnd, const std::vector<Path>& items, POINT screenPoint, bool extended,
+                          const std::function<bool(const std::wstring& verb)>& intercept,
+                          const std::vector<AppMenuItem>& top = {}, const std::vector<AppMenuItem>& bottom = {});
+
+// Đổi tên qua Shell (IShellFolder::SetNameOf) — dùng cho ổ đĩa (nhãn ổ): Windows tự hỏi quyền quản trị
+// khi cần, giống Explorer. Trả false và đặt `error` nếu thất bại (huỷ UAC: false, error rỗng).
+bool ShellRename(HWND hwnd, const Path& item, const std::wstring& newName, std::wstring& error);
+// Hộp thoại Properties của Shell (file, thư mục, ổ đĩa, This PC).
+void ShowShellProperties(HWND hwnd, const Path& item);
+// Chạy một verb trong menu Shell của các mục (cùng thư mục cha), như khi chọn nó trong menu Explorer:
+// "properties", "openas", "pintohome", "unpinfromhome", "eject", "Windows.ModernShare"...
+// Trả false nếu menu của các mục không có verb đó.
+bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* verb);
 
 // Window proc gọi hàm này trước tiên; trả true nếu thông điệp thuộc về menu Shell đang mở
 // (submenu "Gửi tới", "Mở bằng"... cần IContextMenu2/3).

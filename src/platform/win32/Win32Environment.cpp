@@ -118,6 +118,47 @@ std::vector<KnownPlace> Win32Environment::RecentItems(size_t maxCount) const {
     return out;
 }
 
+std::vector<KnownPlace> Win32Environment::QuickAccess(size_t maxCount) const {
+    win32::ComScope com;
+    std::vector<KnownPlace> out;
+    // Thư mục ảo Quick access của Explorer (Windows 10/11): mục đã ghim trước, rồi thư mục hay dùng.
+    ComPtr<IShellItem> folder;
+    if (FAILED(SHCreateItemFromParsingName(L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}", nullptr,
+                                           IID_PPV_ARGS(&folder))))
+        return out;
+    ComPtr<IEnumShellItems> items;
+    if (FAILED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))) || !items) return out;
+    ComPtr<IShellItem> item;
+    while (out.size() < maxCount && items->Next(1, &item, nullptr) == S_OK) {
+        SFGAOF attrs = 0;
+        PWSTR fsPath = nullptr;
+        // Chỉ thư mục có đường dẫn thật (bỏ file gần đây trên Windows 10, thư viện, ổ mạng mất kết nối...).
+        // File nén (.zip, .cab) cũng là "folder" của Shell nhưng có SFGAO_STREAM → loại.
+        if (SUCCEEDED(item->GetAttributes(SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM, &attrs)) &&
+            (attrs & (SFGAO_FOLDER | SFGAO_FILESYSTEM)) == (SFGAO_FOLDER | SFGAO_FILESYSTEM) && !(attrs & SFGAO_STREAM) &&
+            SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &fsPath)) && fsPath) {
+            const std::wstring native = fsPath;
+            CoTaskMemFree(fsPath);
+            // Thư mục ổ mạng / USB đã rút: bỏ qua mà không chờ (chỉ kiểm tra ổ cố định).
+            const bool local = native.size() >= 3 && native[1] == L':' &&
+                               GetDriveTypeW(native.substr(0, 3).c_str()) == DRIVE_FIXED;
+            const DWORD fa = local ? GetFileAttributesW(native.c_str()) : FILE_ATTRIBUTE_DIRECTORY;
+            if (fa != INVALID_FILE_ATTRIBUTES && (fa & FILE_ATTRIBUTE_DIRECTORY)) {
+                PWSTR name = nullptr;
+                Utf8 label;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
+                    label = win32::Narrow(name);
+                    CoTaskMemFree(name);
+                }
+                const Path p = win32::FromNativePath(native);
+                out.push_back(KnownPlace{label.empty() ? Utf8(p.FileName()) : label, p, true});
+            }
+        }
+        item.Reset();
+    }
+    return out;
+}
+
 std::vector<DriveInfo> Win32Environment::Drives() const {
     win32::ComScope com;
     // Không để Windows hiện hộp thoại "Please insert a disk" với ổ CD/thẻ nhớ trống.

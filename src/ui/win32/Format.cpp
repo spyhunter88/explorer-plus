@@ -35,11 +35,13 @@ std::wstring FormatTime(int64_t unix100ns) {
 }
 
 std::wstring DisplayPath(const Path& path) {
+    if (win32::IsThisPc(path)) return L"This PC";
     return win32::ToShellPath(path);
 }
 
 std::wstring TabTitle(const Path& path) {
     if (path.Empty()) return L"…";
+    if (win32::IsThisPc(path)) return L"This PC";
     const std::string_view name = path.FileName();
     if (name.empty()) return DisplayPath(path);
     return win32::Widen(name);
@@ -110,6 +112,9 @@ Path ParseUserPath(const std::wstring& text) {
     while (start < t.size() && (t[start] == L' ' || t[start] == L'"')) ++start;
     t = t.substr(start);
     if (t.empty()) return {};
+    if (_wcsicmp(t.c_str(), L"This PC") == 0 || _wcsicmp(t.c_str(), L"My Computer") == 0 ||
+        _wcsicmp(t.c_str(), L"shell:MyComputerFolder") == 0)
+        return win32::ThisPcPath();
     // Mở rộng biến môi trường: %USERPROFILE%\Desktop
     wchar_t expanded[32768];
     if (t.find(L'%') != std::wstring::npos && ExpandEnvironmentStringsW(t.c_str(), expanded, 32768)) t = expanded;

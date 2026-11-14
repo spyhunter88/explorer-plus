@@ -53,6 +53,19 @@ inline constexpr wchar_t ViewList[] = L"\uEA37";
 inline constexpr wchar_t ViewSmallIcons[] = L"\uE80A";
 inline constexpr wchar_t ViewLargeIcons[] = L"\uE8B9";
 inline constexpr wchar_t Settings[] = L"\uE713";
+// Menu g\u1ECDn (ki\u1EC3u Windows 11).
+inline constexpr wchar_t Share[] = L"\uE72D";
+inline constexpr wchar_t OpenFile[] = L"\uE8E5";
+inline constexpr wchar_t OpenWith[] = L"\uE7AC";
+inline constexpr wchar_t NewTab[] = L"\uE737";
+inline constexpr wchar_t Unpin[] = L"\uE77A";
+inline constexpr wchar_t Star[] = L"\uE734";
+inline constexpr wchar_t Link[] = L"\uE71B";
+inline constexpr wchar_t Terminal[] = L"\uE756";
+inline constexpr wchar_t Info[] = L"\uE946";
+inline constexpr wchar_t More[] = L"\uE712";
+inline constexpr wchar_t FolderOpen[] = L"\uE838";
+inline constexpr wchar_t Cancel[] = L"\uE711";
 } // namespace Glyph
 
 class D2DRenderer {

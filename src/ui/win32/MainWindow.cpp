@@ -243,8 +243,24 @@ void MainWindow::OnCreated() {
     confirmTrash_ = session_.confirmTrash;
     windowsFileDialogs_ = session_.windowsFileDialogs;
     viewMode_ = static_cast<ViewMode>(std::clamp(session_.viewMode, 0, 3));
+    // Độ rộng cột: định dạng cũ (Tên / Kích thước / Ngày sửa), rồi định dạng mới theo id cột.
+    const int legacy[3] = {kColName, kColSize, kColModified};
     for (int c = 0; c < 3; ++c)
-        if (session_.columns[c] >= MinColumnWidth(c)) colWidth_[c] = session_.columns[c];
+        if (session_.columns[c] >= MinColumnWidth(legacy[c])) colWidth_[legacy[c]] = session_.columns[c];
+    for (int c = 0; c < kColumnCount; ++c)
+        if (session_.columnWidths[c] >= MinColumnWidth(c)) colWidth_[c] = session_.columnWidths[c];
+    if (session_.columnOrder) {
+        std::vector<int> order{kColName};   // cột Tên luôn hiện, luôn đứng đầu
+        for (int c : *session_.columnOrder)
+            if (c > kColName && c < kColumnCount && std::find(order.begin(), order.end(), c) == order.end())
+                order.push_back(c);
+        columns_ = std::move(order);
+    }
+    recentHidden_ = session_.recentHidden;
+    recentIgnorePaths_ = session_.recentIgnorePaths;
+    recentIgnoreTypes_ = session_.recentIgnoreTypes;
+    recentHideFolders_ = session_.recentHideFolders;
+    useCompactMenu_ = session_.compactMenu;
     if (session_.previewWidth > 0) previewWidth_ = session_.previewWidth;
     if (session_.sidebarCollapsed) sidebarCollapsed_ = *session_.sidebarCollapsed & ((1u << kSectionCount) - 1);
     pinned_ = session_.pinned;
@@ -433,9 +449,98 @@ std::wstring MainWindow::JobTitle(JobType type, const std::vector<Path>& sources
     return what;
 }
 
-void MainWindow::ApplySettings(bool confirmTrash, bool windowsFileDialogs) {
-    confirmTrash_ = confirmTrash;
-    windowsFileDialogs_ = windowsFileDialogs;
+void MainWindow::ApplySettings(const SettingsValues& v) {
+    confirmTrash_ = v.confirmTrash;
+    windowsFileDialogs_ = v.windowsFileDialogs;
+    useCompactMenu_ = v.compactMenu;
+    SetColumnVisible(kColType, v.showTypeColumn);
+    SetColumnVisible(kColSize, v.showSizeColumn);
+    SetColumnVisible(kColModified, v.showModifiedColumn);
+    // Đường dẫn bỏ qua: mỗi dòng một mục, bỏ dòng trống.
+    recentIgnorePaths_.clear();
+    std::wstring line;
+    for (size_t i = 0; i <= v.recentIgnorePaths.size(); ++i) {
+        const wchar_t c = i < v.recentIgnorePaths.size() ? v.recentIgnorePaths[i] : L'\n';
+        if (c == L'\r') continue;
+        if (c != L'\n') {
+            line.push_back(c);
+            continue;
+        }
+        while (!line.empty() && (line.back() == L' ' || line.back() == L'\t')) line.pop_back();
+        size_t start = 0;
+        while (start < line.size() && (line[start] == L' ' || line[start] == L'\t')) ++start;
+        if (start < line.size()) recentIgnorePaths_.push_back(win32::Narrow(line.substr(start)));
+        line.clear();
+    }
+    recentIgnoreTypes_ = win32::Narrow(v.recentIgnoreTypes);
+    recentHideFolders_ = v.recentHideFolders;
+    ApplyRecentFilter();
+}
+
+// Instance khác đổi Cài đặt (đã ghi file phiên): đọc lại phần cài đặt dùng chung, giữ nguyên bố cục cửa sổ này.
+void MainWindow::ApplySettingsFromSession() {
+    const Session s = LoadSession(env_.UserDataDirectory().Join("session.txt"));
+    confirmTrash_ = s.confirmTrash;
+    windowsFileDialogs_ = s.windowsFileDialogs;
+    recentIgnorePaths_ = s.recentIgnorePaths;
+    recentIgnoreTypes_ = s.recentIgnoreTypes;
+    recentHideFolders_ = s.recentHideFolders;
+    useCompactMenu_ = s.compactMenu;
+    ApplyRecentFilter();
+}
+
+bool MainWindow::IsThisPcTab(const TabState& tab) const {
+    const Path& p = tab.currentPath.Empty() && tab.pendingNav ? tab.pendingNav->path : tab.currentPath;
+    return win32::IsThisPc(p);
+}
+
+// Lọc danh sách "Gần đây" của Windows theo Cài đặt và các mục người dùng đã bấm × (tối đa 15 mục).
+void MainWindow::ApplyRecentFilter() {
+    std::vector<std::wstring> types;
+    {
+        std::wstring all = win32::Widen(recentIgnoreTypes_), cur;
+        for (size_t i = 0; i <= all.size(); ++i) {
+            const wchar_t c = i < all.size() ? static_cast<wchar_t>(std::towlower(all[i])) : L';';
+            if (c == L';' || c == L',' || c == L' ' || c == L'\t' || c == L'\n' || c == L'\r') {
+                if (!cur.empty()) types.push_back(cur[0] == L'.' ? cur : L"." + cur);
+                cur.clear();
+            } else if (c != L'*') {
+                cur.push_back(c);
+            }
+        }
+    }
+    std::vector<Path> ignorePaths;
+    for (const Utf8& p : recentIgnorePaths_) {
+        const Path parsed = ParseUserPath(win32::Widen(p));
+        if (!parsed.Empty()) ignorePaths.push_back(parsed);
+    }
+    recent_.clear();
+    for (const KnownPlace& r : recentAll_) {
+        if (recent_.size() >= 15) break;
+        if (recentHideFolders_ && r.directory) continue;
+        if (std::any_of(recentHidden_.begin(), recentHidden_.end(),
+                        [&](const Path& h) { return SamePathCI(h.Str(), r.path.Str()); }))
+            continue;
+        if (std::any_of(ignorePaths.begin(), ignorePaths.end(), [&](const Path& p) { return IsSameOrInside(r.path, p); }))
+            continue;
+        if (!r.directory && !types.empty()) {
+            std::wstring name = win32::Widen(r.path.FileName());
+            for (auto& c : name) c = static_cast<wchar_t>(std::towlower(c));
+            const bool match = std::any_of(types.begin(), types.end(), [&](const std::wstring& t) {
+                return name.size() > t.size() && name.compare(name.size() - t.size(), t.size(), t) == 0;
+            });
+            if (match) continue;
+        }
+        recent_.push_back(r);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::HideRecent(const Path& path) {
+    if (std::none_of(recentHidden_.begin(), recentHidden_.end(), [&](const Path& h) { return h == path; }))
+        recentHidden_.push_back(path);
+    if (recentHidden_.size() > 500) recentHidden_.erase(recentHidden_.begin());   // giữ file phiên gọn
+    ApplyRecentFilter();
 }
 
 void MainWindow::SaveSessionNow() {
@@ -450,7 +555,13 @@ void MainWindow::SaveSessionNow() {
     s.confirmTrash = confirmTrash_;
     s.windowsFileDialogs = windowsFileDialogs_;
     s.viewMode = static_cast<int>(viewMode_);
-    for (int c = 0; c < 3; ++c) s.columns[c] = colWidth_[c];
+    for (int c = 0; c < kColumnCount; ++c) s.columnWidths[c] = colWidth_[c];
+    s.columnOrder = columns_;
+    s.recentHidden = recentHidden_;
+    s.recentIgnorePaths = recentIgnorePaths_;
+    s.recentIgnoreTypes = recentIgnoreTypes_;
+    s.recentHideFolders = recentHideFolders_;
+    s.compactMenu = useCompactMenu_;
     s.previewWidth = previewWidth_;
     s.sidebarCollapsed = sidebarCollapsed_;
     s.pinned = pinned_;
@@ -633,7 +744,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     const auto isCaptionButton = [](WPARAM ht) { return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE; };
 
     if (msg == kSettingsChangedMessage && msg != 0) {
-        ApplySettings((wp & 1) != 0, (wp & 2) != 0);
+        ApplySettingsFromSession();
         return 0;
     }
     switch (msg) {
@@ -748,7 +859,13 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) ApplyTheme();
         break;
     case WM_DEVICECHANGE:
-        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) ReloadPlaces();   // cắm/rút USB
+        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {   // cắm/rút USB
+            ReloadPlaces();
+            if (tabs_)   // tab đang ở This PC: liệt kê lại ổ đĩa
+                for (int s = 0; s < 2; ++s)
+                    for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(s)).tabs)
+                        if (win32::IsThisPc(t.currentPath)) tabs_->Refresh(t.id);
+        }
         break;
     case WM_TIMER:
         if (wp == kJobTimer) {
@@ -847,7 +964,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         if (OnKeyDown(static_cast<UINT>(wp), true)) return 0;
         break;
     case WM_SYSCHAR:   // Alt+D / Alt+P đã xử lý ở WM_SYSKEYDOWN; không để Windows kêu "bíp"
-        if (wp == 'd' || wp == 'D' || wp == 'p' || wp == 'P') return 0;
+        if (wp == 'd' || wp == 'D' || wp == 'p' || wp == 'P' || wp == '\r') return 0;
         break;
     case WM_CHAR:
         OnChar(static_cast<wchar_t>(wp));
@@ -878,7 +995,19 @@ std::optional<size_t> MainWindow::RowOfEntry(const TabState& tab, uint32_t entry
 
 Path MainWindow::EntryPath(const TabState& tab, uint32_t entry) const {
     const DirectorySnapshot& s = *tab.view.snapshot;
-    return tab.currentPath.Join(s.Name(s.entries[entry]));
+    return win32::ChildPath(tab.currentPath, s.Name(s.entries[entry]));
+}
+
+// Lên một cấp. Từ thư mục gốc của một ổ có ký tự → This PC (giống Explorer), chọn sẵn ổ vừa rời.
+void MainWindow::GoUp(const TabState& tab) {
+    const Path& p = tab.currentPath;
+    if (p.IsRoot() && p.Str().size() >= 2 && p.Str()[1] == ':') {
+        const TabId id = tab.id;
+        tabs_->Navigate(id, win32::ThisPcPath());
+        ExpectSelection(id, p.Str().substr(0, 2), win32::ThisPcPath());
+        return;
+    }
+    tabs_->GoUp(tab.id);
 }
 
 std::vector<Path> MainWindow::SelectedPaths(const TabState& tab) const {
@@ -913,6 +1042,7 @@ bool MainWindow::OnSetCursor() {
     }
     switch (hover_.kind) {
     case HitKind::Sidebar:
+    case HitKind::SidebarRemove:
     case HitKind::SidebarSection:
     case HitKind::Crumb:
     case HitKind::CrumbChevron:
@@ -956,6 +1086,9 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
         else NavigateActive(item.path);
         break;
     }
+    case HitKind::SidebarRemove:
+        if (hit.index < sidebarItems_.size()) HideRecent(sidebarItems_[hit.index].path);
+        break;
     case HitKind::SidebarSection:
         sidebarCollapsed_ ^= 1u << hit.index;
         break;
@@ -989,7 +1122,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
         break;
     case HitKind::NavUp:
         ActivatePane(hit.pane);
-        if (paneTab) tabs_->GoUp(paneTab->id);
+        if (paneTab) GoUp(*paneTab);
         break;
     case HitKind::NavRefresh:
         ActivatePane(hit.pane);
@@ -1006,12 +1139,15 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     case HitKind::Header: {
         ActivatePane(hit.pane);
         if (!paneTab) break;
-        const SortColumn col = hit.index == 0 ? SortColumn::Name : hit.index == 1 ? SortColumn::Size : SortColumn::Modified;
+        const SortColumn col = hit.index == kColType   ? SortColumn::Extension
+                             : hit.index == kColSize   ? SortColumn::Size
+                             : hit.index == kColModified ? SortColumn::Modified
+                                                       : SortColumn::Name;
         SortSpec s = paneTab->sort;
         if (s.column == col) s.descending = !s.descending;
         else {
             s.column = col;
-            s.descending = col != SortColumn::Name;   // kích thước / ngày: lớn và mới nhất trước
+            s.descending = col == SortColumn::Size || col == SortColumn::Modified;   // lớn và mới nhất trước
         }
         tabs_->SetSort(paneTab->id, s);
         break;
@@ -1162,13 +1298,22 @@ void MainWindow::OnRButtonUp(float x, float y) {
     ComputeLayout();
     const Hit hit = HitTest(x, y);
     const POINT pt = ToScreen(x, y);
-    switch (hit.kind) {
-    case HitKind::Sidebar: {
-        const SidebarItem& item = sidebarItems_[hit.index];
-        if (item.kind == SidebarItem::Kind::Recent && !item.directory) ShowRecentFileMenu(item, pt);
-        else ShowSidebarMenu(hit.index, pt);
-        return;
+    {   // Header cột (kể cả vùng trống bên phải các cột): menu cột giống Explorer.
+        const PaneLayout& L = layout_[static_cast<int>(hit.pane)];
+        if (L.visible && L.mode == ViewMode::Details && L.header.bottom > L.header.top && x >= L.header.left &&
+            x < L.header.right && y >= L.header.top && y < L.header.bottom) {
+            ActivatePane(hit.pane);
+            std::optional<int> column;
+            if (hit.kind == HitKind::Header || hit.kind == HitKind::HeaderDivider) column = static_cast<int>(hit.index);
+            ShowHeaderMenu(hit.pane, column, pt);
+            return;
+        }
     }
+    switch (hit.kind) {
+    case HitKind::Sidebar:
+    case HitKind::SidebarRemove:
+        ShowSidebarMenu(hit.index, pt);
+        return;
     case HitKind::PathBar:
     case HitKind::Crumb:
     case HitKind::CrumbChevron:
@@ -1282,6 +1427,15 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
             TogglePreview();
             return true;
         }
+        if (vk == VK_RETURN) {   // giống Explorer: Properties của mục đang chọn (hoặc thư mục đang mở)
+            if (tab) {
+                const auto sel = SelectedPaths(*tab);
+                if (sel.size() == 1) ShowShellProperties(hwnd_, sel[0]);
+                else if (sel.size() > 1) InvokeShellVerb(hwnd_, sel, L"properties");
+                else if (!tab->currentPath.Empty()) ShowShellProperties(hwnd_, tab->currentPath);
+            }
+            return true;
+        }
         if (vk == 'D') {   // giống Explorer: sửa ô địa chỉ
             BeginEditPath(ActiveSide());
             return true;
@@ -1290,7 +1444,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         switch (vk) {
         case VK_LEFT: tabs_->GoBack(tab->id); return true;
         case VK_RIGHT: tabs_->GoForward(tab->id); return true;
-        case VK_UP: tabs_->GoUp(tab->id); return true;
+        case VK_UP: GoUp(*tab); return true;
         default: return false;   // Alt+F4... để Windows xử lý
         }
     }
@@ -1313,7 +1467,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
     case VK_HOME: MoveFocus(-0x7FFFFFFF, shift); return true;
     case VK_END: MoveFocus(0x7FFFFFFF, shift); return true;
     case VK_RETURN: OpenFocused(); return true;
-    case VK_BACK: if (tab) tabs_->GoUp(tab->id); return true;
+    case VK_BACK: if (tab) GoUp(*tab); return true;
     case VK_BROWSER_BACK: if (tab) tabs_->GoBack(tab->id); return true;
     case VK_BROWSER_FORWARD: if (tab) tabs_->GoForward(tab->id); return true;
     case VK_TAB:
@@ -1335,7 +1489,15 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         switch (vk) {
         case 'A': SelectAll(); return true;
         case 'B': ToggleSidebar(); return true;
-        case 'C': ClipboardCopy(false); return true;
+        case 'C':
+            if (shift && tab) {   // Copy as path (giống Explorer)
+                std::wstring text;
+                for (const Path& p : SelectedPaths(*tab)) text += (text.empty() ? L"\"" : L"\r\n\"") + DisplayPath(p) + L"\"";
+                if (!text.empty()) SetClipboardText(hwnd_, text);
+            } else {
+                ClipboardCopy(false);
+            }
+            return true;
         case 'X': ClipboardCopy(true); return true;
         case 'V': ClipboardPaste(); return true;
         case 'T': NewTab(ActiveSide(), tab ? tab->currentPath : env_.HomeDirectory(), true); return true;
@@ -1547,7 +1709,7 @@ void MainWindow::CopyOrMoveToOtherPane(bool move) {
     }
     const TabState* src = ActiveTab();
     const TabState* dst = ActiveTab(Other(ActiveSide()));
-    if (!src || !dst || dst->currentPath.Empty()) return;
+    if (!src || !dst || dst->currentPath.Empty() || IsThisPcTab(*src) || IsThisPcTab(*dst)) return;
     std::vector<Path> sources = SelectedPaths(*src);
     if (sources.empty()) return;
     if (move && dst->currentPath == src->currentPath) return;
@@ -1561,7 +1723,7 @@ void MainWindow::CopyOrMoveToOtherPane(bool move) {
 
 void MainWindow::DeleteSelected(bool permanent) {
     const TabState* tab = ActiveTab();
-    if (!tab) return;
+    if (!tab || IsThisPcTab(*tab)) return;   // không bao giờ xoá cả ổ đĩa
     std::vector<Path> sources = SelectedPaths(*tab);
     if (sources.empty()) return;
     const std::wstring what = sources.size() == 1 ? L"\"" + TabTitle(sources[0]) + L"\""
@@ -1606,6 +1768,14 @@ void MainWindow::BeginRename() {
 
     const uint32_t entry = *tab->selection.focus;
     const FileEntry& e = tab->view.snapshot->entries[entry];
+    if (IsThisPcTab(*tab)) {   // đổi nhãn ổ đĩa qua Shell (Windows tự hỏi quyền quản trị nếu cần)
+        const Path drive = EntryPath(*tab, entry);
+        const DriveInfo* d = DriveFor(drive);
+        std::wstring label = d ? win32::Widen(d->displayName) : L"";
+        if (const size_t paren = label.rfind(L" ("); paren != std::wstring::npos) label.resize(paren);
+        RenameViaShell(drive, label, px);
+        return;
+    }
     const std::wstring name = win32::Widen(tab->view.snapshot->Name(e));
     const int selEnd = static_cast<int>(StemSelectionEnd(name, e.IsDirectory()).size());
     const Path path = EntryPath(*tab, entry);
@@ -1635,7 +1805,7 @@ void MainWindow::BeginRename() {
 
 void MainWindow::BeginNewFolder() {
     const TabState* tab = ActiveTab();
-    if (!tab || tab->currentPath.Empty()) return;
+    if (!tab || tab->currentPath.Empty() || IsThisPcTab(*tab)) return;
     const PaneSide side = ActiveSide();
     ComputeLayout();
     const PaneLayout& L = layout_[static_cast<int>(side)];
@@ -1698,7 +1868,8 @@ void MainWindow::ShowCrumbChildrenMenu(PaneSide side, size_t crumb) {
     const Path dir = L.crumbs[crumb].path;
     const Path current = tab->currentPath;
     const TabId id = tab->id;
-    const Utf8 onPath = crumb + 1 < L.crumbs.size() ? Utf8(L.crumbs[crumb + 1].path.FileName()) : Utf8();
+    Utf8 onPath = crumb + 1 < L.crumbs.size() ? Utf8(L.crumbs[crumb + 1].path.FileName()) : Utf8();
+    if (win32::IsThisPc(dir) && crumb + 1 < L.crumbs.size()) onPath = L.crumbs[crumb + 1].path.Str().substr(0, 2);
     const bool showHidden = showHidden_;
     const Hit request{HitKind::CrumbChevron, side, crumb, 0};
     crumbMenuOpen_ = request;
@@ -1731,7 +1902,8 @@ void MainWindow::ShowCrumbChildrenMenu(PaneSide side, size_t crumb) {
             HMENU menu = CreatePopupMenu();
             const size_t shown = std::min(names.size(), kCrumbMenuMax);
             for (size_t i = 0; i < shown; ++i) {
-                const std::wstring label = MenuText(win32::Widen(names[i]));
+                const std::wstring label = MenuText(win32::IsThisPc(dir) ? FolderLabel(win32::ChildPath(dir, names[i]))
+                                                                         : win32::Widen(names[i]));
                 const UINT flags = MF_STRING | (!onPath.empty() && names[i] == onPath ? MF_DEFAULT : 0);
                 AppendMenuW(menu, flags, static_cast<UINT>(i + 1), label.c_str());
             }
@@ -1746,7 +1918,7 @@ void MainWindow::ShowCrumbChildrenMenu(PaneSide side, size_t crumb) {
             DestroyMenu(menu);
             crumbMenuOpen_.reset();
             InvalidateRect(hwnd_, nullptr, FALSE);
-            if (cmd >= 1 && cmd <= shown && tabs_->FindTab(id)) tabs_->Navigate(id, dir.Join(names[cmd - 1]));
+            if (cmd >= 1 && cmd <= shown && tabs_->FindTab(id)) tabs_->Navigate(id, win32::ChildPath(dir, names[cmd - 1]));
         });
     });
 }
@@ -1790,7 +1962,7 @@ void MainWindow::BeginDrag() {
     const DragCandidate c = *dragCandidate_;
     dragCandidate_.reset();
     const TabState* tab = ActiveTab(c.pane);
-    if (!tab) return;
+    if (!tab || IsThisPcTab(*tab)) return;   // không kéo ổ đĩa
     const std::vector<Path> paths = SelectedPaths(*tab);
     if (paths.empty()) return;
     edit_.Cancel();
@@ -1808,9 +1980,19 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
     const Hit hit = HitTest(x, y);
     auto paneDir = [&](PaneSide side) -> std::optional<DropDest> {
         const TabState* t = ActiveTab(side);
-        if (!t || t->currentPath.Empty()) return std::nullopt;
+        if (!t || t->currentPath.Empty() || IsThisPcTab(*t)) return std::nullopt;
         return DropDest{t->currentPath, std::nullopt};
     };
+    // Mục "Đã ghim": thả lên tiêu đề hoặc dòng gợi ý → ghim thư mục (thả lên một mục đã ghim vẫn là copy vào đó).
+    const DropDest pinDest{Path(), Hit{HitKind::SidebarSection, PaneSide::Left, static_cast<size_t>(kSectionPinned), 0},
+                           true};
+    if (hit.kind == HitKind::SidebarSection && hit.index == static_cast<size_t>(kSectionPinned)) return pinDest;
+    if (hit.kind == HitKind::None && showSidebar_)
+        for (const auto& row : sidebarRows_)
+            if (x >= row.rect.left && x < row.rect.right && y >= row.rect.top && y < row.rect.bottom &&
+                sidebarItems_[row.item].kind == SidebarItem::Kind::Hint &&
+                sidebarItems_[row.item].section == kSectionPinned)
+                return pinDest;
     switch (hit.kind) {
     case HitKind::Item: {
         const TabState* t = ActiveTab(hit.pane);
@@ -1853,8 +2035,18 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
 
 // Giống Explorer: Ctrl → copy, Shift → di chuyển, Alt → copy (chưa hỗ trợ tạo shortcut);
 // không giữ phím: cùng ổ → di chuyển, khác ổ → copy.
+// `dir` rỗng = thả vào "Đã ghim": chỉ nhận khi có thư mục; hiệu ứng "liên kết" (không bao giờ MOVE —
+// nguồn kéo như Explorer sẽ xoá file gốc nếu nhận MOVE).
 DWORD MainWindow::ChooseDropEffect(const Path& dir, DWORD keys, DWORD allowed, const std::vector<Path>& paths) const {
-    if (paths.empty() || dir.Empty()) return DROPEFFECT_NONE;
+    if (paths.empty()) return DROPEFFECT_NONE;
+    if (dir.Empty()) {
+        const bool anyFolder = std::any_of(paths.begin(), paths.end(), [](const Path& p) {
+            const DWORD a = GetFileAttributesW(win32::ToNativePath(p).c_str());
+            return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+        });
+        if (!anyFolder) return DROPEFFECT_NONE;
+        return (allowed & DROPEFFECT_LINK) ? DROPEFFECT_LINK : (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
     for (const Path& p : paths)
         if (IsSameOrInside(dir, p)) return DROPEFFECT_NONE;   // thả vào chính nó / thư mục con của nó
 
@@ -1966,6 +2158,15 @@ DWORD MainWindow::OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector
     const auto dest = DropTargetAt(static_cast<float>(p.x) / Scale(), static_cast<float>(p.y) / Scale());
     if (!dest) return DROPEFFECT_NONE;
     const DWORD effect = ChooseDropEffect(dest->dir, keys, allowed, paths);
+    if (dest->pin) {
+        if (effect == DROPEFFECT_NONE) return effect;
+        for (const Path& src : paths) {
+            const DWORD a = GetFileAttributesW(win32::ToNativePath(src).c_str());
+            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) PinFolder(src);
+        }
+        sidebarCollapsed_ &= ~(1u << kSectionPinned);
+        return effect;
+    }
     // Xung đột tên đi qua hộp thoại xung đột của JobQueue.
     if (effect == DROPEFFECT_COPY) SubmitJob(JobType::Copy, paths, dest->dir);
     else if (effect == DROPEFFECT_MOVE) SubmitJob(JobType::Move, paths, dest->dir);
@@ -2008,14 +2209,23 @@ void MainWindow::ShowSettings() {
     SettingsValues values;
     values.confirmTrash = confirmTrash_;
     values.windowsFileDialogs = windowsFileDialogs_;
+    auto shown = [&](int c) { return std::find(columns_.begin(), columns_.end(), c) != columns_.end(); };
+    values.showTypeColumn = shown(kColType);
+    values.showSizeColumn = shown(kColSize);
+    values.showModifiedColumn = shown(kColModified);
+    for (const Utf8& p : recentIgnorePaths_) values.recentIgnorePaths += win32::Widen(p) + L"\r\n";
+    values.recentIgnoreTypes = win32::Widen(recentIgnoreTypes_);
+    values.recentHideFolders = recentHideFolders_;
+    values.compactMenu = useCompactMenu_;
     ShowSettingsDialog(hwnd_, values);
-    ApplySettings(values.confirmTrash, values.windowsFileDialogs);
+    ApplySettings(values);
     SaveSessionNow();
-    // Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác.
+    // Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác
+    // (chúng đọc lại phần cài đặt từ file phiên vừa ghi).
     struct Ctx {
         HWND   self;
         WPARAM bits;
-    } ctx{hwnd_, static_cast<WPARAM>((values.confirmTrash ? 1 : 0) | (values.windowsFileDialogs ? 2 : 0))};
+    } ctx{hwnd_, 0};
     EnumWindows(
         [](HWND w, LPARAM lp) -> BOOL {
             const auto* c = reinterpret_cast<const Ctx*>(lp);
@@ -2075,8 +2285,21 @@ void MainWindow::SetViewMode(ViewMode mode) {
 }
 
 void MainWindow::AutoFitColumn(int column) {
-    if (column != 0) {   // kích thước / ngày: về độ rộng mặc định
-        colWidth_[column] = column == 1 ? 96.0f : 150.0f;
+    if (column == kColType) {   // loại: vừa với tên loại dài nhất đang hiện
+        float widest = 0;
+        for (int s = 0; s < 2; ++s) {
+            const TabState* tab = layout_[s].visible ? ActiveTab(static_cast<PaneSide>(s)) : nullptr;
+            if (!tab || !tab->view.snapshot) continue;
+            const size_t n = std::min<size_t>(tab->view.RowCount(), 3000);
+            for (size_t i = 0; i < n; ++i)
+                widest = std::max(widest, renderer_.MeasureText(TypeName(*tab, tab->view.Row(i)), TextStyle::Small));
+        }
+        colWidth_[column] = std::max(MinColumnWidth(column), widest > 0 ? widest + 24 : 140.0f);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (column != kColName) {   // kích thước / ngày: về độ rộng mặc định
+        colWidth_[column] = column == kColSize ? 96.0f : 150.0f;
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
@@ -2092,7 +2315,7 @@ void MainWindow::AutoFitColumn(int column) {
                                                             TextStyle::Normal));
         }
     }
-    if (widest > 0) colWidth_[0] = std::max(MinColumnWidth(0), widest + 40);
+    if (widest > 0) colWidth_[kColName] = std::max(MinColumnWidth(kColName), widest + 40);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2148,15 +2371,18 @@ void MainWindow::UnpinFolder(const Path& path) {
 void MainWindow::ReloadPlaces() {
     // Shell và ổ mạng/CD có thể chậm: lấy trên luồng nền.
     runner_->Post([this] {
-        auto places = env_.KnownPlaces();
+        // "Truy cập nhanh" = Quick access của Explorer (ghim / bỏ ghim ở đâu cũng thấy ở cả hai);
+        // không đọc được thì dùng các thư mục quen thuộc.
+        auto places = env_.QuickAccess(30);
+        if (places.empty()) places = env_.KnownPlaces();
         auto drives = env_.Drives();
-        auto recent = env_.RecentItems(15);
+        auto recent = env_.RecentItems(80);   // lấy dư để còn đủ mục sau khi lọc (ApplyRecentFilter)
         host_.PostToUI([this, places = std::move(places), drives = std::move(drives),
                         recent = std::move(recent)]() mutable {
             places_ = std::move(places);
             drives_ = std::move(drives);
-            recent_ = std::move(recent);
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            recentAll_ = std::move(recent);
+            ApplyRecentFilter();
         });
     });
 }
@@ -2179,37 +2405,283 @@ void MainWindow::LoadPreviewText(const Path& path) {
 
 void MainWindow::ClipboardCopy(bool cut) {
     const TabState* tab = ActiveTab();
-    if (!tab) return;
+    if (!tab || IsThisPcTab(*tab)) return;
     const auto paths = SelectedPaths(*tab);
     if (!paths.empty()) SetClipboardFiles(hwnd_, paths, cut);
 }
 
 void MainWindow::ClipboardPaste() {
     const TabState* tab = ActiveTab();
-    if (!tab || tab->currentPath.Empty()) return;
+    if (!tab || tab->currentPath.Empty() || IsThisPcTab(*tab)) return;
     auto files = GetClipboardFiles(hwnd_);
     if (!files) return;
     SubmitJob(files->cut ? JobType::Move : JobType::Copy, std::move(files->paths), tab->currentPath);
 }
 
+// Chuột phải trên mục trong danh sách: menu gọn hoặc menu Explorer đầy đủ (Cài đặt; Shift → luôn menu đầy đủ).
 void MainWindow::ShowItemMenu(POINT screen) {
     const TabState* tab = ActiveTab();
-    if (!tab) return;
+    if (!tab || !tab->view.snapshot) return;
+    if (!useCompactMenu_ || KeyDown(VK_SHIFT)) {
+        ShowClassicItemMenu(screen);
+        return;
+    }
+    MenuSubject s;
+    s.paths = SelectedPaths(*tab);
+    if (s.paths.empty()) return;
+    const DirectorySnapshot& snap = *tab->view.snapshot;
+    std::vector<uint32_t> entries = tab->selection.entries;
+    if (entries.empty() && tab->selection.focus) entries.push_back(*tab->selection.focus);
+    size_t dirs = 0;
+    for (uint32_t e : entries)
+        if (e < snap.entries.size() && snap.entries[e].IsDirectory()) ++dirs;
+    s.singleDir = s.paths.size() == 1 && dirs == 1;
+    s.allFiles = dirs == 0;
+    s.drive = IsThisPcTab(*tab);
+    if (ShowCompactMenu(s, screen)) ShowClassicItemMenu(screen);
+}
+
+void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
+    if (index >= sidebarItems_.size()) return;
+    if (!useCompactMenu_ || KeyDown(VK_SHIFT)) {
+        ShowClassicSidebarMenu(index, screen);
+        return;
+    }
+    const SidebarItem& item = sidebarItems_[index];
+    if (item.path.Empty()) return;
+    MenuSubject s;
+    s.paths = {item.path};
+    s.singleDir = item.directory;
+    s.allFiles = !item.directory;
+    s.drive = item.kind == SidebarItem::Kind::Drive;
+    s.thisPc = item.kind == SidebarItem::Kind::ThisPc;
+    s.recent = item.kind == SidebarItem::Kind::Recent;
+    s.sidebarIndex = index;
+    if (ShowCompactMenu(s, screen)) ShowClassicSidebarMenu(index, screen);
+}
+
+// Menu gọn kiểu Windows 11. Lệnh của Shell (Share, Open with, Pin to Quick access, Eject, Properties) chạy qua
+// đúng verb trong menu Explorer, nên kết quả giống hệt Explorer.
+bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
+    enum : UINT {
+        kCut = 1, kCopy, kRename, kShare, kDelete,
+        kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kCopyPath, kTerminal, kEject,
+        kRemoveRecent, kProperties, kMore
+    };
+    const bool inList = !s.sidebarIndex;
+    const Path first = s.paths[0];
+    const bool pinned = s.singleDir && std::find(pinned_.begin(), pinned_.end(), first) != pinned_.end();
+    const bool inQuick = s.singleDir && std::any_of(places_.begin(), places_.end(), [&](const KnownPlace& p) {
+                             return SamePathCI(p.path.Str(), first.Str());
+                         });
+    const DriveInfo* drive = s.drive ? DriveFor(first) : nullptr;
+    const bool removable = drive && drive->kind == VolumeKind::Removable;
+    const bool fileItems = !s.drive && !s.thisPc;   // file / thư mục thật (cắt, xoá, chia sẻ được)
+
+    // Hàng icon.
+    std::vector<CompactMenuItem> icons;
+    if (fileItems) {
+        if (inList) icons.push_back({kCut, L"Cut (Ctrl+X)", Glyph::Cut});
+        icons.push_back({kCopy, L"Copy (Ctrl+C)", Glyph::Copy});
+    }
+    if (!s.thisPc && s.paths.size() == 1) icons.push_back({kRename, L"Rename (F2)", Glyph::Rename});
+    if (fileItems && s.allFiles) icons.push_back({kShare, L"Share", Glyph::Share});
+    if (fileItems && inList) icons.push_back({kDelete, L"Delete (Del)", Glyph::Delete});
+
+    // Các lệnh.
+    std::vector<CompactMenuItem> items;
+    auto add = [&](UINT id, std::wstring text, const wchar_t* glyph, std::wstring shortcut = {}, bool sep = false) {
+        CompactMenuItem it;
+        it.id = id;
+        it.text = std::move(text);
+        it.glyph = glyph;
+        it.shortcut = std::move(shortcut);
+        it.separatorBefore = sep;
+        items.push_back(std::move(it));
+    };
+    add(kOpen, L"Open", Glyph::OpenFile, L"Enter");
+    items.back().bold = true;
+    if (s.singleDir) {
+        add(kNewTab, L"Open in new tab", Glyph::NewTab);
+        add(kOtherPane, L"Open in other pane", Glyph::OpenPane);
+    }
+    if (s.allFiles && s.paths.size() == 1) add(kOpenWith, L"Open with…", Glyph::OpenWith);
+    if (s.recent && first.Parent()) add(kParent, L"Open file location", Glyph::FolderOpen);
+    if (s.singleDir && !s.thisPc) {
+        add(kPinQuick, inQuick ? L"Unpin from Quick access" : L"Pin to Quick access", inQuick ? Glyph::Unpin : Glyph::Star,
+            {}, true);
+        if (!s.drive) add(kPinSidebar, pinned ? L"Unpin from sidebar" : L"Pin to sidebar", pinned ? Glyph::Unpin : Glyph::Pin);
+    }
+    if (!s.thisPc) add(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C", !(s.singleDir && !s.thisPc));
+    if (s.singleDir && !s.thisPc) add(kTerminal, L"Open in Terminal", Glyph::Terminal);
+    if (removable) add(kEject, L"Eject", nullptr);
+    if (s.recent) add(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
+    add(kProperties, L"Properties", Glyph::Info, L"Alt+Enter", true);
+    add(kMore, L"Show more options", Glyph::More, L"Shift+F10", true);
+
+    edit_.Cancel();
+    const UINT cmd = contextMenu_.Show(hwnd_, screen, icons, items, theme_, dpi_, kMore);
+    auto shellVerb = [&](const wchar_t* verb, const wchar_t* what) {
+        if (!InvokeShellVerb(hwnd_, s.paths, verb))
+            ShowError(std::wstring(what) + L" isn't available here", L"Use \"Show more options\" for the full Windows menu.");
+    };
+    switch (cmd) {
+    case kCut: ClipboardCopy(true); break;
+    case kCopy:
+        if (inList) ClipboardCopy(false);
+        else SetClipboardFiles(hwnd_, s.paths, false);
+        break;
+    case kRename:
+        if (inList) BeginRename();
+        else BeginRenameSidebar(*s.sidebarIndex);
+        break;
+    case kShare: shellVerb(L"Windows.ModernShare", L"Sharing"); break;
+    case kDelete: DeleteSelected(KeyDown(VK_SHIFT)); break;
+    case kOpen:
+        if (s.singleDir || s.thisPc) {
+            NavigateActive(first);
+        } else if (s.recent || !inList) {
+            const Path file = first;
+            HWND owner = hwnd_;
+            runner_->Post([file, owner] {
+                ShellExecuteW(owner, nullptr, win32::ToShellPath(file).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            });
+        } else {
+            // Nhiều mục: file mở bằng ứng dụng mặc định, thư mục mở thành tab mới (tối đa 15 mục, như Explorer hỏi).
+            const TabState* tab = ActiveTab();
+            size_t opened = 0;
+            for (const Path& p : s.paths) {
+                if (++opened > 15) break;
+                const DWORD a = GetFileAttributesW(win32::ToNativePath(p).c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+                    NewTab(ActiveSide(), p, false);
+                    continue;
+                }
+                HWND owner = hwnd_;
+                runner_->Post([p, owner] {
+                    ShellExecuteW(owner, nullptr, win32::ToShellPath(p).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                });
+            }
+            (void)tab;
+        }
+        break;
+    case kNewTab: NewTab(ActiveSide(), first, true); break;
+    case kOtherPane: {
+        if (!dualPane_) ToggleDualPane();
+        if (const TabState* t = ActiveTab(Other(ActiveSide()))) tabs_->Navigate(t->id, first);
+        break;
+    }
+    case kOpenWith: shellVerb(L"openas", L"\"Open with\""); break;
+    case kParent:
+        NavigateActive(*first.Parent());
+        if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(first.FileName()), *first.Parent());
+        break;
+    case kPinSidebar: pinned ? UnpinFolder(first) : PinFolder(first); break;
+    case kPinQuick:
+        shellVerb(inQuick ? L"unpinfromhome" : L"pintohome", inQuick ? L"Unpinning" : L"Pinning to Quick access");
+        ReloadPlaces();
+        break;
+    case kCopyPath: {
+        std::wstring text;
+        for (const Path& p : s.paths) text += (text.empty() ? L"\"" : L"\r\n\"") + DisplayPath(p) + L"\"";
+        SetClipboardText(hwnd_, text);
+        break;
+    }
+    case kTerminal: OpenInTerminal(first); break;
+    case kEject:
+        shellVerb(L"eject", L"Eject");
+        ReloadPlaces();
+        break;
+    case kRemoveRecent: HideRecent(first); break;
+    case kProperties:
+        if (s.paths.size() == 1) ShowShellProperties(hwnd_, first);
+        else shellVerb(L"properties", L"Properties");
+        break;
+    case kMore: return true;
+    default: break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return false;
+}
+
+// Windows Terminal nếu có, ngược lại PowerShell — mở tại thư mục `dir`.
+void MainWindow::OpenInTerminal(const Path& dir) {
+    const std::wstring path = win32::ToShellPath(dir);
+    HWND owner = hwnd_;
+    runner_->Post([path, owner] {
+        const std::wstring args = L"-d \"" + (path.size() > 3 && path.back() == L'\\' ? path.substr(0, path.size() - 1) : path) + L"\"";
+        const auto r = reinterpret_cast<INT_PTR>(ShellExecuteW(owner, nullptr, L"wt.exe", args.c_str(), nullptr, SW_SHOWNORMAL));
+        if (r <= 32) ShellExecuteW(owner, nullptr, L"powershell.exe", nullptr, path.c_str(), SW_SHOWNORMAL);
+    });
+}
+
+void MainWindow::ShowClassicItemMenu(POINT screen) {
+    const TabState* tab = ActiveTab();
+    if (!tab || !tab->view.snapshot) return;
     const auto paths = SelectedPaths(*tab);
     if (paths.empty()) return;
-    ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [this](const std::wstring& verb) {
+    // Một thư mục (hoặc ổ đĩa trong This PC): thêm lệnh của app lên đầu menu Explorer.
+    bool singleDir = false;
+    if (paths.size() == 1) {
+        const auto& sel = tab->selection.entries;
+        const std::optional<uint32_t> entry = sel.size() == 1 ? std::optional<uint32_t>(sel[0]) : tab->selection.focus;
+        singleDir = entry && *entry < tab->view.snapshot->entries.size() &&
+                    tab->view.snapshot->entries[*entry].IsDirectory();
+    }
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin };
+    std::vector<AppMenuItem> top;
+    const bool pinned = singleDir && std::find(pinned_.begin(), pinned_.end(), paths[0]) != pinned_.end();
+    if (singleDir) {
+        top.push_back({kNewTab, L"Open in new tab"});
+        top.push_back({kOtherPane, L"Open in other pane"});
+        if (!IsThisPcTab(*tab)) top.push_back({kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar"});
+    }
+    const Path first = paths[0];
+    const UINT cmd = ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [&](const std::wstring& verb) {
         if (_wcsicmp(verb.c_str(), L"rename") == 0) {
             BeginRename();
             return true;
         }
+        // "Open" / "Open with Dual File Manager" của một thư mục: mở ngay trong app.
+        if (singleDir && (_wcsicmp(verb.c_str(), L"open") == 0 || _wcsicmp(verb.c_str(), L"DualFileManager") == 0)) {
+            NavigateActive(first);
+            return true;
+        }
         return false;
-    });
+    }, top);
+    switch (cmd) {
+    case kNewTab: NewTab(ActiveSide(), first, true); break;
+    case kOtherPane: {
+        if (!dualPane_) ToggleDualPane();
+        if (const TabState* t = ActiveTab(Other(ActiveSide()))) tabs_->Navigate(t->id, first);
+        break;
+    }
+    case kPin: pinned ? UnpinFolder(first) : PinFolder(first); break;
+    default: break;
+    }
+    ReloadPlaces();   // lệnh Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ...
 }
 
 void MainWindow::ShowBackgroundMenu(POINT screen) {
     const TabState* tab = ActiveTab();
     if (!tab || tab->currentPath.Empty()) return;
-    enum : UINT { kNewFolder = 1, kPaste, kRefresh, kPin, kCopyPath, kHidden, kDual, kExplorer, kViewBase = 100 };
+    if (IsThisPcTab(*tab)) {
+        // Nền của This PC: menu Explorer của This PC (Manage, Map network drive, Properties...).
+        enum : UINT { kRefresh = kAppMenuFirst, kDual };
+        const std::vector<AppMenuItem> top = {{kRefresh, L"Refresh\tF5"},
+                                              {kDual, L"Two panes\tCtrl+\\", dualPane_ ? UINT(MF_CHECKED) : 0u}};
+        const TabId id = tab->id;
+        const UINT cmd = ShowShellContextMenu(hwnd_, {win32::ThisPcPath()}, screen, KeyDown(VK_SHIFT),
+                                              [](const std::wstring& verb) {
+                                                  return _wcsicmp(verb.c_str(), L"open") == 0;   // đang ở đây rồi
+                                              },
+                                              top);
+        if (cmd == kRefresh) tabs_->Refresh(id);
+        else if (cmd == kDual) ToggleDualPane();
+        ReloadPlaces();
+        return;
+    }
+    enum : UINT { kNewFolder = 1, kPaste, kRefresh, kPin, kCopyPath, kHidden, kDual, kExplorer, kProperties, kViewBase = 100 };
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), tab->currentPath) != pinned_.end();
     HMENU view = CreatePopupMenu();
     const wchar_t* viewNames[4] = {L"Details", L"List", L"Small icons", L"Large icons"};
@@ -2217,17 +2689,19 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
         AppendMenuW(view, MF_STRING | (static_cast<int>(viewMode_) == static_cast<int>(i) ? MF_CHECKED : 0), kViewBase + i,
                     viewNames[i]);
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(view), L"Xem");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(view), L"View");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kNewFolder, L"New folder\tF7");
     AppendMenuW(menu, MF_STRING | (IsClipboardFormatAvailable(CF_HDROP) ? 0 : MF_GRAYED), kPaste, L"Paste\tCtrl+V");
     AppendMenuW(menu, MF_STRING, kRefresh, L"Refresh\tF5");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Unpin" : L"Pin to sidebar");
+    AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar");
     AppendMenuW(menu, MF_STRING, kCopyPath, L"Copy address");
     AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : 0), kHidden, L"Show hidden files\tCtrl+H");
-    AppendMenuW(menu, MF_STRING | (dualPane_ ? MF_CHECKED : 0), kDual, L"Hai panel\tCtrl+\\");
+    AppendMenuW(menu, MF_STRING | (dualPane_ ? MF_CHECKED : 0), kDual, L"Two panes\tCtrl+\\");
     AppendMenuW(menu, MF_STRING, kExplorer, L"Open in Explorer");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kProperties, L"Properties");
     const UINT cmd = static_cast<UINT>(
         TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
     DestroyMenu(menu);   // huỷ cả submenu
@@ -2245,6 +2719,7 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
     case kHidden: ToggleHidden(); break;
     case kDual: ToggleDualPane(); break;
     case kExplorer: OpenInExplorer(*runner_, dir, false); break;
+    case kProperties: ShowShellProperties(hwnd_, dir); break;
     default: break;
     }
 }
@@ -2292,24 +2767,94 @@ void MainWindow::ShowHistoryMenu(PaneSide side, bool back, POINT screen) {
     else tabs_->GoForward(tab->id, steps);
 }
 
-void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
-    if (index >= sidebarItems_.size()) return;
-    const SidebarItem item = sidebarItems_[index];
-    enum : UINT { kOpen = 1, kNewTab, kOtherPane, kParent, kUnpin, kExplorer };
+// Chuột phải header cột (giống Explorer): bật/tắt cột, đổi thứ tự, chỉnh độ rộng.
+void MainWindow::ShowHeaderMenu(PaneSide side, std::optional<int> column, POINT screen) {
+    (void)side;
+    enum : UINT { kColBase = 1, kLeft = 20, kRight, kFit, kFitAll, kReset, kSettings };
+    const wchar_t* names[kColumnCount] = {L"Name", L"Type", L"Size", L"Date modified"};
+    auto pos = [&](int c) { return std::find(columns_.begin(), columns_.end(), c) - columns_.begin(); };
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, kOpen, L"Open");
-    AppendMenuW(menu, MF_STRING, kNewTab, L"Open in new tab");
-    AppendMenuW(menu, MF_STRING, kOtherPane, L"Open in other pane");
-    if (item.kind == SidebarItem::Kind::Recent && item.path.Parent())
-        AppendMenuW(menu, MF_STRING, kParent, L"Open containing folder");
-    if (item.kind == SidebarItem::Kind::Pinned) AppendMenuW(menu, MF_STRING, kUnpin, L"Unpin");
+    for (int c = 0; c < kColumnCount; ++c) {
+        const bool shown = static_cast<size_t>(pos(c)) < columns_.size();
+        AppendMenuW(menu, MF_STRING | (shown ? MF_CHECKED : 0) | (c == kColName ? MF_GRAYED : 0), kColBase + static_cast<UINT>(c), names[c]);
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kExplorer, L"Open in Explorer");
+    if (column && *column != kColName) {
+        const auto p = pos(*column);
+        AppendMenuW(menu, MF_STRING | (p <= 1 ? MF_GRAYED : 0), kLeft, L"Move column left");
+        AppendMenuW(menu, MF_STRING | (static_cast<size_t>(p) + 1 >= columns_.size() ? MF_GRAYED : 0), kRight,
+                    L"Move column right");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
+    if (column) AppendMenuW(menu, MF_STRING, kFit, L"Size column to fit");
+    AppendMenuW(menu, MF_STRING, kFitAll, L"Size all columns to fit");
+    AppendMenuW(menu, MF_STRING, kReset, L"Reset columns");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kSettings, L"Settings…");
     const UINT cmd = static_cast<UINT>(
         TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
     DestroyMenu(menu);
+    if (cmd >= kColBase && cmd < kColBase + static_cast<UINT>(kColumnCount)) {
+        const int c = static_cast<int>(cmd - kColBase);
+        SetColumnVisible(c, static_cast<size_t>(pos(c)) >= columns_.size());
+    } else if ((cmd == kLeft || cmd == kRight) && column) {
+        const auto p = pos(*column);
+        const auto q = cmd == kLeft ? p - 1 : p + 1;
+        if (q >= 1 && static_cast<size_t>(q) < columns_.size()) std::swap(columns_[p], columns_[q]);
+    } else if (cmd == kFit && column) {
+        AutoFitColumn(*column);
+    } else if (cmd == kFitAll) {
+        for (int c : std::vector<int>(columns_)) AutoFitColumn(c);
+    } else if (cmd == kReset) {
+        columns_ = {kColName, kColModified, kColType, kColSize};
+        const float defaults[kColumnCount] = {360, 140, 96, 150};
+        for (int c = 0; c < kColumnCount; ++c) colWidth_[c] = defaults[c];
+    } else if (cmd == kSettings) {
+        ShowSettings();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::SetColumnVisible(int column, bool visible) {
+    if (column <= kColName || column >= kColumnCount) return;   // cột Tên luôn hiện
+    const auto it = std::find(columns_.begin(), columns_.end(), column);
+    if (visible && it == columns_.end()) columns_.push_back(column);
+    else if (!visible && it != columns_.end()) columns_.erase(it);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Sidebar: menu Explorer của mục (Rename, Properties, Eject, Format, Pin to Quick access...) kèm lệnh của app.
+void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
+    if (index >= sidebarItems_.size()) return;
+    const SidebarItem item = sidebarItems_[index];
+    if (item.path.Empty()) return;
+    using Kind = SidebarItem::Kind;
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent };
+    const bool dir = item.directory;
+    const bool pinned = std::find(pinned_.begin(), pinned_.end(), item.path) != pinned_.end();
+    std::vector<AppMenuItem> top;
+    if (dir) {
+        top.push_back({kNewTab, L"Open in new tab"});
+        top.push_back({kOtherPane, L"Open in other pane"});
+    }
+    if (item.kind == Kind::Recent && item.path.Parent()) top.push_back({kParent, L"Open containing folder"});
+    if (item.kind == Kind::Pinned) top.push_back({kUnpin, L"Unpin from sidebar"});
+    else if (dir && item.kind != Kind::ThisPc && item.kind != Kind::Drive && !pinned)
+        top.push_back({kPin, L"Pin to sidebar"});
+    if (item.kind == Kind::Recent) top.push_back({kRemoveRecent, L"Remove from Recent"});
+
+    const UINT cmd = ShowShellContextMenu(hwnd_, {item.path}, screen, KeyDown(VK_SHIFT), [&](const std::wstring& verb) {
+        if (_wcsicmp(verb.c_str(), L"rename") == 0) {
+            BeginRenameSidebar(index);
+            return true;
+        }
+        if (dir && (_wcsicmp(verb.c_str(), L"open") == 0 || _wcsicmp(verb.c_str(), L"DualFileManager") == 0)) {
+            NavigateActive(item.path);
+            return true;
+        }
+        return false;
+    }, top);
     switch (cmd) {
-    case kOpen: NavigateActive(item.path); break;
     case kNewTab: NewTab(ActiveSide(), item.path, true); break;
     case kOtherPane: {
         if (!dualPane_) ToggleDualPane();
@@ -2321,11 +2866,70 @@ void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
         NavigateActive(*item.path.Parent());
         if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(item.path.FileName()), *item.path.Parent());
         break;
+    case kPin: PinFolder(item.path); break;
     case kUnpin: UnpinFolder(item.path); break;
-    case kExplorer: OpenInExplorer(*runner_, item.path, false); break;
+    case kRemoveRecent: HideRecent(item.path); break;
     default: break;
     }
+    ReloadPlaces();   // Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ, đẩy USB ra...
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Đổi tên một mục sidebar ngay tại dòng của nó: ổ đĩa → nhãn ổ; thư mục → tên thư mục.
+void MainWindow::BeginRenameSidebar(size_t index) {
+    if (index >= sidebarItems_.size()) return;
+    const SidebarItem item = sidebarItems_[index];
+    if (item.kind == SidebarItem::Kind::ThisPc || item.path.Empty()) return;
+    ComputeLayout();
+    const SidebarRow* row = nullptr;
+    for (const auto& r : sidebarRows_)
+        if (r.item == index) row = &r;
+    if (!row) return;
+    std::wstring old;
+    D2D1_RECT_F box = D2D1::RectF(row->rect.left + 32, row->rect.top + 3, row->rect.right - 4, row->rect.bottom - 3);
+    if (item.kind == SidebarItem::Kind::Drive) {
+        old = win32::Widen(item.drive.displayName);
+        if (const size_t paren = old.rfind(L" ("); paren != std::wstring::npos) old.resize(paren);
+        box.bottom = row->rect.top + 24;
+    } else {
+        old = win32::Widen(item.path.FileName());
+    }
+    RenameViaShell(item.path, old, ToPx(box));
+}
+
+// Ô sửa tên → IShellFolder::SetNameOf (UAC cho nhãn ổ hệ thống, giống Explorer).
+void MainWindow::RenameViaShell(const Path& item, const std::wstring& oldName, const RECT& px) {
+    edit_.Show(hwnd_, px, oldName, 0, -1, editFont_, [this, item, oldName](const std::wstring& text) {
+        std::wstring name = text;
+        while (!name.empty() && name.back() == L' ') name.pop_back();
+        if (name == oldName) return;
+        const bool drive = item.IsRoot();
+        if (!drive) {   // thư mục: cùng quy tắc tên với đổi tên trong danh sách
+            std::wstring error;
+            name = CleanFileName(name, error);
+            if (name.empty()) {
+                ShowError(L"Couldn't rename", error);
+                return;
+            }
+        }
+        std::wstring error;
+        if (!ShellRename(hwnd_, item, name, error)) {
+            if (!error.empty()) ShowError(L"Couldn't rename", error);
+            return;
+        }
+        if (!drive) {   // thư mục đã ghim: cập nhật đường dẫn
+            if (const auto parent = item.Parent()) {
+                const Path renamed = parent->Join(win32::Narrow(name));
+                for (Path& p : pinned_)
+                    if (p == item) p = renamed;
+            }
+        }
+        ReloadPlaces();
+        if (tabs_)
+            for (int s = 0; s < 2; ++s)
+                for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(s)).tabs)
+                    if (win32::IsThisPc(t.currentPath)) tabs_->Refresh(t.id);
+    });
 }
 
 // Mục "Gần đây": thư mục → mở; file → mở thư mục chứa nó và chọn sẵn file.
@@ -2338,33 +2942,6 @@ void MainWindow::OpenRecent(const SidebarItem& item) {
     if (!parent) return;
     NavigateActive(*parent);
     if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(item.path.FileName()), *parent);
-}
-
-void MainWindow::ShowRecentFileMenu(const SidebarItem& item, POINT screen) {
-    enum : UINT { kOpenFile = 1, kOpenFolder, kExplorer };
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | MF_DEFAULT, kOpenFile, L"Open file");
-    AppendMenuW(menu, MF_STRING, kOpenFolder, L"Open containing folder");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kExplorer, L"Open in Explorer");
-    const UINT cmd = static_cast<UINT>(
-        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
-    DestroyMenu(menu);
-    switch (cmd) {
-    case kOpenFile: {
-        const Path path = item.path;
-        HWND owner = hwnd_;
-        runner_->Post([path, owner] {
-            const std::wstring file = win32::ToShellPath(path);
-            ShellExecuteW(owner, nullptr, file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        });
-        break;
-    }
-    case kOpenFolder: OpenRecent(item); break;
-    case kExplorer: OpenInExplorer(*runner_, item.path, true); break;   // mở thư mục chứa và chọn file
-    default: break;
-    }
-    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::RefreshActive() {

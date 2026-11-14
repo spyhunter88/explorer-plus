@@ -26,6 +26,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
             // Shell (Win+E, menu chuột phải) có thể truyền tham số rỗng hoặc vị trí ảo
             // ("::{CLSID}", "shell:..."): không phải thư mục thật → bỏ qua, chỉ mở/kích hoạt cửa sổ.
             const std::wstring_view arg(argv[i]);
+            // Ngoại lệ: This PC có trang riêng trong app.
+            if (_wcsicmp(argv[i], L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == 0 ||
+                _wcsicmp(argv[i], L"shell:MyComputerFolder") == 0) {
+                args.emplace_back(L"This PC");
+                continue;
+            }
             if (arg.empty() || arg.starts_with(L"::") || arg.starts_with(L"shell:")) continue;
             wchar_t full[32768];
             const DWORD n = GetFullPathNameW(argv[i], 32768, full, nullptr);

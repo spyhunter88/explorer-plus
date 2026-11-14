@@ -195,6 +195,7 @@ if(WIN32)
         src/ui/win32/ShellFileOperation.cpp
         src/ui/win32/ProgressDialog.cpp
         src/ui/win32/AnimatedProgress.cpp
+        src/ui/win32/CompactMenu.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )

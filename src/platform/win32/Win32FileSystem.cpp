@@ -174,7 +174,37 @@ Utf8 ToLowerUtf8(const std::wstring& w) {
 // Win32FileSystem
 // ---------------------------------------------------------------------------
 
+// Thư mục ảo "This PC": mỗi ổ có ký tự là một mục thư mục tên "C:", size = dung lượng ổ.
+static DirectorySnapshot EnumerateThisPc(const Path& dir) {
+    DirectorySnapshot snap;
+    snap.path = dir;
+    DWORD oldMode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
+    std::string keyBuffer(2048, '\0');
+    const DWORD mask = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (!(mask & (1u << i))) continue;
+        const wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
+        const UINT type = GetDriveTypeW(root);
+        if (type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN) continue;
+        WIN32_FIND_DATAW fd{};
+        fd.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        fd.cFileName[0] = root[0];
+        fd.cFileName[1] = L':';
+        ULARGE_INTEGER freeBytes{}, total{};
+        if (type != DRIVE_REMOTE && GetDiskFreeSpaceExW(root, &freeBytes, &total, nullptr)) {
+            fd.nFileSizeLow = total.LowPart;
+            fd.nFileSizeHigh = total.HighPart;
+        }
+        AppendEntry(snap, fd, keyBuffer);
+        snap.entries.back().iconClass = kIconClassOwn;   // icon riêng từng ổ
+    }
+    SetThreadErrorMode(oldMode, nullptr);
+    return snap;
+}
+
 Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const CancellationToken& cancel) {
+    if (IsThisPc(dir)) return EnumerateThisPc(dir);
     const std::wstring native = ToNativePath(dir);
     const DWORD attributes = GetFileAttributesW(native.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), dir);

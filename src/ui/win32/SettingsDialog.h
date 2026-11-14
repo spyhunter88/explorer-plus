@@ -26,10 +26,24 @@ WinEStatus QueryWinE();
 bool SetWinE(bool useThisApp, std::wstring& error);   // false: xoá ghi đè (về Explorer)
 bool IsFolderMenuInstalled();
 bool SetFolderMenu(bool install, std::wstring& error);
+// "Replace default": mở thư mục / ổ đĩa (nháy đúp trên Desktop, trong Explorer, ShellExecute...) bằng app này.
+// Đặt verb mặc định của HKCU\Software\Classes\{Directory,Drive}\shell thành verb "DualFileManager".
+bool IsDefaultFileManager();
+bool SetDefaultFileManager(bool on, std::wstring& error);
 
 struct SettingsValues {
     bool confirmTrash = true;
     bool windowsFileDialogs = false;   // false: hộp thoại riêng của app; true: hộp thoại của Windows
+    // Cột ở chế độ Chi tiết (cột Tên luôn hiện).
+    bool showTypeColumn = true;
+    bool showSizeColumn = true;
+    bool showModifiedColumn = true;
+    // Bỏ qua trong mục "Gần đây".
+    std::wstring recentIgnorePaths;   // mỗi dòng một đường dẫn (ẩn chính nó và mọi thứ bên trong)
+    std::wstring recentIgnoreTypes;   // ".tmp; .log"
+    bool         recentHideFolders = false;
+    // Menu chuột phải: true = gọn kiểu Windows 11 (có "Show more options"); false = menu Explorer đầy đủ.
+    bool         compactMenu = true;
 };
 
 // Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.

@@ -15,4 +15,7 @@ public:
     std::vector<DriveInfo> Drives() const override;
     // Đọc các shortcut trong %APPDATA%\Microsoft\Windows\Recent (cùng nguồn với "Gần đây" của Explorer).
     std::vector<KnownPlace> RecentItems(size_t maxCount) const override;
+    // Các thư mục trong "Quick access" của Explorer (đã ghim + hay dùng), đúng thứ tự Explorer hiện.
+    // Rỗng nếu Shell không trả được (khi đó dùng KnownPlaces). Cần COM; gọi từ luồng nền.
+    std::vector<KnownPlace> QuickAccess(size_t maxCount) const;
 };

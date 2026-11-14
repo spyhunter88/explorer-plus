@@ -5,6 +5,7 @@
 #include <commctrl.h>
 #include <commoncontrols.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
@@ -154,6 +155,16 @@ Result<Bitmap> Win32IconProvider::GetClassIcon(uint32_t iconClass, const Path& s
 Result<Bitmap> Win32IconProvider::GetIcon(const Path& path, uint32_t sizePx) {
     ComScope com;
     SHFILEINFOW info{};
+    if (IsThisPc(path)) {   // vị trí ảo: SHGetFileInfo chỉ nhận qua PIDL
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(SHParseDisplayName(ToShellPath(path).c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
+            return NotSupported(path, "Couldn't get the icon");
+        const DWORD_PTR ok = SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &info, sizeof(info),
+                                            SHGFI_PIDL | SHGFI_SYSICONINDEX);
+        CoTaskMemFree(pidl);
+        if (!ok) return NotSupported(path, "Couldn't get the icon");
+        return SystemIcon(info.iIcon, sizePx, path);
+    }
     if (!SHGetFileInfoW(ToShellPath(path).c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX))
         return NotSupported(path, "Couldn't get the file's icon");
     return SystemIcon(info.iIcon, sizePx, path);

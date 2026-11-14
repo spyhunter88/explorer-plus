@@ -56,6 +56,27 @@ Session LoadSession(const Path& file) {
                 s.columns[1] = b;
                 s.columns[2] = c;
             }
+        } else if (key == "colWidths") {
+            float w[4] = {};
+            if (sscanf_s(value.c_str(), "%f,%f,%f,%f", &w[0], &w[1], &w[2], &w[3]) == 4)
+                for (int i = 0; i < 4; ++i) s.columnWidths[i] = w[i];
+        } else if (key == "colOrder") {
+            std::vector<int> order;
+            std::istringstream list(value);
+            std::string item;
+            while (std::getline(list, item, ','))
+                if (!item.empty()) order.push_back(std::atoi(item.c_str()));
+            s.columnOrder = std::move(order);
+        } else if (key == "recentHide" && !value.empty()) {
+            s.recentHidden.emplace_back(value);
+        } else if (key == "recentIgnore" && !value.empty()) {
+            s.recentIgnorePaths.push_back(value);
+        } else if (key == "recentIgnoreTypes") {
+            s.recentIgnoreTypes = value;
+        } else if (key == "menuStyle") {
+            s.compactMenu = value != "classic";
+        } else if (key == "recentHideFolders") {
+            s.recentHideFolders = value == "1";
         } else if (key == "previewWidth") {
             s.previewWidth = static_cast<float>(std::atof(value.c_str()));
         } else if (key == "sidebarCollapsed" && !value.empty()) {
@@ -94,7 +115,18 @@ void SaveSession(const Path& file, const Session& s) {
     out << "extensions=" << (s.showExtensions ? "1" : "0") << "\n";
     out << "preview=" << (s.showPreview ? "1" : "0") << "\n";
     out << "confirmTrash=" << (s.confirmTrash ? "1" : "0") << "\n";
-    out << "columns=" << s.columns[0] << "," << s.columns[1] << "," << s.columns[2] << "\n";
+    out << "colWidths=" << s.columnWidths[0] << "," << s.columnWidths[1] << "," << s.columnWidths[2] << ","
+        << s.columnWidths[3] << "\n";
+    if (s.columnOrder) {
+        out << "colOrder=";
+        for (size_t i = 0; i < s.columnOrder->size(); ++i) out << (i ? "," : "") << (*s.columnOrder)[i];
+        out << "\n";
+    }
+    for (const Path& p : s.recentHidden) out << "recentHide=" << p.Str() << "\n";
+    for (const Utf8& p : s.recentIgnorePaths) out << "recentIgnore=" << p << "\n";
+    out << "recentIgnoreTypes=" << s.recentIgnoreTypes << "\n";
+    out << "recentHideFolders=" << (s.recentHideFolders ? "1" : "0") << "\n";
+    out << "menuStyle=" << (s.compactMenu ? "compact" : "classic") << "\n";
     if (s.previewWidth > 0) out << "previewWidth=" << s.previewWidth << "\n";
     if (s.sidebarCollapsed) out << "sidebarCollapsed=" << *s.sidebarCollapsed << "\n";
     if (s.placement) {

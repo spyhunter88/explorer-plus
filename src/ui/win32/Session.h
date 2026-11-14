@@ -27,7 +27,14 @@ struct Session {
     bool                            showPreview = false;
     bool                            confirmTrash = true;      // hỏi trước khi chuyển vào Thùng rác
     bool                            windowsFileDialogs = false;   // copy/move/xoá bằng hộp thoại của Windows
-    float                           columns[3] = {0, 0, 0};   // Tên / Kích thước / Ngày sửa (DIP); 0 = mặc định
+    float                           columns[3] = {0, 0, 0};   // (cũ) Tên / Kích thước / Ngày sửa — chỉ đọc
+    float                           columnWidths[4] = {0, 0, 0, 0};   // theo id cột (MainWindow::Column); 0 = mặc định
+    std::optional<std::vector<int>> columnOrder;              // id các cột đang hiện, theo thứ tự; nullopt = mặc định
+    std::vector<Path>               recentHidden;             // mục "Gần đây" người dùng bấm × để ẩn
+    std::vector<Utf8>               recentIgnorePaths;        // Cài đặt: ẩn mục nằm trong các đường dẫn này
+    Utf8                            recentIgnoreTypes;        // Cài đặt: ".tmp; .log" — ẩn file có đuôi này
+    bool                            recentHideFolders = false;   // Cài đặt: không hiện thư mục trong "Gần đây"
+    bool                            compactMenu = true;          // Cài đặt: menu chuột phải kiểu Windows 11 (false: menu Explorer đầy đủ)
     float                           previewWidth = 0;         // DIP; 0 = mặc định
     std::optional<uint32_t>         sidebarCollapsed;         // bitmask theo mục sidebar; nullopt = mặc định
     std::optional<WINDOWPLACEMENT>  placement;

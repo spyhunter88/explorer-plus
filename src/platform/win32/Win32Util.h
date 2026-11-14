@@ -44,6 +44,18 @@ int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept;
 
 uint16_t FlagsFromAttributes(DWORD attributes) noexcept;
 
+// "This PC" (My Computer) dưới dạng đường dẫn ảo: chính là tên phân tích của Shell nên
+// ToShellPath trả về nguyên văn và SHParseDisplayName / SHGetFileInfo hiểu được (icon, menu, Properties).
+// Win32FileSystem::Enumerate liệt kê các ổ đĩa, mỗi mục tên "C:"; đường dẫn của mục là "C:/" (ChildPath).
+inline constexpr const char* kThisPcPath = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+inline Path ThisPcPath() { return Path(kThisPcPath); }
+inline bool IsThisPc(const Path& p) { return p.Str() == kThisPcPath; }
+// Đường dẫn của mục `name` trong thư mục `dir` (kể cả thư mục ảo This PC).
+inline Path ChildPath(const Path& dir, std::string_view name) {
+    if (IsThisPc(dir)) return Path(Utf8(name) + "/");
+    return dir.Join(name);
+}
+
 class UniqueHandle {
 public:
     UniqueHandle() = default;

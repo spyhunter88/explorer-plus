@@ -6,6 +6,8 @@
 #include <cctype>
 #include <cmath>
 
+#include <shellapi.h>
+
 #include "Format.h"
 #include "win32/Win32Util.h"
 
@@ -31,7 +33,10 @@ constexpr float kSplitterHalf = 4;   // vùng bắt chuột ±4 DIP quanh vạch
 constexpr float kCrumbPad = 16;      // lề trái + phải của nhãn một đoạn địa chỉ
 constexpr float kCrumbChevronW = 18;
 constexpr float kCrumbOverflowW = 26;
-constexpr float kMinColumn[3] = {80, 50, 70};
+constexpr float kMinColumn[kColumnCount] = {80, 60, 50, 70};
+constexpr float kDriveTileW = 290;   // ô ổ đĩa trong This PC
+constexpr float kDriveTileH = 64;
+constexpr float kDriveIcon = 40;
 constexpr size_t kMaxJobRows = 4;
 
 bool Contains(const D2D1_RECT_F& r, float x, float y) {
@@ -106,12 +111,66 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
     for (const auto& r : recent_) add(Kind::Recent, kSectionRecent, win32::Widen(r.name), r.path, r.directory);
     if (recent_.empty()) add(Kind::Hint, kSectionRecent, L"Nothing yet");
 
-    add(Kind::Header, kSectionComputer, L"This PC");
+    add(Kind::Header, kSectionComputer, L"Devices and drives");
+    add(Kind::ThisPc, kSectionComputer, L"This PC", win32::ThisPcPath());
     for (const auto& d : drives_) {
         add(Kind::Drive, kSectionComputer, win32::Widen(d.displayName), d.root);
         items.back().drive = d;
     }
     return items;
+}
+
+// Nút × ở mép phải một dòng "Gần đây".
+D2D1_RECT_F MainWindow::SidebarRemoveRect(const D2D1_RECT_F& row) const {
+    const float cy = (row.top + row.bottom) / 2;
+    return D2D1::RectF(row.right - 28, cy - 11, row.right - 6, cy + 11);
+}
+
+const DriveInfo* MainWindow::DriveFor(const Path& root) const {
+    for (const DriveInfo& d : drives_)
+        if (d.root.Str().size() >= 2 && root.Str().size() >= 2 &&
+            towupper(static_cast<wchar_t>(d.root.Str()[0])) == towupper(static_cast<wchar_t>(root.Str()[0])) &&
+            root.Str()[1] == ':')
+            return &d;
+    return nullptr;
+}
+
+std::wstring MainWindow::ItemLabel(const TabState& tab, const FileEntry& e) const {
+    const std::string_view name = tab.view.snapshot->Name(e);
+    if (IsThisPcTab(tab)) return FolderLabel(win32::ChildPath(tab.currentPath, name));
+    return DisplayName(name, e.IsDirectory());
+}
+
+// Tên loại giống cột "Type" của Explorer. Tra Shell theo đuôi (không đụng tới file), nhớ lại kết quả.
+std::wstring MainWindow::TypeName(const TabState& tab, const FileEntry& e) const {
+    const std::string_view name = tab.view.snapshot->Name(e);
+    if (IsThisPcTab(tab)) {
+        const DriveInfo* d = DriveFor(Path(Utf8(name) + "/"));
+        switch (d ? d->kind : VolumeKind::Unknown) {
+        case VolumeKind::Network: return L"Network Drive";
+        case VolumeKind::Removable: return L"Removable Disk";
+        case VolumeKind::Virtual: return L"RAM Disk";
+        default: return L"Local Disk";
+        }
+    }
+    if (e.IsDirectory()) return L"File folder";
+    const std::wstring w = win32::Widen(name);
+    const size_t dot = w.rfind(L'.');
+    if (dot == std::wstring::npos || dot == 0 || dot + 1 == w.size()) return L"File";
+    std::wstring ext = w.substr(dot);
+    for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
+    if (auto it = typeNames_.find(ext); it != typeNames_.end()) return it->second;
+    SHFILEINFOW info{};
+    std::wstring type;
+    if (SHGetFileInfoW(ext.c_str(), FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES))
+        type = info.szTypeName;
+    if (type.empty()) {
+        type = ext.substr(1);
+        for (auto& c : type) c = static_cast<wchar_t>(towupper(c));
+        type += L" File";
+    }
+    typeNames_[ext] = type;
+    return type;
 }
 
 // ---------------------------------------------------------------------------
@@ -175,18 +234,25 @@ void MainWindow::LayoutToolbar() {
 }
 
 void MainWindow::LayoutItems(PaneLayout& L, const TabState* tab) {
-    L.mode = viewMode_;
-    L.rowMajor = viewMode_ != ViewMode::List;
+    // This PC: lưới ô ổ đĩa, bất kể kiểu xem đang chọn.
+    L.drives = tab && IsThisPcTab(*tab);
+    const ViewMode mode = L.drives ? ViewMode::SmallIcons : viewMode_;
+    L.mode = mode;
+    L.rowMajor = mode != ViewMode::List;
     const size_t n = tab ? tab->view.RowCount() : 0;
     const float left = L.list.left, right = L.list.right, top = L.list.top, bottom = L.list.bottom;
-    const bool details = viewMode_ == ViewMode::Details;
+    const bool details = mode == ViewMode::Details;
     const float pad = details ? 0.0f : 6.0f;
 
-    switch (viewMode_) {
+    switch (mode) {
     case ViewMode::Details: L.itemH = 24; break;
     case ViewMode::List: L.itemW = 240; L.itemH = 24; break;
     case ViewMode::SmallIcons: L.itemW = 200; L.itemH = 26; break;
     case ViewMode::LargeIcons: L.itemW = 112; L.itemH = 124; break;
+    }
+    if (L.drives) {   // ô co lại theo panel hẹp (vẫn đủ chỗ cho tên và "x free of y")
+        L.itemW = std::max(180.0f, std::min(kDriveTileW, right - left - 2 * pad - kScrollW));
+        L.itemH = kDriveTileH + 8;
     }
     L.itemsLeft = left + pad;
 
@@ -236,9 +302,11 @@ void MainWindow::LayoutItems(PaneLayout& L, const TabState* tab) {
         L.scrollTrack = L.scrollThumb = kEmpty;
     }
 
-    // Cột (Chi tiết).
+    // Cột (Chi tiết). Cột ẩn: trái = phải = 0.
+    L.cols = columns_;
+    for (int c = 0; c < kColumnCount; ++c) L.colLeft[c] = L.colRight[c] = 0;
     float x = left + 8;
-    for (int c = 0; c < 3; ++c) {
+    for (int c : L.cols) {
         L.colLeft[c] = x;
         x += colWidth_[c];
         L.colRight[c] = x;
@@ -258,11 +326,13 @@ void MainWindow::LayoutCrumbs(PaneLayout& L, const TabState* tab) {
     const float cy = (L.pathBox.top + L.pathBox.bottom) / 2;
     L.pathIcon = D2D1::RectF(L.pathBox.left + 8, cy - kIcon / 2, L.pathBox.left + 8 + kIcon, cy + kIcon / 2);
 
-    // Các đoạn: gốc, rồi từng thư mục.
+    // Các đoạn: [This PC], gốc, rồi từng thư mục. Ổ có ký tự nằm dưới This PC (giống Explorer).
     std::vector<PaneLayout::Crumb> all;
+    const bool thisPc = win32::IsThisPc(path);
     const Utf8& s = path.Str();
-    const size_t rootLen = PathRootLength(s);
-    Path current = rootLen > 0 ? Path(s.substr(0, rootLen)) : Path();
+    const size_t rootLen = thisPc ? s.size() : PathRootLength(s);
+    if (thisPc || (rootLen >= 2 && s[1] == ':')) all.push_back({win32::ThisPcPath(), L"This PC"});
+    Path current = !thisPc && rootLen > 0 ? Path(s.substr(0, rootLen)) : Path();
     if (!current.Empty()) all.push_back({current, FolderLabel(current)});
     size_t pos = rootLen;
     while (pos < s.size()) {
@@ -438,7 +508,7 @@ void MainWindow::ComputeLayout() {
             L.banner = L.bannerClose = L.bannerParent = kEmpty;
         }
 
-        if (viewMode_ == ViewMode::Details) {
+        if (viewMode_ == ViewMode::Details && !(tab && IsThisPcTab(*tab))) {
             L.header = D2D1::RectF(left, y, right, y + kHeaderH);
             y += kHeaderH;
         } else {
@@ -492,6 +562,7 @@ D2D1_RECT_F MainWindow::ItemRect(PaneSide side, size_t index) const {
 D2D1_RECT_F MainWindow::NameRect(PaneSide side, size_t index) const {
     const PaneLayout& L = layout_[static_cast<int>(side)];
     const D2D1_RECT_F r = ItemRect(side, index);
+    if (L.drives) return D2D1::RectF(r.left + 60, r.top + 6, r.right - 8, r.top + 30);
     switch (L.mode) {
     case ViewMode::Details:
         return D2D1::RectF(L.colLeft[0] + 26, r.top, std::min(L.colRight[0] - 4, L.itemsRight), r.bottom);
@@ -721,6 +792,10 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
     case HitKind::NavUp: return std::pair{L.navUp, std::wstring(L"Up one level (Alt+↑)")};
     case HitKind::NavRefresh: return std::pair{L.navRefresh, std::wstring(L"Refresh (F5)")};
     case HitKind::CrumbOverflow: return std::pair{L.crumbOverflow, std::wstring(L"Hidden parent folders")};
+    case HitKind::SidebarRemove:
+        for (const SidebarRow& row : sidebarRows_)
+            if (row.item == hit.index) return std::pair{SidebarRemoveRect(row.rect), std::wstring(L"Remove from Recent")};
+        return std::nullopt;
     default: return std::nullopt;
     }
 }
@@ -772,7 +847,8 @@ void MainWindow::PaintSidebar() {
             continue;
         }
         const bool selected = !current.Empty() && item.path == current;
-        const bool hovered = hover_.kind == HitKind::Sidebar && hover_.index == row.item;
+        const bool hovered = (hover_.kind == HitKind::Sidebar || hover_.kind == HitKind::SidebarRemove) &&
+                             hover_.index == row.item;
         if (selected) renderer_.FillRounded(r, 5, theme_.selection);
         else if (hovered) renderer_.FillRounded(r, 5, theme_.hover);
 
@@ -781,7 +857,15 @@ void MainWindow::PaintSidebar() {
         if (ID2D1Bitmap* icon = icons_->Icon(0, item.path, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
 
         if (item.kind != SidebarItem::Kind::Drive) {
-            renderer_.Text(item.label, D2D1::RectF(r.left + 36, r.top, r.right - 8, r.bottom), theme_.text);
+            // "Gần đây": rê chuột → nút × để ẩn mục khỏi danh sách.
+            const bool removable = item.kind == SidebarItem::Kind::Recent && hovered && !dropHover_;
+            const float textRight = removable ? SidebarRemoveRect(r).left - 2 : r.right - 8;
+            renderer_.Text(item.label, D2D1::RectF(r.left + 36, r.top, textRight, r.bottom), theme_.text);
+            if (removable) {
+                const D2D1_RECT_F x = SidebarRemoveRect(r);
+                if (hover_.kind == HitKind::SidebarRemove) renderer_.FillRounded(x, 4, theme_.hover);
+                renderer_.Text(Glyph::Close, x, theme_.textDim, TextStyle::Icon);
+            }
             continue;
         }
 
@@ -819,7 +903,9 @@ void MainWindow::PaintPane(PaneSide side) {
         };
         nav(L.navBack, Glyph::Back, HitKind::NavBack, !tab->backStack.empty());
         nav(L.navForward, Glyph::Forward, HitKind::NavForward, !tab->forwardStack.empty());
-        nav(L.navUp, Glyph::Up, HitKind::NavUp, tab->currentPath.Parent().has_value());
+        const bool canUp = tab->currentPath.Parent().has_value() ||
+                           (tab->currentPath.IsRoot() && tab->currentPath.Str().size() >= 2 && tab->currentPath.Str()[1] == ':');
+        nav(L.navUp, Glyph::Up, HitKind::NavUp, canUp);
         nav(L.navRefresh, Glyph::Refresh, HitKind::NavRefresh, true);
 
         PaintPathBox(side, *tab);
@@ -848,23 +934,24 @@ void MainWindow::PaintPane(PaneSide side) {
     }
 
     // --- Header cột (chế độ Chi tiết) ---
-    if (L.mode == ViewMode::Details) {
+    if (L.mode == ViewMode::Details && L.header.bottom > L.header.top) {
         renderer_.Fill(L.header, theme_.pane);
         if (tab) {
             renderer_.PushClip(D2D1::RectF(L.header.left, L.header.top, L.itemsRight, L.header.bottom));
             const SortSpec& s = tab->sort;
-            const wchar_t* names[3] = {L"Name", L"Size", L"Date modified"};
-            const SortColumn cols[3] = {SortColumn::Name, SortColumn::Size, SortColumn::Modified};
-            for (int c = 0; c < 3; ++c) {
+            const wchar_t* names[kColumnCount] = {L"Name", L"Type", L"Size", L"Date modified"};
+            const SortColumn sorts[kColumnCount] = {SortColumn::Name, SortColumn::Extension, SortColumn::Size,
+                                                    SortColumn::Modified};
+            for (int c : L.cols) {
                 std::wstring label = names[c];
-                if (s.column == cols[c]) label += s.descending ? L"  ▼" : L"  ▲";
+                if (s.column == sorts[c]) label += s.descending ? L"  ▼" : L"  ▲";
                 const bool hovered = hover_.pane == side && hover_.kind == HitKind::Header && hover_.index == static_cast<size_t>(c);
                 const D2D1_RECT_F cell = D2D1::RectF(L.colLeft[c], L.header.top + 2, L.colRight[c], L.header.bottom - 2);
                 if (hovered) renderer_.FillRounded(cell, 4, theme_.hover);
-                const D2D1_RECT_F text = c == 0 ? D2D1::RectF(cell.left + 26, cell.top, cell.right - 6, cell.bottom)
-                                       : c == 1 ? D2D1::RectF(cell.left + 4, cell.top, cell.right - 10, cell.bottom)
-                                                : D2D1::RectF(cell.left + 10, cell.top, cell.right - 6, cell.bottom);
-                renderer_.Text(label, text, theme_.textDim, c == 1 ? TextStyle::Right : TextStyle::Small);
+                const D2D1_RECT_F text = c == kColName   ? D2D1::RectF(cell.left + 26, cell.top, cell.right - 6, cell.bottom)
+                                       : c == kColSize   ? D2D1::RectF(cell.left + 4, cell.top, cell.right - 10, cell.bottom)
+                                                         : D2D1::RectF(cell.left + 10, cell.top, cell.right - 6, cell.bottom);
+                renderer_.Text(label, text, theme_.textDim, c == kColSize ? TextStyle::Right : TextStyle::Small);
                 // Vạch chia cột (kéo để đổi độ rộng).
                 const bool dividerHot = (hover_.pane == side && hover_.kind == HitKind::HeaderDivider &&
                                          hover_.index == static_cast<size_t>(c)) ||
@@ -878,7 +965,7 @@ void MainWindow::PaintPane(PaneSide side) {
     }
 
     // --- Danh sách ---
-    renderer_.Fill(D2D1::RectF(L.bounds.left, L.list.top - (L.mode == ViewMode::Details ? 0 : 4), L.bounds.right, L.list.bottom),
+    renderer_.Fill(D2D1::RectF(L.bounds.left, L.list.top - (L.header.bottom > L.header.top ? 0 : 4), L.bounds.right, L.list.bottom),
                    theme_.pane);
     if (tab) PaintItems(side, *tab);
 
@@ -888,7 +975,8 @@ void MainWindow::PaintPane(PaneSide side) {
         const DirectoryView& v = tab->view;
         size_t dirs = 0, files = 0;
         for (uint32_t i : v.order) (v.snapshot->entries[i].IsDirectory() ? dirs : files)++;
-        std::wstring s = CountText(dirs, L"folder") + L", " + CountText(files, L"file");
+        std::wstring s = IsThisPcTab(*tab) ? CountText(dirs, L"drive")
+                                           : CountText(dirs, L"folder") + L", " + CountText(files, L"file");
         if (!tab->selection.entries.empty()) {
             uint64_t bytes = 0;
             size_t selectedFiles = 0;
@@ -950,7 +1038,7 @@ void MainWindow::PaintPathBox(PaneSide side, const TabState& tab) {
 
 void MainWindow::PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip,
                                bool thumbnail) {
-    const Path path = tab.currentPath.Join(tab.view.snapshot->Name(e));
+    const Path path = win32::ChildPath(tab.currentPath, tab.view.snapshot->Name(e));
     const uint32_t px = Px(sizeDip);
     bool drawn = false;
     if (thumbnail && !e.IsDirectory() && HasVisualThumbnail(tab.view.snapshot->Name(e))) {
@@ -1010,18 +1098,39 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
             renderer_.FillRounded(bg, 4, theme_.hover);
         if (focused && paneActive && (!selected || sel.size() > 1)) renderer_.Stroke(bg, theme_.accent, 1.0f);
 
-        const std::wstring name = DisplayName(snap.Name(e), e.IsDirectory());
+        const std::wstring name = ItemLabel(tab, e);
         const D2D1_COLOR_F textColor = e.IsHidden() ? theme_.textDim : theme_.text;
+        if (L.drives) {
+            PaintDriveTile(tab, e, r, textColor);
+            continue;
+        }
         switch (L.mode) {
         case ViewMode::Details: {
-            const float iy = r.top + (L.itemH - kIcon) / 2;
-            PaintItemIcon(tab, e, D2D1::RectF(L.colLeft[0] + 4, iy, L.colLeft[0] + 4 + kIcon, iy + kIcon), kIcon, false);
-            renderer_.Text(name, D2D1::RectF(L.colLeft[0] + 26, r.top, L.colRight[0] - 6, r.bottom), textColor);
-            if (!e.IsDirectory())
-                renderer_.Text(FormatSize(e.size), D2D1::RectF(L.colLeft[1] + 4, r.top, L.colRight[1] - 10, r.bottom),
-                               theme_.textDim, TextStyle::Right);
-            renderer_.Text(FormatTime(e.modifiedTime), D2D1::RectF(L.colLeft[2] + 10, r.top, L.colRight[2] - 6, r.bottom),
-                           theme_.textDim, TextStyle::Small);
+            for (int c : L.cols) {
+                const float cl = L.colLeft[c], cr = L.colRight[c];
+                switch (c) {
+                case kColName: {
+                    const float iy = r.top + (L.itemH - kIcon) / 2;
+                    PaintItemIcon(tab, e, D2D1::RectF(cl + 4, iy, cl + 4 + kIcon, iy + kIcon), kIcon, false);
+                    renderer_.Text(name, D2D1::RectF(cl + 26, r.top, cr - 6, r.bottom), textColor);
+                    break;
+                }
+                case kColType:
+                    renderer_.Text(TypeName(tab, e), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom), theme_.textDim,
+                                   TextStyle::Small);
+                    break;
+                case kColSize:
+                    if (!e.IsDirectory())
+                        renderer_.Text(FormatSize(e.size), D2D1::RectF(cl + 4, r.top, cr - 10, r.bottom), theme_.textDim,
+                                       TextStyle::Right);
+                    break;
+                case kColModified:
+                    renderer_.Text(FormatTime(e.modifiedTime), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom),
+                                   theme_.textDim, TextStyle::Small);
+                    break;
+                default: break;
+                }
+            }
             break;
         }
         case ViewMode::List:
@@ -1044,6 +1153,29 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
     renderer_.PopClip();
 
     if (L.hasScroll) renderer_.FillRounded(L.scrollThumb, 3, theme_.scrollThumb);
+}
+
+// Ô ổ đĩa trong This PC (giống "Devices and drives" của Explorer): icon lớn, tên, thanh dung lượng, "x free of y".
+void MainWindow::PaintDriveTile(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& r, D2D1_COLOR_F textColor) {
+    const Path root = win32::ChildPath(tab.currentPath, tab.view.snapshot->Name(e));
+    const float iy = r.top + (r.bottom - r.top - kDriveIcon) / 2;
+    PaintItemIcon(tab, e, D2D1::RectF(r.left + 10, iy, r.left + 10 + kDriveIcon, iy + kDriveIcon), kDriveIcon, false);
+    const float tx = r.left + 60, tr = r.right - 12;
+    renderer_.Text(ItemLabel(tab, e), D2D1::RectF(tx, r.top + 6, tr, r.top + 28), textColor);
+    const DriveInfo* d = DriveFor(root);
+    if (d && d->ready && d->totalBytes > 0) {
+        const D2D1_RECT_F bar = D2D1::RectF(tx, r.top + 32, tr, r.top + 38);
+        const double used = 1.0 - static_cast<double>(d->freeBytes) / static_cast<double>(d->totalBytes);
+        renderer_.FillRounded(bar, 3, theme_.progressTrack);
+        D2D1_RECT_F fill = bar;
+        fill.right = bar.left + (bar.right - bar.left) * static_cast<float>(std::clamp(used, 0.0, 1.0));
+        renderer_.FillRounded(fill, 3, used > 0.9 ? theme_.error : theme_.accent);
+        renderer_.Text(FormatSize(d->freeBytes) + L" free of " + FormatSize(d->totalBytes),
+                       D2D1::RectF(tx, r.top + 40, tr, r.bottom - 2), theme_.textDim, TextStyle::Small);
+    } else {
+        renderer_.Text(d && !d->ready ? L"Not ready" : TypeName(tab, e), D2D1::RectF(tx, r.top + 32, tr, r.bottom - 6),
+                       theme_.textDim, TextStyle::Small);
+    }
 }
 
 void MainWindow::PaintPreview() {
@@ -1079,7 +1211,7 @@ void MainWindow::PaintPreview() {
     }
 
     const FileEntry& e = snap.entries[*entry];
-    const Path path = tab->currentPath.Join(snap.Name(e));
+    const Path path = win32::ChildPath(tab->currentPath, snap.Name(e));
     const float boxW = inner.right - inner.left;
     D2D1_RECT_F imageBox = D2D1::RectF(inner.left, inner.top, inner.right, inner.top + std::min(boxW, 240.0f));
     float metaTop = imageBox.bottom + 16;
@@ -1114,8 +1246,8 @@ void MainWindow::PaintPreview() {
     }
 
     // Thông tin.
-    renderer_.Text(win32::Widen(snap.Name(e)), D2D1::RectF(inner.left, metaTop, inner.right, metaTop + 40), theme_.text,
-                   TextStyle::BoldWrap);
+    renderer_.Text(IsThisPcTab(*tab) ? ItemLabel(*tab, e) : win32::Widen(snap.Name(e)),
+                   D2D1::RectF(inner.left, metaTop, inner.right, metaTop + 40), theme_.text, TextStyle::BoldWrap);
     float y = metaTop + 44;
     auto row = [&](const wchar_t* label, const std::wstring& value) {
         if (value.empty()) return;
@@ -1123,15 +1255,14 @@ void MainWindow::PaintPreview() {
         renderer_.Text(value, D2D1::RectF(inner.left + 84, y, inner.right, y + 20), theme_.text, TextStyle::Small);
         y += 22;
     };
-    std::wstring type = L"Folder";
-    if (!e.IsDirectory()) {
-        const std::wstring n = win32::Widen(snap.Name(e));
-        const size_t dot = n.rfind(L'.');
-        std::wstring ext = dot != std::wstring::npos && dot > 0 ? n.substr(dot + 1) : L"";
-        for (auto& c : ext) c = static_cast<wchar_t>(towupper(c));
-        type = ext.empty() ? L"File" : ext + L" File";
+    row(L"Type", TypeName(*tab, e));
+    if (IsThisPcTab(*tab)) {
+        if (const DriveInfo* d = DriveFor(path); d && d->ready) {
+            row(L"Free", FormatSize(d->freeBytes));
+            row(L"Total", FormatSize(d->totalBytes));
+        }
+        return;
     }
-    row(L"Type", type);
     if (!e.IsDirectory()) row(L"Size", FormatSize(e.size) + L" (" + CountText(static_cast<size_t>(e.size), L"byte") + L")");
     row(L"Modified", FormatTime(e.modifiedTime));
 }
@@ -1249,7 +1380,9 @@ Hit MainWindow::HitTest(float x, float y) const {
                 hit.kind = HitKind::SidebarSection;
                 hit.index = static_cast<size_t>(item.section);
             } else {
-                hit.kind = HitKind::Sidebar;
+                hit.kind = item.kind == SidebarItem::Kind::Recent && Contains(SidebarRemoveRect(row.rect), x, y)
+                               ? HitKind::SidebarRemove
+                               : HitKind::Sidebar;
                 hit.index = row.item;
             }
             return hit;
@@ -1299,14 +1432,14 @@ Hit MainWindow::HitTest(float x, float y) const {
             return hit;
         }
         if (L.mode == ViewMode::Details && Contains(L.header, x, y)) {
-            for (int c = 0; c < 3; ++c) {
+            for (int c : L.cols) {
                 if (std::fabs(x - L.colRight[c]) <= 4 && L.colRight[c] <= L.itemsRight + 4) {
                     hit.kind = HitKind::HeaderDivider;
                     hit.index = static_cast<size_t>(c);
                     return hit;
                 }
             }
-            for (int c = 0; c < 3; ++c) {
+            for (int c : L.cols) {
                 if (x >= L.colLeft[c] && x < L.colRight[c]) {
                     hit.kind = HitKind::Header;
                     hit.index = static_cast<size_t>(c);
@@ -1335,5 +1468,5 @@ Hit MainWindow::HitTest(float x, float y) const {
 
 // Dùng ở MainWindow.cpp (kéo đổi độ rộng cột).
 float MinColumnWidth(int column) {
-    return kMinColumn[std::clamp(column, 0, 2)];
+    return kMinColumn[std::clamp(column, 0, kColumnCount - 1)];
 }
