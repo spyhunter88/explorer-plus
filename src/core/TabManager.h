@@ -110,6 +110,11 @@ public:
     TabId NewTab(PaneSide side, const Path& path);
     bool  CanCloseTab(TabId id) const;   // false nếu là tab cuối cùng của panel
     bool  CloseTab(TabId id);
+    // Kéo-thả tab: chuyển tab tới khe `slot` (0..số tab) của panel `side`, tính theo danh sách TRƯỚC khi
+    // gỡ tab ra (cùng panel: khe ngay trước / sau chính nó = không đổi chỗ). Tab giữ nguyên lịch sử, vùng
+    // chọn, lần liệt kê đang chạy; được kích hoạt và panel đích thành panel đang hoạt động.
+    // false nếu không tìm thấy tab, hoặc tab là tab cuối của panel nguồn mà đích là panel khác.
+    bool  MoveTab(TabId id, PaneSide side, size_t slot);
 
     // Xử lý khi thư mục đang mở bị mất (TabState::lost). Trả về false nếu lựa chọn không khả dụng.
     bool ResolveLostDirectory(TabId id, LostDirectoryAction action);

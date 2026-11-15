@@ -1,6 +1,8 @@
 #include "SettingsDialog.h"
 
+#include <commctrl.h>
 #include <shlobj.h>
+#include <uxtheme.h>
 
 #include <vector>
 
@@ -45,7 +47,14 @@ enum : WORD {
     kIdRecentFolders,
     kIdMenuCompact,
     kIdMenuClassic,
+    kIdTabs,
+    kIdFirstLabel = 1000,   // nhãn / ghi chú: mỗi cái một id để ẩn / hiện theo trang
 };
+
+// Các trang (tab) của hộp thoại.
+constexpr const wchar_t* kPageNames[] = {L"General", L"Windows integration", L"View", L"Recent"};
+constexpr int kPageCount = 4;
+int g_lastPage = 0;   // mở lại đúng trang lần trước (trong phiên)
 
 // Khoá chứa verb mặc định khi mở thư mục / ổ đĩa.
 constexpr const wchar_t* kDefaultVerbKeys[] = {L"Software\\Classes\\Directory\\shell",
@@ -130,8 +139,15 @@ void NotifyShell() {
 }
 
 struct DialogContext {
-    SettingsValues* values;
+    SettingsValues*                    values;
+    std::vector<std::pair<WORD, int>>  pages;   // id điều khiển → trang
 };
+
+void ShowPage(HWND dlg, const DialogContext& ctx, int page) {
+    for (const auto& [id, p] : ctx.pages)
+        if (HWND h = GetDlgItem(dlg, id)) ShowWindow(h, p == page ? SW_SHOW : SW_HIDE);
+    g_lastPage = page;
+}
 
 void SyncIntegration(HWND dlg) {
     const WinEStatus s = QueryWinE();
@@ -181,6 +197,18 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowPos(dlg, nullptr, o.left + ((o.right - o.left) - w) / 2, o.top + ((o.bottom - o.top) - h) / 2, 0,
                          0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        // Nền hộp thoại theo màu trang của thẻ tab (theme), để nhãn / ô chọn không thành dải màu khác.
+        EnableThemeDialogTexture(dlg, ETDT_ENABLETAB);
+        if (HWND tabs = GetDlgItem(dlg, kIdTabs)) {
+            for (int i = 0; i < kPageCount; ++i) {
+                TCITEMW item{};
+                item.mask = TCIF_TEXT;
+                item.pszText = const_cast<wchar_t*>(kPageNames[i]);
+                SendMessageW(tabs, TCM_INSERTITEMW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&item));
+            }
+            SendMessageW(tabs, TCM_SETCURSEL, static_cast<WPARAM>(g_lastPage), 0);
+        }
+        ShowPage(dlg, *ctx, g_lastPage);
         CheckDlgButton(dlg, kIdConfirmTrash, ctx->values->confirmTrash ? BST_CHECKED : BST_UNCHECKED);
         CheckRadioButton(dlg, kIdDialogsOwn, kIdDialogsWindows,
                          ctx->values->windowsFileDialogs ? kIdDialogsWindows : kIdDialogsOwn);
@@ -193,6 +221,14 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         CheckRadioButton(dlg, kIdMenuCompact, kIdMenuClassic, ctx->values->compactMenu ? kIdMenuCompact : kIdMenuClassic);
         SyncIntegration(dlg);
         return TRUE;
+    case WM_NOTIFY: {
+        const auto* nm = reinterpret_cast<const NMHDR*>(lp);
+        if (ctx && nm->idFrom == kIdTabs && nm->code == TCN_SELCHANGE) {
+            ShowPage(dlg, *ctx, static_cast<int>(SendMessageW(nm->hwndFrom, TCM_GETCURSEL, 0, 0)));
+            return TRUE;
+        }
+        return FALSE;
+    }
     case WM_COMMAND: {
         const WORD id = LOWORD(wp);
         std::wstring error;
@@ -351,69 +387,91 @@ bool SetDefaultFileManager(bool on, std::wstring& error) {
 // ---------------------------------------------------------------------------
 
 void ShowSettingsDialog(HWND owner, SettingsValues& values) {
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES};
+    InitCommonControlsEx(&icc);
     constexpr DWORD kCheck = BS_AUTOCHECKBOX | WS_TABSTOP;
     constexpr DWORD kNote = SS_LEFT | SS_NOPREFIX;
-    DialogTemplate t(L"Settings", 600, 352);
-    // --- Cột trái: tích hợp Windows, thao tác file ---
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 6, 286, 150, 0xFFFF, L"Windows integration");
-    t.Add(DialogTemplate::kButton, kCheck, 16, 20, 270, 10, kIdWinE, L"Win+E opens Dual File Manager instead of Explorer");
-    t.Add(DialogTemplate::kStatic, kNote, 28, 33, 258, 26, kIdWinEStatus, L"");
-    t.Add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, 28, 61, 110, 14, kIdWinERestore,
-          L"Restore Win+E to Explorer");
-    t.Add(DialogTemplate::kButton, kCheck, 16, 84, 270, 10, kIdMenu,
-          L"Add \"Open with Dual File Manager\" to the folder right-click menu");
-    t.Add(DialogTemplate::kButton, kCheck, 16, 98, 270, 10, kIdReplaceDefault,
-          L"Replace default: open folders and drives with Dual File Manager");
-    t.Add(DialogTemplate::kStatic, kNote, 28, 110, 258, 18, 0xFFFF,
-          L"Double-clicking a folder on the Desktop or in Explorer opens it here. Untick to give it back to Explorer.");
-    t.Add(DialogTemplate::kStatic, kNote, 16, 130, 270, 24, 0xFFFF,
-          L"Applied immediately, for the current Windows account only (no administrator rights needed). "
-          L"If you move the app to another folder, turn these options on again.");
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 162, 286, 108, 0xFFFF, L"File operations");
-    t.Add(DialogTemplate::kStatic, kNote, 16, 176, 270, 10, 0xFFFF, L"Copy, move and delete using:");
-    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 16, 188, 270, 10, kIdDialogsOwn,
-          L"Dual File Manager dialogs (recommended)");
-    t.Add(DialogTemplate::kStatic, kNote, 28, 199, 258, 18, 0xFFFF,
-          L"Progress inside the window with pause and queue; name clashes compare both files side by side.");
-    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, 16, 219, 270, 10, kIdDialogsWindows,
-          L"Windows dialogs (the same as File Explorer)");
-    t.Add(DialogTemplate::kStatic, kNote, 28, 230, 258, 18, 0xFFFF,
-          L"Can be undone with Ctrl+Z in File Explorer; asks for administrator rights when needed.");
-    t.Add(DialogTemplate::kButton, kCheck | WS_GROUP, 16, 254, 270, 10, kIdConfirmTrash,
-          L"Ask before moving files to the Recycle Bin (Del)");
-    // --- Cột phải: cột danh sách, "Gần đây" ---
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 300, 6, 293, 58, 0xFFFF, L"Columns (Details view)");
-    t.Add(DialogTemplate::kButton, kCheck | WS_GROUP, 309, 20, 90, 10, kIdColType, L"Type");
-    t.Add(DialogTemplate::kButton, kCheck, 400, 20, 90, 10, kIdColSize, L"Size");
-    t.Add(DialogTemplate::kButton, kCheck, 491, 20, 98, 10, kIdColModified, L"Date modified");
-    t.Add(DialogTemplate::kStatic, kNote, 309, 34, 278, 26, 0xFFFF,
-          L"Name is always shown. Right-click a column header to show, hide or reorder columns; drag its edge to "
-          L"resize.");
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 300, 70, 293, 200, 0xFFFF, L"Recent (sidebar)");
-    t.Add(DialogTemplate::kStatic, kNote, 309, 84, 278, 10, 0xFFFF,
-          L"Never show items inside these folders (one path per line):");
-    t.Add(DialogTemplate::kEdit, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
-          309, 96, 278, 70, kIdRecentPaths, L"");
-    t.Add(DialogTemplate::kStatic, kNote, 309, 172, 278, 10, 0xFFFF,
-          L"Never show files of these types (for example: .tmp; .log; .ini):");
-    t.Add(DialogTemplate::kEdit, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 309, 184, 278, 13, kIdRecentTypes, L"");
-    t.Add(DialogTemplate::kButton, kCheck, 309, 204, 278, 10, kIdRecentFolders, L"Don't show folders in Recent");
-    t.Add(DialogTemplate::kStatic, kNote, 309, 220, 278, 44, 0xFFFF,
-          L"Hover a Recent item and click × to hide just that item. Recent comes from Windows' own list "
-          L"(the same as File Explorer); hiding only affects this app.");
-    // --- Hàng dưới: kiểu menu chuột phải ---
-    t.Add(DialogTemplate::kButton, BS_GROUPBOX, 7, 276, 586, 52, 0xFFFF, L"Right-click menu");
-    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 16, 290, 270, 10, kIdMenuCompact,
-          L"Compact, like Windows 11 (recommended)");
-    t.Add(DialogTemplate::kStatic, kNote, 28, 301, 258, 24, 0xFFFF,
-          L"Common commands with an icon row for Cut, Copy, Rename, Share, Delete. "
-          L"\"Show more options\" or Shift+right-click opens the full menu.");
-    t.Add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, 309, 290, 278, 10, kIdMenuClassic,
-          L"Classic: every File Explorer command");
-    t.Add(DialogTemplate::kStatic, kNote, 321, 301, 266, 24, 0xFFFF,
-          L"The full menu of File Explorer, including commands added by other apps (7-Zip, Git...).");
-    t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, 533, 333, 60, 14, IDOK, L"Close");
+    constexpr short kW = 340, kH = 262;
+    DialogContext ctx{&values, {}};
+    WORD nextLabel = kIdFirstLabel;
+    DialogTemplate t(L"Settings", kW, kH);
+    // Thẻ tab đứng trước (dưới cùng trong thứ tự z) để các điều khiển của trang vẽ đè lên.
+    t.Add(WC_TABCONTROLW, WS_TABSTOP | WS_CLIPSIBLINGS, 7, 7, kW - 14, kH - 36, kIdTabs, L"");
+    int page = 0;
+    // Thêm điều khiển vào trang hiện tại; id 0xFFFF → id riêng cho nhãn.
+    auto add = [&](WORD cls, DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* text) {
+        if (id == 0xFFFF) id = nextLabel++;
+        t.Add(cls, style, x, y, cx, cy, id, text);
+        ctx.pages.emplace_back(id, page);
+    };
+    constexpr short L = 18, W = kW - 36;   // lề trái và độ rộng nội dung trong thẻ
 
-    DialogContext ctx{&values};
+    // --- General ---
+    page = 0;
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF, L"Copy, move and delete using:");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, L, 42, W, 10, kIdDialogsOwn,
+        L"Dual File Manager dialogs (recommended)");
+    add(DialogTemplate::kStatic, kNote, L + 12, 53, W - 12, 18, 0xFFFF,
+        L"Progress inside the window with pause and queue; name clashes compare both files side by side.");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, L, 73, W, 10, kIdDialogsWindows,
+        L"Windows dialogs (the same as File Explorer)");
+    add(DialogTemplate::kStatic, kNote, L + 12, 84, W - 12, 18, 0xFFFF,
+        L"Can be undone with Ctrl+Z in File Explorer; asks for administrator rights when needed.");
+    add(DialogTemplate::kButton, kCheck | WS_GROUP, L, 106, W, 10, kIdConfirmTrash,
+        L"Ask before moving files to the Recycle Bin (Del)");
+    add(DialogTemplate::kStatic, kNote, L, 128, W, 10, 0xFFFF, L"Right-click menu:");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, L, 140, W, 10, kIdMenuCompact,
+        L"Compact, like Windows 11 (recommended)");
+    add(DialogTemplate::kStatic, kNote, L + 12, 151, W - 12, 18, 0xFFFF,
+        L"Common commands with an icon row for Cut, Copy, Rename, Share, Delete. "
+        L"\"Show more options\" or Shift+right-click opens the full menu.");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, L, 171, W, 10, kIdMenuClassic,
+        L"Classic: every File Explorer command");
+    add(DialogTemplate::kStatic, kNote, L + 12, 182, W - 12, 18, 0xFFFF,
+        L"The full menu of File Explorer, including commands added by other apps (7-Zip, Git...).");
+
+    // --- Windows integration ---
+    page = 1;
+    add(DialogTemplate::kButton, kCheck, L, 30, W, 10, kIdWinE, L"Win+E opens Dual File Manager instead of Explorer");
+    add(DialogTemplate::kStatic, kNote, L + 12, 43, W - 12, 26, kIdWinEStatus, L"");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + 12, 71, 110, 14, kIdWinERestore,
+        L"Restore Win+E to Explorer");
+    add(DialogTemplate::kButton, kCheck, L, 96, W, 10, kIdMenu,
+        L"Add \"Open with Dual File Manager\" to the folder right-click menu");
+    add(DialogTemplate::kButton, kCheck, L, 112, W, 10, kIdReplaceDefault,
+        L"Replace default: open folders and drives with Dual File Manager");
+    add(DialogTemplate::kStatic, kNote, L + 12, 124, W - 12, 18, 0xFFFF,
+        L"Double-clicking a folder on the Desktop or in Explorer opens it here. Untick to give it back to Explorer.");
+    add(DialogTemplate::kStatic, kNote, L, 150, W, 26, 0xFFFF,
+        L"Applied immediately, for the current Windows account only (no administrator rights needed). "
+        L"If you move the app to another folder, turn these options on again.");
+
+    // --- View ---
+    page = 2;
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF, L"Columns in the Details view (Name is always shown):");
+    add(DialogTemplate::kButton, kCheck | WS_GROUP, L, 44, W, 10, kIdColType, L"Type");
+    add(DialogTemplate::kButton, kCheck, L, 58, W, 10, kIdColSize, L"Size");
+    add(DialogTemplate::kButton, kCheck, L, 72, W, 10, kIdColModified, L"Date modified");
+    add(DialogTemplate::kStatic, kNote, L, 92, W, 26, 0xFFFF,
+        L"Right-click a column header to show, hide or reorder columns; drag its edge to resize, "
+        L"double-click the edge to fit.");
+
+    // --- Recent ---
+    page = 3;
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF,
+        L"Never show items inside these folders (one path per line):");
+    add(DialogTemplate::kEdit, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+        L, 42, W, 70, kIdRecentPaths, L"");
+    add(DialogTemplate::kStatic, kNote, L, 118, W, 10, 0xFFFF,
+        L"Never show files of these types (for example: .tmp; .log; .ini):");
+    add(DialogTemplate::kEdit, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, L, 130, W, 13, kIdRecentTypes, L"");
+    add(DialogTemplate::kButton, kCheck, L, 150, W, 10, kIdRecentFolders, L"Don't show folders in Recent");
+    add(DialogTemplate::kStatic, kNote, L, 166, W, 34, 0xFFFF,
+        L"Hover a Recent item and click × to hide just that item. Recent comes from Windows' own list "
+        L"(the same as File Explorer); hiding only affects this app.");
+
+    // Ngoài thẻ: nút đóng (không thuộc trang nào).
+    t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, kW - 67, kH - 21, 60, 14, IDOK, L"Close");
+
     DialogBoxIndirectParamW(GetModuleHandleW(nullptr), t.Get(), owner, DialogProc, reinterpret_cast<LPARAM>(&ctx));
 }

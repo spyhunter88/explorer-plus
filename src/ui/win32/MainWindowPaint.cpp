@@ -797,6 +797,15 @@ void MainWindow::PaintTabs(PaneSide side) {
     }
     if (hover_.kind == HitKind::NewTab && hover_.pane == side) renderer_.FillRounded(L.newTab, 4, theme_.hover);
     renderer_.Text(Glyph::Add, L.newTab, theme_.textDim, TextStyle::Icon);
+    // Đang kéo tab: vạch chèn ở khe sẽ thả.
+    if (tabDropMark_ && tabDropMark_->pane == side) {
+        const size_t slot = tabDropMark_->slot;
+        const float x = slot < L.tabRects.size() ? L.tabRects[slot].rect.left - 1
+                      : L.tabRects.empty()       ? L.tabStrip.left + 2
+                                                 : L.tabRects.back().rect.right + 1;
+        renderer_.FillRounded(D2D1::RectF(x - 1.5f, L.tabStrip.top + 8, x + 1.5f, L.tabStrip.bottom - 4), 1.5f,
+                              theme_.accent);
+    }
     renderer_.PopClip();
 }
 

@@ -107,6 +107,29 @@ bool TabManager::CloseTab(TabId id) {
     return true;
 }
 
+bool TabManager::MoveTab(TabId id, PaneSide side, size_t slot) {
+    const auto loc = Locate(id);
+    if (!loc) return false;
+    PaneState& src = state_.Pane(loc->side);
+    if (loc->side != side && src.tabs.size() == 1) return false;   // panel không được rỗng
+
+    // Callback liệt kê / watcher tìm tab theo id nên di chuyển TabState giữa các vector là an toàn.
+    TabState tab = std::move(src.tabs[loc->index]);
+    src.tabs.erase(src.tabs.begin() + static_cast<std::ptrdiff_t>(loc->index));
+    if (loc->side == side) {
+        if (slot > loc->index) --slot;   // khe tính trước khi gỡ tab
+    } else if (src.activeTab > loc->index || src.activeTab >= src.tabs.size()) {
+        --src.activeTab;
+    }
+    PaneState& dst = state_.Pane(side);
+    slot = std::min(slot, dst.tabs.size());
+    dst.tabs.insert(dst.tabs.begin() + static_cast<std::ptrdiff_t>(slot), std::move(tab));
+    dst.activeTab = slot;
+    state_.activePane = side;
+    host_.RequestRender();
+    return true;
+}
+
 void TabManager::ActivateTab(TabId id) {
     auto loc = Locate(id);
     if (!loc) return;

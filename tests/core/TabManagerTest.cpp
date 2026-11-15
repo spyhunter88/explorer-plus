@@ -326,6 +326,44 @@ TEST(Tabs_CloseAndActivate) {
     CHECK(f.Rows(second) == (Rows_t{"inner.txt"}));
 }
 
+TEST(Tabs_MoveTabReordersAndCrossesPanes) {
+    Fixture f;
+    const TabId a = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    const TabId b = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));
+    const TabId c = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    auto order = [&](PaneSide side) {
+        std::vector<TabId> ids;
+        for (const auto& t : f.tabs->State().Pane(side).tabs) ids.push_back(t.id);
+        return ids;
+    };
+
+    // Cùng panel: khe tính trước khi gỡ tab ra.
+    CHECK(f.tabs->MoveTab(a, PaneSide::Left, 3));   // a ra cuối
+    CHECK(order(PaneSide::Left) == (std::vector<TabId>{b, c, a}));
+    CHECK(f.tabs->State().Pane(PaneSide::Left).activeTab == 2);
+    CHECK(f.tabs->MoveTab(a, PaneSide::Left, 0));   // a về đầu
+    CHECK(order(PaneSide::Left) == (std::vector<TabId>{a, b, c}));
+    CHECK(f.tabs->MoveTab(b, PaneSide::Left, 2));   // khe ngay sau chính nó: không đổi
+    CHECK(order(PaneSide::Left) == (std::vector<TabId>{a, b, c}));
+
+    // Sang panel khác: giữ tab (cùng id, lịch sử), panel đích thành panel đang hoạt động.
+    const TabId r = f.tabs->NewTab(PaneSide::Right, Path("/a"));
+    f.tabs->ActivateTab(c);
+    CHECK(f.tabs->MoveTab(b, PaneSide::Right, 0));
+    CHECK(order(PaneSide::Left) == (std::vector<TabId>{a, c}));
+    CHECK(order(PaneSide::Right) == (std::vector<TabId>{b, r}));
+    CHECK(f.tabs->State().Pane(PaneSide::Left).activeTab == 1);   // vẫn là c
+    CHECK(f.tabs->State().Pane(PaneSide::Right).activeTab == 0);
+    CHECK(f.tabs->State().activePane == PaneSide::Right);
+    REQUIRE(f.WaitIdle(b));
+    CHECK(f.Rows(b) == (Rows_t{"inner.txt"}));   // lần liệt kê đang chạy vẫn về đúng tab
+
+    // Không được làm rỗng một panel.
+    CHECK(f.tabs->MoveTab(a, PaneSide::Right, 0));
+    CHECK(!f.tabs->MoveTab(c, PaneSide::Right, 0));
+    CHECK(!f.tabs->MoveTab(12345, PaneSide::Left, 0));
+}
+
 TEST(Tabs_DeletedDirectoryOffersGoToParent) {
     Fixture f;
     const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));

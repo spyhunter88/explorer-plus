@@ -179,9 +179,11 @@ MainWindow::~MainWindow() {
     if (editFont_) DeleteObject(editFont_);
 }
 
-bool MainWindow::Create(int showCmd, std::vector<Path> openPaths) {
+bool MainWindow::Create(int showCmd, std::vector<Path> openPaths, bool freshWindow, std::optional<RECT> placeAt) {
     showCmd_ = showCmd;
     initialPaths_ = std::move(openPaths);
+    freshWindow_ = freshWindow;
+    placeAt_ = placeAt;
     session_ = LoadSession(env_.UserDataDirectory().Join("session.txt"));
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -206,7 +208,12 @@ bool MainWindow::Create(int showCmd, std::vector<Path> openPaths) {
     // Áp dụng WM_NCCALCSIZE (bỏ thanh tiêu đề chuẩn) ngay lập tức.
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
 
-    if (session_.placement) {
+    if (placeAt_) {   // cửa sổ tách ra từ tab: đặt tại chỗ thả
+        const RECT& r = *placeAt_;
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        ShowWindow(hwnd_, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd_);
+    } else if (session_.placement) {
         WINDOWPLACEMENT wp = *session_.placement;
         wp.length = sizeof(wp);
         if (showCmd_ == SW_SHOWMINIMIZED || showCmd_ == SW_MINIMIZE) wp.showCmd = static_cast<UINT>(showCmd_);
@@ -265,8 +272,9 @@ void MainWindow::OnCreated() {
     if (session_.sidebarCollapsed) sidebarCollapsed_ = *session_.sidebarCollapsed & ((1u << kSectionCount) - 1);
     pinned_ = session_.pinned;
 
+    if (freshWindow_) dualPane_ = false;   // cửa sổ tách ra: một panel, chỉ các tab được truyền vào
     std::optional<TabId> active[2];
-    for (const SessionTab& t : session_.tabs) {
+    for (const SessionTab& t : freshWindow_ ? std::vector<SessionTab>{} : session_.tabs) {
         const TabId id = tabs_->NewTab(t.side, t.path);
         if (showHidden_) {
             FilterSpec f;
@@ -276,7 +284,8 @@ void MainWindow::OnCreated() {
         if (t.active) active[static_cast<int>(t.side)] = id;
     }
     const Path home = env_.HomeDirectory();
-    if (tabs_->State().Pane(PaneSide::Left).tabs.empty()) NewTab(PaneSide::Left, home, false);
+    // Thư mục Home chỉ khi không có tab nào khác sẽ mở (cửa sổ tách ra từ tab chỉ có đúng tab đó).
+    if (tabs_->State().Pane(PaneSide::Left).tabs.empty() && initialPaths_.empty()) NewTab(PaneSide::Left, home, false);
     if (dualPane_ && tabs_->State().Pane(PaneSide::Right).tabs.empty()) NewTab(PaneSide::Right, home, false);
     for (int s = 0; s < 2; ++s)
         if (active[s]) tabs_->ActivateTab(*active[s]);
@@ -295,6 +304,8 @@ void MainWindow::OnCreated() {
     cb.drop = [this](POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths) {
         return OnDrop(pt, keys, allowed, paths);
     };
+    cb.overTab = [this](POINTL pt, const TabDragInfo& tab) { return OnTabDragOver(pt, tab); };
+    cb.dropTab = [this](POINTL pt, const TabDragInfo& tab) { return OnTabDrop(pt, tab); };
     dropTarget_ = new DropTarget(hwnd_, std::move(cb));
     if (FAILED(RegisterDragDrop(hwnd_, dropTarget_))) {
         dropTarget_->Release();
@@ -1067,6 +1078,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     switch (hit.kind) {
     case HitKind::Tab:
         tabs_->ActivateTab(hit.id);
+        tabDragCandidate_ = TabDragCandidate{hit.id, hit.pane, x, y};   // kéo để đổi chỗ / tách cửa sổ
         break;
     case HitKind::TabClose:
         CloseTab(hit.id);
@@ -1215,6 +1227,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
 }
 
 void MainWindow::OnLButtonUp() {
+    tabDragCandidate_.reset();
     if (dragCandidate_) {
         const DragCandidate c = *dragCandidate_;
         dragCandidate_.reset();
@@ -1256,6 +1269,18 @@ void MainWindow::OnMouseMove(float x, float y) {
         previewWidth_ = PreviewWidthFor(static_cast<float>(rc.right) / Scale());   // kẹp ngay để kéo ngược lại không bị trễ
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
+    }
+    if (tabDragCandidate_) {
+        if (!KeyDown(VK_LBUTTON)) {
+            tabDragCandidate_.reset();
+        } else {
+            const float dx = static_cast<float>(GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) / Scale();
+            const float dy = static_cast<float>(GetSystemMetricsForDpi(SM_CYDRAG, dpi_)) / Scale();
+            if (std::fabs(x - tabDragCandidate_->x) > dx * 2 || std::fabs(y - tabDragCandidate_->y) > dy * 2) {
+                BeginTabDrag();
+                return;
+            }
+        }
     }
     if (dragCandidate_) {
         if (!KeyDown(VK_LBUTTON)) {
@@ -1328,6 +1353,10 @@ void MainWindow::OnRButtonUp(float x, float y) {
     case HitKind::CrumbOverflow:
         ActivatePane(hit.pane);
         ShowPathMenu(hit.pane, pt);
+        return;
+    case HitKind::Tab:
+    case HitKind::TabClose:
+        ShowTabMenu(hit.id, hit.pane, pt);
         return;
     case HitKind::NavBack:
     case HitKind::NavForward: {
@@ -2163,6 +2192,10 @@ void MainWindow::SpringLoad(const Hit& hit) {
 
 void MainWindow::OnDragLeave() {
     springHit_ = Hit{};
+    if (tabDropMark_) {
+        tabDropMark_.reset();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     if (dropHover_) {
         dropHover_.reset();
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2190,6 +2223,298 @@ DWORD MainWindow::OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector
     if (effect == DROPEFFECT_COPY) SubmitJob(JobType::Copy, paths, dest->dir);
     else if (effect == DROPEFFECT_MOVE) SubmitJob(JobType::Move, paths, dest->dir);
     return effect;
+}
+
+// ---------------------------------------------------------------------------
+// Kéo tab: đổi chỗ, sang panel kia, gộp sang cửa sổ khác, tách ra cửa sổ mới
+// ---------------------------------------------------------------------------
+
+// Khe chèn tab tại (x, y): trên thanh tab của một panel → khe gần nhất; trong thân panel → cuối panel đó.
+std::optional<MainWindow::TabDropMark> MainWindow::TabDropAt(float x, float y) const {
+    auto inside = [](const D2D1_RECT_F& r, float px, float py) {
+        return px >= r.left && px < r.right && py >= r.top && py < r.bottom;
+    };
+    for (int s = 0; s < 2; ++s) {
+        const PaneLayout& L = layout_[s];
+        if (!L.visible) continue;
+        const D2D1_RECT_F strip = D2D1::RectF(L.tabStrip.left, L.tabStrip.top, std::max(L.tabStrip.right, L.newTab.right),
+                                              L.tabStrip.bottom);
+        if (!inside(strip, x, y)) continue;
+        size_t slot = L.tabRects.size();
+        for (size_t i = 0; i < L.tabRects.size(); ++i) {
+            const auto& r = L.tabRects[i].rect;
+            if (x < (r.left + r.right) / 2) {
+                slot = i;
+                break;
+            }
+        }
+        return TabDropMark{static_cast<PaneSide>(s), slot};
+    }
+    for (int s = 0; s < 2; ++s) {
+        const PaneLayout& L = layout_[s];
+        if (L.visible && inside(L.bounds, x, y)) return TabDropMark{static_cast<PaneSide>(s), L.tabRects.size()};
+    }
+    return std::nullopt;
+}
+
+DWORD MainWindow::OnTabDragOver(POINTL pt, const TabDragInfo& tab) {
+    (void)tab;
+    if (!tabs_) return DROPEFFECT_NONE;
+    POINT p{pt.x, pt.y};
+    ScreenToClient(hwnd_, &p);
+    if (hover_.kind != HitKind::None) SetHover(Hit{});
+    ComputeLayout();
+    const auto mark = TabDropAt(static_cast<float>(p.x) / Scale(), static_cast<float>(p.y) / Scale());
+    if (mark != tabDropMark_) {
+        tabDropMark_ = mark;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    return mark ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
+}
+
+DWORD MainWindow::OnTabDrop(POINTL pt, const TabDragInfo& tab) {
+    if (!tabs_) return DROPEFFECT_NONE;
+    POINT p{pt.x, pt.y};
+    ScreenToClient(hwnd_, &p);
+    ComputeLayout();
+    const auto mark = TabDropAt(static_cast<float>(p.x) / Scale(), static_cast<float>(p.y) / Scale());
+    tabDropMark_.reset();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (!mark) return DROPEFFECT_NONE;
+    edit_.Cancel();
+    const bool local = tab.pid == GetCurrentProcessId() && tab.hwnd == reinterpret_cast<uint64_t>(hwnd_);
+    if (local) {
+        // Cùng cửa sổ: giữ nguyên tab (lịch sử, vùng chọn). Panel nguồn không được rỗng (MoveTab từ chối).
+        tabs_->MoveTab(tab.tabId, mark->pane, mark->slot);
+        tabDropLocal_ = true;
+        return DROPEFFECT_MOVE;
+    }
+    // Từ cửa sổ khác: mở tab mới ở khe được chọn; cửa sổ nguồn tự đóng tab khi nhận MOVE.
+    const TabId id = tabs_->NewTab(mark->pane, tab.path);
+    if (showHidden_) {
+        FilterSpec f;
+        f.showHidden = true;
+        tabs_->SetFilter(id, f);
+    }
+    tabs_->MoveTab(id, mark->pane, mark->slot);
+    SetForegroundWindow(hwnd_);
+    return DROPEFFECT_MOVE;
+}
+
+// Ảnh kéo: hình chữ nhật bo góc nhỏ với icon thư mục giả lập và tên tab (GDI, 32bpp, alpha đầy đủ).
+HBITMAP MainWindow::MakeTabDragImage(const std::wstring& title, SIZE& size) const {
+    const int w = static_cast<int>(Px(220)), h = static_cast<int>(Px(34));
+    size = SIZE{w, h};
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;   // từ trên xuống
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (!bmp || !bits) return nullptr;
+    auto colorRef = [](const D2D1_COLOR_F& c) {
+        return RGB(static_cast<int>(c.r * 255), static_cast<int>(c.g * 255), static_cast<int>(c.b * 255));
+    };
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ oldBmp = SelectObject(dc, bmp);
+    HBRUSH fill = CreateSolidBrush(colorRef(theme_.pane));
+    HPEN pen = CreatePen(PS_SOLID, 1, colorRef(theme_.accent));
+    HGDIOBJ oldBrush = SelectObject(dc, fill), oldPen = SelectObject(dc, pen);
+    Rectangle(dc, 0, 0, w, h);
+    // Biểu tượng thư mục đơn giản (màu vàng của Explorer).
+    HBRUSH folder = CreateSolidBrush(RGB(0xF2, 0xC2, 0x4F));
+    const int fs = static_cast<int>(Px(16)), fx = static_cast<int>(Px(10)), fy = (h - fs) / 2;
+    RECT fr{fx, fy + fs / 6, fx + fs, fy + fs};
+    FillRect(dc, &fr, folder);
+    DeleteObject(folder);
+    HGDIOBJ oldFont = SelectObject(dc, editFont_);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, colorRef(theme_.text));
+    RECT tr{fx + fs + static_cast<int>(Px(8)), 0, w - static_cast<int>(Px(8)), h};
+    DrawTextW(dc, title.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBmp);
+    DeleteObject(fill);
+    DeleteObject(pen);
+    DeleteDC(dc);
+    GdiFlush();
+    // GDI không ghi alpha: đặt đục hoàn toàn (màu đã là premultiplied với alpha = 255).
+    auto* px = static_cast<uint32_t*>(bits);
+    for (int i = 0; i < w * h; ++i) px[i] |= 0xFF000000u;
+    return bmp;
+}
+
+void MainWindow::BeginTabDrag() {
+    const TabDragCandidate c = *tabDragCandidate_;
+    tabDragCandidate_.reset();
+    const TabState* t = tabs_->FindTab(c.id);
+    if (!t) return;
+    const Path path = t->currentPath.Empty() && t->pendingNav ? t->pendingNav->path : t->currentPath;
+    if (path.Empty()) return;
+    edit_.Cancel();
+    SetHover(Hit{});
+    SIZE size{};
+    HBITMAP image = MakeTabDragImage(TabTitle(path), size);
+    const POINT grab{static_cast<LONG>(Px(24)), size.cy / 2};
+    const TabDragInfo info{GetCurrentProcessId(), reinterpret_cast<uint64_t>(hwnd_), c.id, path};
+    tabDropLocal_ = false;
+    DWORD effect = DROPEFFECT_NONE;
+    const HRESULT hr = StartTabDrag(hwnd_, info, image, size, grab, &effect);
+    tabDropMark_.reset();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hr == DRAGDROP_S_CANCEL || tabDropLocal_ || !tabs_->FindTab(c.id)) return;
+    if (effect & DROPEFFECT_MOVE) {   // cửa sổ khác đã mở tab này: đóng ở đây
+        CloseTransferredTab(c.id);
+        return;
+    }
+    // Không nơi nào nhận: thả lên cửa sổ khác của app (ngoài vùng tab) thì thôi, ngược lại tách cửa sổ mới.
+    POINT cursor;
+    GetCursorPos(&cursor);
+    HWND under = GetAncestor(WindowFromPoint(cursor), GA_ROOT);
+    wchar_t cls[96] = {};
+    if (under && GetClassNameW(under, cls, ARRAYSIZE(cls)) && wcscmp(cls, kClassName) == 0) return;
+    MoveTabToNewWindow(c.id, cursor);
+}
+
+// Tách tab ra cửa sổ mới (tiến trình mới) tại `screenAt` (hoặc lệch so với cửa sổ này), rồi đóng tab ở đây.
+void MainWindow::MoveTabToNewWindow(TabId id, std::optional<POINT> screenAt) {
+    const TabState* t = tabs_->FindTab(id);
+    if (!t) return;
+    const size_t total = tabs_->State().Pane(PaneSide::Left).tabs.size() +
+                         (dualPane_ ? tabs_->State().Pane(PaneSide::Right).tabs.size() : 0);
+    if (total <= 1) return;   // tab duy nhất của cửa sổ: không có gì để tách
+    const Path path = t->currentPath.Empty() && t->pendingNav ? t->pendingNav->path : t->currentPath;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    GetWindowPlacement(hwnd_, &wp);
+    const int w = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+    const int h = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+    RECT r;
+    if (screenAt) {   // con trỏ nằm trên tab của cửa sổ mới, như trình duyệt
+        const int left = screenAt->x - static_cast<int>(Px(120)), top = screenAt->y - static_cast<int>(Px(20));
+        r = RECT{left, top, left + w, top + h};
+    } else {
+        RECT cur;
+        GetWindowRect(hwnd_, &cur);
+        r = RECT{cur.left + 40, cur.top + 40, cur.left + 40 + w, cur.top + 40 + h};
+    }
+    if (!SpawnWindow(path, r)) {
+        ShowError(L"Couldn't open a new window", L"Windows couldn't start another copy of the app.");
+        return;
+    }
+    CloseTransferredTab(id);
+}
+
+// Tab cuối của panel trái mà panel phải còn tab: đưa một tab bên phải sang trái trước (đóng tab cuối của
+// panel trái sẽ đóng cả cửa sổ). Các trường hợp khác giống CloseTab.
+void MainWindow::CloseTransferredTab(TabId id) {
+    const PaneState& left = tabs_->State().Pane(PaneSide::Left);
+    const PaneState& right = tabs_->State().Pane(PaneSide::Right);
+    if (left.tabs.size() == 1 && left.tabs[0].id == id && dualPane_ && !right.tabs.empty()) {
+        if (right.tabs.size() > 1) {
+            tabs_->MoveTab(right.tabs[std::min(right.activeTab, right.tabs.size() - 1)].id, PaneSide::Left, 1);
+        } else {
+            NewTab(PaneSide::Left, right.tabs[0].currentPath, true);   // tab bên phải giữ nguyên, panel phải ẩn đi
+            ToggleDualPane();
+        }
+    }
+    CloseTab(id);
+}
+
+bool MainWindow::SpawnWindow(const Path& path, const RECT& rect) {
+    std::wstring exe(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+        if (n == 0) return false;
+        if (n < exe.size()) {
+            exe.resize(n);
+            break;
+        }
+        exe.resize(exe.size() * 2);
+    }
+    std::wstring target = win32::ToShellPath(path);
+    if (!target.empty() && target.back() == L'\\') target.push_back(L'\\');   // "C:\\" để không thoát dấu "
+    std::wstring cmd = L"\"" + exe + L"\" --new-window --rect=" + std::to_wstring(rect.left) + L"," +
+                       std::to_wstring(rect.top) + L"," + std::to_wstring(rect.right) + L"," +
+                       std::to_wstring(rect.bottom) + L" \"" + target + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    AllowSetForegroundWindow(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+// Chuột phải trên tab.
+void MainWindow::ShowTabMenu(TabId id, PaneSide side, POINT screen) {
+    const TabState* t = tabs_->FindTab(id);
+    if (!t) return;
+    edit_.Cancel();
+    const PaneState& pane = tabs_->State().Pane(side);
+    size_t index = 0;
+    while (index < pane.tabs.size() && pane.tabs[index].id != id) ++index;
+    const size_t total = tabs_->State().Pane(PaneSide::Left).tabs.size() +
+                         (dualPane_ ? tabs_->State().Pane(PaneSide::Right).tabs.size() : 0);
+    const Path path = t->currentPath.Empty() && t->pendingNav ? t->pendingNav->path : t->currentPath;
+    enum : UINT { kNew = 1, kDuplicate, kOtherPane, kNewWindow, kClose, kCloseOthers, kCloseRight };
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kNew, L"New tab\tCtrl+T");
+    AppendMenuW(menu, MF_STRING, kDuplicate, L"Duplicate tab");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (pane.tabs.size() > 1 ? 0 : MF_GRAYED), kOtherPane,
+                side == PaneSide::Left ? L"Move to right pane" : L"Move to left pane");
+    AppendMenuW(menu, MF_STRING | (total > 1 ? 0 : MF_GRAYED), kNewWindow, L"Move to new window");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kClose, L"Close tab\tCtrl+W");
+    AppendMenuW(menu, MF_STRING | (pane.tabs.size() > 1 ? 0 : MF_GRAYED), kCloseOthers, L"Close other tabs");
+    AppendMenuW(menu, MF_STRING | (index + 1 < pane.tabs.size() ? 0 : MF_GRAYED), kCloseRight,
+                L"Close tabs to the right");
+    const UINT cmd = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    auto closeWhere = [&](auto pred) {
+        std::vector<TabId> ids;
+        const PaneState& now = tabs_->State().Pane(side);
+        for (size_t i = 0; i < now.tabs.size(); ++i)
+            if (pred(i, now.tabs[i].id)) ids.push_back(now.tabs[i].id);
+        for (TabId x : ids) tabs_->CloseTab(x);
+    };
+    switch (cmd) {
+    case kNew: NewTab(side, path.Empty() ? env_.HomeDirectory() : path, true); break;
+    case kDuplicate:
+        if (!path.Empty()) {
+            NewTab(side, path, true);
+            const PaneState& now = tabs_->State().Pane(side);
+            tabs_->MoveTab(now.tabs.back().id, side, index + 1);   // ngay sau tab gốc
+        }
+        break;
+    case kOtherPane: {
+        const PaneSide other = Other(side);
+        std::optional<TabId> autoTab;   // tab ToggleDualPane tự mở cho panel phải đang rỗng
+        if (!dualPane_) {
+            const bool empty = tabs_->State().Pane(other).tabs.empty();
+            ToggleDualPane();
+            if (empty && !tabs_->State().Pane(other).tabs.empty()) autoTab = tabs_->State().Pane(other).tabs.front().id;
+        }
+        if (tabs_->MoveTab(id, other, tabs_->State().Pane(other).tabs.size()) && autoTab) tabs_->CloseTab(*autoTab);
+        break;
+    }
+    case kNewWindow: MoveTabToNewWindow(id, std::nullopt); break;
+    case kClose: CloseTab(id); break;
+    case kCloseOthers: closeWhere([&](size_t, TabId x) { return x != id; }); break;
+    case kCloseRight: closeWhere([&](size_t i, TabId) { return i > index; }); break;
+    default: break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::NewTab(PaneSide side, const Path& path, bool activate) {

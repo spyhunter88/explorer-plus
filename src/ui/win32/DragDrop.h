@@ -10,7 +10,10 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "model/Path.h"
@@ -22,6 +25,19 @@ std::vector<Path> PathsFromDataObject(IDataObject* data);
 // Shell tự lo drop source và ảnh kéo.
 HRESULT StartFileDrag(HWND hwnd, const std::vector<Path>& items, DWORD allowedEffects, DWORD* effect);
 
+// Kéo một tab (định dạng clipboard riêng "DualFileManager.Tab", không có CF_HDROP nên Explorer không nhận).
+// Thả vào cửa sổ khác của app: cửa sổ đó mở tab và trả DROPEFFECT_MOVE → nguồn đóng tab của mình.
+struct TabDragInfo {
+    DWORD    pid = 0;     // tiến trình nguồn
+    uint64_t hwnd = 0;    // cửa sổ nguồn
+    uint64_t tabId = 0;
+    Path     path;
+};
+std::optional<TabDragInfo> TabFromDataObject(IDataObject* data);
+// Chặn tới khi thả. `image` (32bpp, có thể nullptr) thành ảnh kéo; hàm nhận quyền sở hữu bitmap.
+// Trả DRAGDROP_S_CANCEL nếu người dùng bấm Esc.
+HRESULT StartTabDrag(HWND hwnd, const TabDragInfo& tab, HBITMAP image, SIZE imageSize, POINT grab, DWORD* effect);
+
 class DropTarget final : public IDropTarget {
 public:
     struct Callbacks {
@@ -31,6 +47,9 @@ public:
         // Trả về hiệu ứng đã thực hiện. DROPEFFECT_MOVE được báo lại cho nguồn dưới dạng
         // "optimized move" (app tự di chuyển, nguồn không được xoá file gốc).
         std::function<DWORD(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths)> drop;
+        // Kéo tab (của cửa sổ này hoặc cửa sổ khác). Trả DROPEFFECT_MOVE nếu nhận / đã nhận.
+        std::function<DWORD(POINTL pt, const TabDragInfo& tab)> overTab;
+        std::function<DWORD(POINTL pt, const TabDragInfo& tab)> dropTab;
     };
 
     // Đối tượng được tạo với số tham chiếu = 1; gọi Release() khi không dùng nữa.
@@ -58,5 +77,6 @@ private:
     Callbacks          callbacks_;
     Microsoft::WRL::ComPtr<IDropTargetHelper> helper_;   // ảnh kéo khi đi ngang cửa sổ app
     std::vector<Path>  paths_;                           // đọc một lần ở DragEnter
+    std::optional<TabDragInfo> tab_;                     // đang kéo một tab (thay cho file)
     DWORD              lastEffect_ = DROPEFFECT_NONE;   // hiệu ứng của lần DragOver gần nhất
 };

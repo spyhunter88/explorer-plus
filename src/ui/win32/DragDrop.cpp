@@ -64,6 +64,137 @@ HRESULT StartFileDrag(HWND hwnd, const std::vector<Path>& items, DWORD allowedEf
 }
 
 // ---------------------------------------------------------------------------
+// Kéo tab
+// ---------------------------------------------------------------------------
+
+namespace {
+
+CLIPFORMAT TabFormat() {
+    static const CLIPFORMAT f = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"DualFileManager.Tab"));
+    return f;
+}
+
+// Dữ liệu tab: phần đầu cố định rồi đường dẫn UTF-8 (kết thúc bằng 0).
+struct TabBlobHeader {
+    uint32_t version;
+    uint32_t pid;
+    uint64_t hwnd;
+    uint64_t tabId;
+};
+constexpr uint32_t kTabBlobVersion = 1;
+
+// Nguồn kéo tab: Esc huỷ, nhả chuột là thả. Không có nơi nhận (desktop, app khác) thì vẫn dùng con trỏ
+// mũi tên thay cho "cấm" — thả ở đó nghĩa là tách tab ra cửa sổ mới.
+class TabDropSource final : public IDropSource {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource) {
+            *ppv = static_cast<IDropSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG n = --refs_;
+        if (n == 0) delete this;
+        return n;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+        if (escape) return DRAGDROP_S_CANCEL;
+        if (!(keys & MK_LBUTTON)) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD effect) override {
+        if (effect == DROPEFFECT_NONE) {
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return S_OK;
+        }
+        return DRAGDROP_S_USEDEFAULTCURSORS;
+    }
+
+private:
+    std::atomic<ULONG> refs_{1};
+};
+
+} // namespace
+
+std::optional<TabDragInfo> TabFromDataObject(IDataObject* data) {
+    if (!data) return std::nullopt;
+    FORMATETC fmt{TabFormat(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (FAILED(data->GetData(&fmt, &medium))) return std::nullopt;
+    std::optional<TabDragInfo> out;
+    const SIZE_T size = GlobalSize(medium.hGlobal);
+    if (const auto* bytes = static_cast<const char*>(GlobalLock(medium.hGlobal))) {
+        TabBlobHeader h{};
+        if (size > sizeof(h)) {
+            memcpy(&h, bytes, sizeof(h));
+            const std::string_view rest(bytes + sizeof(h), size - sizeof(h));
+            const std::string_view path = rest.substr(0, rest.find('\0'));
+            if (h.version == kTabBlobVersion && !path.empty())
+                out = TabDragInfo{h.pid, h.hwnd, h.tabId, Path(Utf8(path))};
+        }
+        GlobalUnlock(medium.hGlobal);
+    }
+    ReleaseStgMedium(&medium);
+    return out;
+}
+
+HRESULT StartTabDrag(HWND hwnd, const TabDragInfo& tab, HBITMAP image, SIZE imageSize, POINT grab, DWORD* effect) {
+    (void)hwnd;   // DoDragDrop không cần cửa sổ; giữ tham số cho cùng dạng với StartFileDrag
+    *effect = DROPEFFECT_NONE;
+    ComPtr<IDataObject> data;
+    HRESULT hr = SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_PPV_ARGS(&data));
+    if (FAILED(hr)) {
+        if (image) DeleteObject(image);
+        return hr;
+    }
+    const Utf8& path = tab.path.Str();
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(TabBlobHeader) + path.size() + 1);
+    if (!h) {
+        if (image) DeleteObject(image);
+        return E_OUTOFMEMORY;
+    }
+    auto* bytes = static_cast<char*>(GlobalLock(h));
+    const TabBlobHeader header{kTabBlobVersion, tab.pid, tab.hwnd, tab.tabId};
+    memcpy(bytes, &header, sizeof(header));
+    memcpy(bytes + sizeof(header), path.data(), path.size());
+    GlobalUnlock(h);
+    FORMATETC fmt{TabFormat(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    medium.tymed = TYMED_HGLOBAL;
+    medium.hGlobal = h;
+    if (FAILED(hr = data->SetData(&fmt, &medium, TRUE))) {
+        GlobalFree(h);
+        if (image) DeleteObject(image);
+        return hr;
+    }
+
+    if (image) {   // ảnh kéo: hình tab đi theo con trỏ
+        ComPtr<IDragSourceHelper> helper;
+        bool owned = false;
+        if (SUCCEEDED(CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper)))) {
+            SHDRAGIMAGE shdi{};
+            shdi.sizeDragImage = imageSize;
+            shdi.ptOffset = grab;
+            shdi.hbmpDragImage = image;
+            shdi.crColorKey = CLR_NONE;
+            owned = SUCCEEDED(helper->InitializeFromBitmap(&shdi, data.Get()));
+        }
+        if (!owned) DeleteObject(image);
+    }
+
+    auto* source = new TabDropSource();
+    hr = DoDragDrop(data.Get(), source, DROPEFFECT_MOVE, effect);
+    source->Release();
+    return hr;
+}
+
+// ---------------------------------------------------------------------------
 // DropTarget
 // ---------------------------------------------------------------------------
 
@@ -94,9 +225,11 @@ ULONG DropTarget::Release() {
 
 HRESULT DropTarget::DragEnter(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect) {
     if (!effect) return E_INVALIDARG;
-    paths_ = PathsFromDataObject(data);
+    tab_ = TabFromDataObject(data);
+    paths_ = tab_ ? std::vector<Path>{} : PathsFromDataObject(data);
     const DWORD allowed = *effect;
-    *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
+    if (tab_) *effect = callbacks_.overTab ? callbacks_.overTab(pt, *tab_) & allowed : DROPEFFECT_NONE;
+    else *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
     lastEffect_ = *effect;
     if (helper_) {
         POINT p{pt.x, pt.y};
@@ -108,7 +241,8 @@ HRESULT DropTarget::DragEnter(IDataObject* data, DWORD keys, POINTL pt, DWORD* e
 HRESULT DropTarget::DragOver(DWORD keys, POINTL pt, DWORD* effect) {
     if (!effect) return E_INVALIDARG;
     const DWORD allowed = *effect;
-    *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
+    if (tab_) *effect = callbacks_.overTab ? callbacks_.overTab(pt, *tab_) & allowed : DROPEFFECT_NONE;
+    else *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
     lastEffect_ = *effect;
     if (helper_) {
         POINT p{pt.x, pt.y};
@@ -120,6 +254,7 @@ HRESULT DropTarget::DragOver(DWORD keys, POINTL pt, DWORD* effect) {
 HRESULT DropTarget::DragLeave() {
     if (helper_) helper_->DragLeave();
     paths_.clear();
+    tab_.reset();
     if (callbacks_.leave) callbacks_.leave();
     return S_OK;
 }
@@ -130,6 +265,12 @@ HRESULT DropTarget::Drop(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect
     if (helper_) {
         POINT p{pt.x, pt.y};
         helper_->Drop(data, &p, lastEffect_);
+    }
+    if (tab_) {   // tab: nguồn tự đóng tab khi nhận DROPEFFECT_MOVE
+        const TabDragInfo tab = *tab_;
+        tab_.reset();
+        *effect = callbacks_.dropTab ? callbacks_.dropTab(pt, tab) & allowed : DROPEFFECT_NONE;
+        return S_OK;
     }
     DWORD performed = DROPEFFECT_NONE;
     if (!paths_.empty() && callbacks_.drop) performed = callbacks_.drop(pt, keys, allowed, paths_);

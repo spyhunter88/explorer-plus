@@ -6,6 +6,8 @@
 #include <ole2.h>
 #include <shellapi.h>
 
+#include <cwchar>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,12 +22,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
 
     // Tham số dòng lệnh: các thư mục cần mở (đường dẫn tương đối → tuyệt đối).
     std::vector<std::wstring> args;
+    bool freshWindow = false;          // --new-window: cửa sổ tách ra từ tab (không mở lại tab của phiên)
+    std::optional<RECT> placeAt;       // --rect=l,t,r,b
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         for (int i = 1; i < argc; ++i) {
             // Shell (Win+E, menu chuột phải) có thể truyền tham số rỗng hoặc vị trí ảo
             // ("::{CLSID}", "shell:..."): không phải thư mục thật → bỏ qua, chỉ mở/kích hoạt cửa sổ.
             const std::wstring_view arg(argv[i]);
+            if (arg == L"--new-window") {
+                freshWindow = true;
+                continue;
+            }
+            if (arg.starts_with(L"--rect=")) {
+                RECT r{};
+                if (swscanf_s(argv[i] + 7, L"%ld,%ld,%ld,%ld", &r.left, &r.top, &r.right, &r.bottom) == 4 &&
+                    r.right > r.left && r.bottom > r.top)
+                    placeAt = r;
+                continue;
+            }
             // Ngoại lệ: This PC có trang riêng trong app.
             if (_wcsicmp(argv[i], L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == 0 ||
                 _wcsicmp(argv[i], L"shell:MyComputerFolder") == 0) {
@@ -55,7 +70,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
         for (const auto& a : args) paths.push_back(ParseUserPath(a));
 
         MainWindow window;
-        if (!window.Create(showCmd, std::move(paths))) {
+        if (!window.Create(showCmd, std::move(paths), freshWindow, placeAt)) {
             result = 1;
         } else {
             MSG msg;

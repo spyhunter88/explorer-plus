@@ -49,6 +49,7 @@
 #include "win32/Win32Watcher.h"
 
 class DropTarget;   // DragDrop.h
+struct TabDragInfo; // DragDrop.h
 
 enum class ViewMode : int { Details = 0, List = 1, SmallIcons = 2, LargeIcons = 3 };
 
@@ -114,7 +115,9 @@ public:
     MainWindow(const MainWindow&) = delete;
     MainWindow& operator=(const MainWindow&) = delete;
 
-    bool Create(int showCmd, std::vector<Path> openPaths);
+    // freshWindow: cửa sổ mới tách ra từ một tab (không khôi phục tab của phiên); placeAt: vị trí, kích thước.
+    bool Create(int showCmd, std::vector<Path> openPaths, bool freshWindow = false,
+                std::optional<RECT> placeAt = std::nullopt);
 
 private:
     // Bố cục một panel. Danh sách được chia thành "dòng" (line):
@@ -211,6 +214,18 @@ private:
         size_t   index;
         float    x, y;
         bool     deferSelect;   // mục đã được chọn sẵn: chỉ đổi vùng chọn khi nhả chuột mà không kéo
+    };
+    // Nhấn chuột trái trên một tab: có thể là bắt đầu kéo tab.
+    struct TabDragCandidate {
+        TabId    id;
+        PaneSide pane;
+        float    x, y;
+    };
+    // Khe sẽ thả tab vào (vạch dọc giữa hai tab).
+    struct TabDropMark {
+        PaneSide pane;
+        size_t   slot;
+        bool operator==(const TabDropMark&) const = default;
     };
     // Nơi thả khi kéo-thả.
     struct DropDest {
@@ -319,6 +334,16 @@ private:
     DWORD OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
     void  OnDragLeave();
     void  SpringLoad(const Hit& hit);
+    // Kéo tab: đổi chỗ, sang panel kia, sang cửa sổ khác (gộp), thả ra ngoài (tách cửa sổ mới).
+    void  BeginTabDrag();
+    std::optional<TabDropMark> TabDropAt(float x, float y) const;
+    DWORD OnTabDragOver(POINTL pt, const TabDragInfo& tab);
+    DWORD OnTabDrop(POINTL pt, const TabDragInfo& tab);
+    void  MoveTabToNewWindow(TabId id, std::optional<POINT> screenAt);
+    void  CloseTransferredTab(TabId id);   // tab đã sang cửa sổ khác: đóng mà không làm mất panel phải
+    bool  SpawnWindow(const Path& path, const RECT& rect);
+    HBITMAP MakeTabDragImage(const std::wstring& title, SIZE& size) const;
+    void  ShowTabMenu(TabId id, PaneSide side, POINT screen);
 
     // --- Chọn / cuộn ---
     void ActivatePane(PaneSide side);
@@ -496,6 +521,11 @@ private:
     std::optional<ColumnDrag> columnDrag_;
     std::optional<PreviewDrag> previewDrag_;
     std::optional<DragCandidate> dragCandidate_;
+    std::optional<TabDragCandidate> tabDragCandidate_;
+    std::optional<TabDropMark>      tabDropMark_;     // vẽ vạch chèn khi đang kéo tab qua thanh tab
+    bool                            tabDropLocal_ = false;   // tab vừa thả vào chính cửa sổ này
+    bool                            freshWindow_ = false;
+    std::optional<RECT>             placeAt_;
     std::optional<Hit>        dropHover_;      // nơi sẽ thả khi đang kéo-thả (vẽ thay cho hover_)
     // Giữ chuột (khi đang kéo-thả) trên tab / nút + / tiêu đề mục sidebar đang thu gọn một lúc → mở nó ra.
     Hit                       springHit_;
