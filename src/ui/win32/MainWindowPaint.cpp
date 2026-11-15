@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 
 #include <shellapi.h>
 
@@ -27,7 +28,7 @@ constexpr float kLargeIcon = 64;
 constexpr float kSidebarW = 232;
 constexpr float kSideHeaderH = 34;
 constexpr float kSideRowH = 30;
-constexpr float kSideDriveH = 50;
+constexpr float kSideDriveH = 36;   // ổ đĩa trong cây This PC: tên + thanh dung lượng mảnh
 constexpr float kPreviewMinW = 200;
 constexpr float kSplitterHalf = 4;   // vùng bắt chuột ±4 DIP quanh vạch chia panel xem trước
 constexpr float kCrumbPad = 16;      // lề trái + phải của nhãn một đoạn địa chỉ
@@ -111,13 +112,55 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
     for (const auto& r : recent_) add(Kind::Recent, kSectionRecent, win32::Widen(r.name), r.path, r.directory);
     if (recent_.empty()) add(Kind::Hint, kSectionRecent, L"Nothing yet");
 
-    add(Kind::Header, kSectionComputer, L"Devices and drives");
+    // Cây This PC (giống khung điều hướng của Explorer): This PC → ổ đĩa → thư mục, mở bằng nút ›.
+    const bool pcOpen = !(sidebarCollapsed_ & (1u << kSectionComputer));
     add(Kind::ThisPc, kSectionComputer, L"This PC", win32::ThisPcPath());
+    items.back().expandable = true;
+    items.back().expanded = pcOpen;
+    if (!pcOpen) return items;
+    // Thêm thư mục con của `dir` (đã nạp) ở độ sâu `depth`, đệ quy vào nút đang mở.
+    std::function<void(const Path&, int)> addChildren = [&](const Path& dir, int depth) {
+        const auto it = treeChildren_.find(TreeKey(dir));
+        if (it == treeChildren_.end()) {
+            add(Kind::Hint, kSectionComputer, L"Loading…");
+            items.back().depth = depth;
+            return;
+        }
+        for (const Path& child : it->second) {
+            add(Kind::TreeFolder, kSectionComputer, win32::Widen(child.FileName()), child);
+            SidebarItem& node = items.back();
+            node.depth = depth;
+            const Utf8 key = TreeKey(child);
+            const auto loaded = treeChildren_.find(key);
+            node.expandable = loaded == treeChildren_.end() || !loaded->second.empty();   // chưa nạp: giả định có
+            node.expanded = treeExpanded_.count(key) > 0;
+            if (node.expanded && depth < 40) addChildren(child, depth + 1);
+        }
+    };
     for (const auto& d : drives_) {
         add(Kind::Drive, kSectionComputer, win32::Widen(d.displayName), d.root);
-        items.back().drive = d;
+        SidebarItem& node = items.back();
+        node.drive = d;
+        node.depth = 1;
+        const Utf8 key = TreeKey(d.root);
+        const auto loaded = treeChildren_.find(key);
+        node.expandable = d.ready && (loaded == treeChildren_.end() || !loaded->second.empty());
+        node.expanded = node.expandable && treeExpanded_.count(key) > 0;
+        if (node.expanded) addChildren(d.root, 2);
     }
     return items;
+}
+
+// Cây This PC: nút ›/⌄ trước icon, lùi vào theo độ sâu.
+D2D1_RECT_F MainWindow::SidebarChevronRect(const SidebarItem& item, const D2D1_RECT_F& row) const {
+    const float x = row.left + 2 + static_cast<float>(item.depth) * 14;
+    const float cy = item.kind == SidebarItem::Kind::Drive ? row.top + 14 : (row.top + row.bottom) / 2;
+    return D2D1::RectF(x, cy - 10, x + 18, cy + 10);
+}
+
+float MainWindow::SidebarTextLeft(const SidebarItem& item, const D2D1_RECT_F& row) const {
+    if (item.section != kSectionComputer) return row.left + 36;
+    return SidebarChevronRect(item, row).right + 4 + kIcon + 8;
 }
 
 // Nút × ở mép phải một dòng "Gần đây".
@@ -441,17 +484,21 @@ void MainWindow::ComputeLayout() {
         auto rowHeight = [](SidebarItem::Kind k) {
             return k == SidebarItem::Kind::Header ? kSideHeaderH : k == SidebarItem::Kind::Drive ? kSideDriveH : kSideRowH;
         };
+        // Cây This PC tự ẩn nút con khi đóng (BuildSidebar), nên luôn hiện mọi mục của nó.
         auto shown = [&](const SidebarItem& it) {
-            return it.kind == SidebarItem::Kind::Header || !(sidebarCollapsed_ & (1u << it.section));
+            return it.kind == SidebarItem::Kind::Header || it.section == kSectionComputer ||
+                   !(sidebarCollapsed_ & (1u << it.section));
         };
+        constexpr float kTreeGap = 10;   // khoảng cách phía trên gốc cây This PC (thay cho tiêu đề mục)
         float contentH = 8;
         for (const auto& it : sidebarItems_)
-            if (shown(it)) contentH += rowHeight(it.kind);
+            if (shown(it)) contentH += rowHeight(it.kind) + (it.kind == SidebarItem::Kind::ThisPc ? kTreeGap : 0);
         const float maxScroll = std::max(0.0f, contentH - (sidebarArea_.bottom - sidebarArea_.top));
         sidebarScroll_ = std::clamp(sidebarScroll_, 0.0f, maxScroll);
         float y = sidebarArea_.top + 4 - sidebarScroll_;
         for (size_t i = 0; i < sidebarItems_.size(); ++i) {
             if (!shown(sidebarItems_[i])) continue;
+            if (sidebarItems_[i].kind == SidebarItem::Kind::ThisPc) y += kTreeGap;
             const float rowH = rowHeight(sidebarItems_[i].kind);
             sidebarRows_.push_back({i, D2D1::RectF(sidebarArea_.left + 6, y, sidebarArea_.right - 6, y + rowH)});
             y += rowH;
@@ -796,6 +843,16 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
         for (const SidebarRow& row : sidebarRows_)
             if (row.item == hit.index) return std::pair{SidebarRemoveRect(row.rect), std::wstring(L"Remove from Recent")};
         return std::nullopt;
+    case HitKind::Sidebar:   // ổ đĩa trong cây: dung lượng
+        if (hit.index < sidebarItems_.size() && sidebarItems_[hit.index].kind == SidebarItem::Kind::Drive) {
+            const DriveInfo& d = sidebarItems_[hit.index].drive;
+            const std::wstring text = d.ready && d.totalBytes > 0
+                                          ? FormatSize(d.freeBytes) + L" free of " + FormatSize(d.totalBytes)
+                                          : std::wstring(L"Not ready");
+            for (const SidebarRow& row : sidebarRows_)
+                if (row.item == hit.index) return std::pair{row.rect, text};
+        }
+        return std::nullopt;
     default: return std::nullopt;
     }
 }
@@ -841,26 +898,35 @@ void MainWindow::PaintSidebar() {
                            TextStyle::Small);
             continue;
         }
+        const bool tree = item.section == kSectionComputer;
+        const float textLeft = SidebarTextLeft(item, r);
         if (item.kind == SidebarItem::Kind::Hint) {
-            renderer_.Text(item.label, D2D1::RectF(r.left + 36, r.top, r.right - 8, r.bottom), theme_.textDim,
+            renderer_.Text(item.label, D2D1::RectF(textLeft, r.top, r.right - 8, r.bottom), theme_.textDim,
                            TextStyle::Small);
             continue;
         }
         const bool selected = !current.Empty() && item.path == current;
-        const bool hovered = (hover_.kind == HitKind::Sidebar || hover_.kind == HitKind::SidebarRemove) &&
+        const bool hovered = (hover_.kind == HitKind::Sidebar || hover_.kind == HitKind::SidebarRemove ||
+                              hover_.kind == HitKind::SidebarExpand) &&
                              hover_.index == row.item;
         if (selected) renderer_.FillRounded(r, 5, theme_.selection);
         else if (hovered) renderer_.FillRounded(r, 5, theme_.hover);
 
+        if (tree && item.expandable) {   // nút ›/⌄ (mở / đóng nút cây)
+            const D2D1_RECT_F chev = SidebarChevronRect(item, r);
+            if (hover_.kind == HitKind::SidebarExpand && hover_.index == row.item) renderer_.FillRounded(chev, 4, theme_.hover);
+            renderer_.Text(item.expanded ? Glyph::ChevronDown : Glyph::ChevronRight, chev, theme_.textDim, TextStyle::Icon);
+        }
+        const float iconLeft = textLeft - 8 - kIcon;
         const float iconTop = item.kind == SidebarItem::Kind::Drive ? r.top + 6 : r.top + (r.bottom - r.top - kIcon) / 2;
-        const D2D1_RECT_F iconRect = D2D1::RectF(r.left + 10, iconTop, r.left + 10 + kIcon, iconTop + kIcon);
+        const D2D1_RECT_F iconRect = D2D1::RectF(iconLeft, iconTop, iconLeft + kIcon, iconTop + kIcon);
         if (ID2D1Bitmap* icon = icons_->Icon(0, item.path, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
 
         if (item.kind != SidebarItem::Kind::Drive) {
             // "Gần đây": rê chuột → nút × để ẩn mục khỏi danh sách.
             const bool removable = item.kind == SidebarItem::Kind::Recent && hovered && !dropHover_;
             const float textRight = removable ? SidebarRemoveRect(r).left - 2 : r.right - 8;
-            renderer_.Text(item.label, D2D1::RectF(r.left + 36, r.top, textRight, r.bottom), theme_.text);
+            renderer_.Text(item.label, D2D1::RectF(textLeft, r.top, textRight, r.bottom), theme_.text);
             if (removable) {
                 const D2D1_RECT_F x = SidebarRemoveRect(r);
                 if (hover_.kind == HitKind::SidebarRemove) renderer_.FillRounded(x, 4, theme_.hover);
@@ -869,22 +935,16 @@ void MainWindow::PaintSidebar() {
             continue;
         }
 
-        // Ổ đĩa: tên, thanh dung lượng, "x trống / y".
+        // Ổ đĩa (nút cây): tên, thanh dung lượng mảnh bên dưới; dung lượng chi tiết ở tooltip.
         const DriveInfo& d = item.drive;
-        renderer_.Text(item.label, D2D1::RectF(r.left + 36, r.top + 2, r.right - 8, r.top + 22), theme_.text);
+        renderer_.Text(item.label, D2D1::RectF(textLeft, r.top + 3, r.right - 8, r.top + 25), theme_.text);
         if (d.ready && d.totalBytes > 0) {
-            const D2D1_RECT_F bar = D2D1::RectF(r.left + 36, r.top + 26, r.right - 10, r.top + 30);
+            const D2D1_RECT_F bar = D2D1::RectF(textLeft, r.top + 27, r.right - 10, r.top + 30);
             const double used = 1.0 - static_cast<double>(d.freeBytes) / static_cast<double>(d.totalBytes);
-            renderer_.FillRounded(bar, 2, theme_.progressTrack);
+            renderer_.FillRounded(bar, 1.5f, theme_.progressTrack);
             D2D1_RECT_F fill = bar;
             fill.right = bar.left + (bar.right - bar.left) * static_cast<float>(std::clamp(used, 0.0, 1.0));
-            renderer_.FillRounded(fill, 2, used > 0.9 ? theme_.error : theme_.accent);
-            renderer_.Text(FormatSize(d.freeBytes) + L" free of " + FormatSize(d.totalBytes),
-                           D2D1::RectF(r.left + 36, r.top + 31, r.right - 8, r.bottom - 1), theme_.textDim,
-                           TextStyle::Small);
-        } else {
-            renderer_.Text(L"Not ready", D2D1::RectF(r.left + 36, r.top + 24, r.right - 8, r.bottom - 4),
-                           theme_.textDim, TextStyle::Small);
+            renderer_.FillRounded(fill, 1.5f, used > 0.9 ? theme_.error : theme_.accent);
         }
     }
     renderer_.PopClip();
@@ -1383,6 +1443,9 @@ Hit MainWindow::HitTest(float x, float y) const {
                 hit.kind = item.kind == SidebarItem::Kind::Recent && Contains(SidebarRemoveRect(row.rect), x, y)
                                ? HitKind::SidebarRemove
                                : HitKind::Sidebar;
+                if (item.section == kSectionComputer && item.expandable &&
+                    Contains(SidebarChevronRect(item, row.rect), x, y))
+                    hit.kind = HitKind::SidebarExpand;
                 hit.index = row.item;
             }
             return hit;

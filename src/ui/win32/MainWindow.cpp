@@ -1043,6 +1043,7 @@ bool MainWindow::OnSetCursor() {
     switch (hover_.kind) {
     case HitKind::Sidebar:
     case HitKind::SidebarRemove:
+    case HitKind::SidebarExpand:
     case HitKind::SidebarSection:
     case HitKind::Crumb:
     case HitKind::CrumbChevron:
@@ -1088,6 +1089,9 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     }
     case HitKind::SidebarRemove:
         if (hit.index < sidebarItems_.size()) HideRecent(sidebarItems_[hit.index].path);
+        break;
+    case HitKind::SidebarExpand:
+        ToggleSidebarNode(hit.index);
         break;
     case HitKind::SidebarSection:
         sidebarCollapsed_ ^= 1u << hit.index;
@@ -1237,6 +1241,9 @@ void MainWindow::OnLButtonDblClk(float x, float y) {
     } else if (hit.kind == HitKind::SidebarSection) {
         sidebarCollapsed_ ^= 1u << hit.index;   // nháy đúp = hai lần bấm
         InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (hit.kind == HitKind::Sidebar && hit.index < sidebarItems_.size() &&
+               sidebarItems_[hit.index].section == kSectionComputer && sidebarItems_[hit.index].expandable) {
+        ToggleSidebarNode(hit.index);   // nháy đúp nút cây: mở / đóng (lần bấm đầu đã mở thư mục)
     }
 }
 
@@ -1312,6 +1319,7 @@ void MainWindow::OnRButtonUp(float x, float y) {
     switch (hit.kind) {
     case HitKind::Sidebar:
     case HitKind::SidebarRemove:
+    case HitKind::SidebarExpand:
         ShowSidebarMenu(hit.index, pt);
         return;
     case HitKind::PathBar:
@@ -2020,13 +2028,15 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
         if (!t || t->currentPath.Empty()) return std::nullopt;
         return DropDest{t->currentPath, Hit{HitKind::Tab, hit.pane, 0, hit.id}};
     }
-    case HitKind::Sidebar: {
+    case HitKind::Sidebar:
+    case HitKind::SidebarExpand: {
         const SidebarItem& item = sidebarItems_[hit.index];
         const bool folder = item.kind == SidebarItem::Kind::Place || item.kind == SidebarItem::Kind::Pinned ||
+                            item.kind == SidebarItem::Kind::TreeFolder ||
                             (item.kind == SidebarItem::Kind::Drive && item.drive.ready) ||
                             (item.kind == SidebarItem::Kind::Recent && item.directory);
         if (!folder || item.path.Empty()) return std::nullopt;
-        return DropDest{item.path, hit};
+        return DropDest{item.path, Hit{HitKind::Sidebar, hit.pane, hit.index, 0}};
     }
     default:
         return std::nullopt;   // toolbar, xem trước, thanh tiêu đề...
@@ -2109,6 +2119,12 @@ void MainWindow::SpringLoad(const Hit& hit) {
     case HitKind::SidebarSection:
         if (sidebarCollapsed_ & (1u << hit.index)) target = hit;
         break;
+    case HitKind::Sidebar:
+    case HitKind::SidebarExpand:
+        if (hit.index < sidebarItems_.size() && sidebarItems_[hit.index].section == kSectionComputer &&
+            sidebarItems_[hit.index].expandable && !sidebarItems_[hit.index].expanded)
+            target = Hit{HitKind::SidebarExpand, PaneSide::Left, hit.index, 0};
+        break;
     default:
         break;
     }
@@ -2135,6 +2151,9 @@ void MainWindow::SpringLoad(const Hit& hit) {
     }
     case HitKind::SidebarSection:
         sidebarCollapsed_ &= ~(1u << target.index);
+        break;
+    case HitKind::SidebarExpand:
+        ToggleSidebarNode(target.index);
         break;
     default:
         break;
@@ -2255,6 +2274,7 @@ void MainWindow::ToggleHidden() {
             updates.emplace_back(t.id, f);
         }
     for (auto& [id, f] : updates) tabs_->SetFilter(id, f);
+    RefreshTree();   // thư mục ẩn trong cây This PC
 }
 
 void MainWindow::ToggleExtensions() {
@@ -2368,7 +2388,69 @@ void MainWindow::UnpinFolder(const Path& path) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+// ---------------------------------------------------------------------------
+// Cây This PC ở sidebar
+// ---------------------------------------------------------------------------
+
+// Khoá so sánh không phân biệt hoa thường (ASCII), bỏ '/' cuối (trừ gốc ổ "C:/").
+Utf8 MainWindow::TreeKey(const Path& p) {
+    Utf8 k = p.Str();
+    while (k.size() > 3 && k.back() == '/') k.pop_back();
+    for (char& c : k)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return k;
+}
+
+void MainWindow::ToggleSidebarNode(size_t index) {
+    if (index >= sidebarItems_.size()) return;
+    const SidebarItem item = sidebarItems_[index];
+    if (item.kind == SidebarItem::Kind::ThisPc) {
+        sidebarCollapsed_ ^= 1u << kSectionComputer;
+    } else if (item.expandable && !item.path.Empty()) {
+        const Utf8 key = TreeKey(item.path);
+        if (treeExpanded_.erase(key) == 0) {
+            treeExpanded_[key] = item.path;
+            if (!treeChildren_.count(key)) LoadTreeChildren(item.path);
+        }
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Liệt kê thư mục con của `dir` trên luồng nền (theo cài đặt hiện file ẩn), rồi vẽ lại cây.
+void MainWindow::LoadTreeChildren(const Path& dir) {
+    const Utf8 key = TreeKey(dir);
+    if (treeLoading_.count(key)) return;
+    treeLoading_[key] = true;
+    const bool showHidden = showHidden_;
+    runner_->Post([this, dir, key, showHidden] {
+        std::vector<Path> children;
+        auto listing = fs_.Enumerate(dir, CancellationToken{});
+        if (listing) {
+            FilterSpec filter;
+            filter.showHidden = showHidden;
+            for (uint32_t i : BuildOrder(*listing, SortSpec{}, filter)) {
+                const FileEntry& e = listing->entries[i];
+                if (e.IsDirectory()) children.push_back(win32::ChildPath(dir, listing->Name(e)));
+            }
+        }
+        host_.PostToUI([this, key, children = std::move(children)]() mutable {
+            treeLoading_.erase(key);
+            treeChildren_[key] = std::move(children);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
+}
+
+// Làm mới mọi nút đang mở (F5, cắm/rút USB, đổi tên, bật/tắt file ẩn). Danh sách cũ giữ nguyên tới khi có mới.
+void MainWindow::RefreshTree() {
+    for (const auto& [key, path] : treeExpanded_) LoadTreeChildren(path);
+    // Nút đã đóng: bỏ cache để lần mở sau liệt kê lại.
+    for (auto it = treeChildren_.begin(); it != treeChildren_.end();)
+        it = treeExpanded_.count(it->first) ? std::next(it) : treeChildren_.erase(it);
+}
+
 void MainWindow::ReloadPlaces() {
+    RefreshTree();
     // Shell và ổ mạng/CD có thể chậm: lấy trên luồng nền.
     runner_->Post([this] {
         // "Truy cập nhanh" = Quick access của Explorer (ghim / bỏ ghim ở đâu cũng thấy ở cả hai);
@@ -2886,7 +2968,8 @@ void MainWindow::BeginRenameSidebar(size_t index) {
         if (r.item == index) row = &r;
     if (!row) return;
     std::wstring old;
-    D2D1_RECT_F box = D2D1::RectF(row->rect.left + 32, row->rect.top + 3, row->rect.right - 4, row->rect.bottom - 3);
+    D2D1_RECT_F box = D2D1::RectF(SidebarTextLeft(item, row->rect) - 4, row->rect.top + 3, row->rect.right - 4,
+                                  row->rect.bottom - 3);
     if (item.kind == SidebarItem::Kind::Drive) {
         old = win32::Widen(item.drive.displayName);
         if (const size_t paren = old.rfind(L" ("); paren != std::wstring::npos) old.resize(paren);

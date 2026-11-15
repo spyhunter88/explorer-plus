@@ -68,6 +68,7 @@ enum class HitKind {
     Toolbar,       // index = ToolCommand
     Sidebar,       // index = mục trong sidebar
     SidebarRemove, // index = mục "Gần đây": nút × (ẩn khỏi danh sách)
+    SidebarExpand, // index = nút ›/⌄ của một nút trong cây This PC
     SidebarSection,// index = mục lớn (SidebarSection)
     Pane,          // vùng trống trong panel
     Tab,
@@ -170,13 +171,17 @@ private:
     enum SidebarSection : int { kSectionQuick = 0, kSectionPinned, kSectionRecent, kSectionComputer, kSectionCount };
     struct SidebarItem {
         // Header: tiêu đề mục lớn. Hint: dòng chữ mờ, không bấm được.
-        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, Hint };
+        // ThisPc / Drive / TreeFolder: các nút của cây This PC (mục kSectionComputer).
+        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, TreeFolder, Hint };
         Kind         kind;
         int          section;
         std::wstring label;
         Path         path;
         DriveInfo    drive;            // chỉ dùng khi kind == Drive
         bool         directory = true; // Recent: false nếu là file
+        int          depth = 0;          // cây This PC: 0 = This PC, 1 = ổ đĩa, 2+ = thư mục
+        bool         expandable = false; // có (hoặc có thể có) thư mục con → vẽ nút ›
+        bool         expanded = false;
     };
     struct SidebarRow {
         size_t      item;
@@ -263,6 +268,8 @@ private:
     bool BannerVisible(const TabState& tab) const;
     std::vector<SidebarItem> BuildSidebar() const;
     D2D1_RECT_F SidebarRemoveRect(const D2D1_RECT_F& row) const;
+    D2D1_RECT_F SidebarChevronRect(const SidebarItem& item, const D2D1_RECT_F& row) const;   // nút ›/⌄ của cây
+    float SidebarTextLeft(const SidebarItem& item, const D2D1_RECT_F& row) const;            // mép trái tên mục
     std::wstring TypeName(const TabState& tab, const FileEntry& e) const;   // cột Loại: "Text Document"...
     std::wstring ItemLabel(const TabState& tab, const FileEntry& e) const;  // tên hiển thị (ổ đĩa trong This PC)
     const DriveInfo* DriveFor(const Path& root) const;
@@ -382,6 +389,11 @@ private:
     void BeginRenameSidebar(size_t item);
     void RenameViaShell(const Path& item, const std::wstring& oldName, const RECT& px);
     void HideRecent(const Path& path);
+    // Cây This PC ở sidebar: mở/đóng nút, nạp thư mục con trên luồng nền (một lần, rồi làm mới khi F5).
+    void ToggleSidebarNode(size_t item);
+    void LoadTreeChildren(const Path& dir);
+    void RefreshTree();
+    static Utf8 TreeKey(const Path& p);
     void ApplyRecentFilter();
     void ApplySettingsFromSession();
     bool IsThisPcTab(const TabState& tab) const;
@@ -466,6 +478,9 @@ private:
     std::vector<Utf8>       recentIgnorePaths_;
     Utf8                    recentIgnoreTypes_;
     bool                    recentHideFolders_ = false;
+    std::map<Utf8, Path>              treeExpanded_;   // TreeKey → nút đang mở (ổ đĩa, thư mục)
+    std::map<Utf8, std::vector<Path>> treeChildren_;   // TreeKey → thư mục con đã nạp
+    std::map<Utf8, bool>              treeLoading_;    // TreeKey đang được nạp
     mutable std::map<std::wstring, std::wstring> typeNames_;   // đuôi file → tên loại của Shell
     std::vector<DriveInfo>  drives_;
     std::optional<PreviewText> previewText_;
