@@ -3488,7 +3488,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     enum : UINT {
         kCut = 1, kCopy, kRename, kShare, kDelete,
         kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kJumpList, kCopyPath, kTerminal,
-        kEject, kRemoveRecent, kProperties, kMore
+        kCompress, kEject, kRemoveRecent, kProperties, kMore
     };
     const bool inList = !s.sidebarIndex;
     const Path first = s.paths[0];
@@ -3538,6 +3538,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     }
     if (!s.thisPc) add(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C", !(s.singleDir && !s.thisPc));
     if (s.singleDir && !s.thisPc) add(kTerminal, L"Open in Terminal", Glyph::Terminal);
+    if (fileItems) add(kCompress, L"Compress to ZIP file", Glyph::Zip);
     if (removable) add(kEject, L"Eject", nullptr);
     if (s.recent) add(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
     add(kProperties, L"Properties", Glyph::Info, L"Alt+Enter", true);
@@ -3613,6 +3614,10 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         break;
     }
     case kTerminal: OpenInTerminal(first); break;
+    case kCompress:
+        if (!CompressToZip(hwnd_, s.paths))
+            ShowError(L"Couldn't create the ZIP file", L"Windows' built-in ZIP support isn't available here.");
+        break;
     case kEject:
         shellVerb(L"eject", L"Eject");
         ReloadPlaces();

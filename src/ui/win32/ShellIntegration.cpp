@@ -244,6 +244,34 @@ bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* v
     return ok;
 }
 
+bool CompressToZip(HWND hwnd, const std::vector<Path>& items) {
+    if (items.empty()) return false;
+    PidlList pidls;
+    for (const Path& p : items)
+        if (!ParsePath(p, pidls)) return false;
+    ComPtr<IShellFolder> parent;
+    PCUITEMID_CHILD firstChild = nullptr;
+    if (FAILED(SHBindToParent(pidls.items[0], IID_PPV_ARGS(&parent), &firstChild))) return false;
+    std::vector<PCUITEMID_CHILD> children;
+    for (auto pidl : pidls.items) children.push_back(ILFindLastID(pidl));
+    ComPtr<IDataObject> data;
+    if (FAILED(parent->GetUIObjectOf(hwnd, static_cast<UINT>(children.size()), children.data(), IID_IDataObject,
+                                     nullptr, reinterpret_cast<void**>(data.GetAddressOf()))))
+        return false;
+    // CLSID_ZFSendToTarget (zipfldr.dll): đích "Compressed (zipped) folder" trong menu Send to.
+    static const CLSID kZipSendTo = {0x888DCA60, 0xFC0A, 0x11CF, {0x8F, 0x0F, 0x00, 0xC0, 0x4F, 0xD7, 0xD0, 0x62}};
+    ComPtr<IDropTarget> target;
+    if (FAILED(CoCreateInstance(kZipSendTo, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&target)))) return false;
+    POINTL pt{0, 0};
+    DWORD effect = DROPEFFECT_COPY;
+    if (FAILED(target->DragEnter(data.Get(), MK_LBUTTON, pt, &effect)) || effect == DROPEFFECT_NONE) {
+        target->DragLeave();
+        return false;
+    }
+    effect = DROPEFFECT_COPY;
+    return SUCCEEDED(target->Drop(data.Get(), MK_LBUTTON, pt, &effect));
+}
+
 void ShowShellProperties(HWND hwnd, const Path& item) {
     // Verb "properties" qua PIDL: chạy được cho file, thư mục, ổ đĩa và cả This PC.
     PidlList pidls;

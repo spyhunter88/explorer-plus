@@ -6,6 +6,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- Menu chuột phải (kiểu gọn): **Compress to ZIP file** — nén các mục đang chọn thành file .zip cạnh chúng bằng engine zip của Windows (như *Send to → Compressed (zipped) folder*): tên theo mục đầu tiên, Windows tự hiện tiến trình.
 - Đóng gói: `tools/package.ps1` build Release và tạo bản zip portable, cùng bộ cài Inno Setup (`tools/installer/ExplorerPlus.iss`) nếu có ISCC. Exe link CRT tĩnh (không cần VC++ Redistributable), có VERSIONINFO. Tham số `--unregister` gỡ mọi tích hợp Windows (dùng khi gỡ cài đặt).
 - Nút **"N ⌄"** cuối thanh tab: danh sách mọi tab của panel (tab đang mở có vạch nhấn, chữ mờ là thư mục cha), mỗi tab có nút ✕ (cũng: chuột giữa, Delete) — đóng mà menu vẫn mở; *Close all except current tab*, *Close all tabs*. Số màu nhấn = có tab đang bị ẩn vì thiếu chỗ.
 - Xem trước văn bản: chọn bằng chuột (kéo, Shift+bấm, nháy đúp chọn từ), Ctrl+C / Ctrl+A, menu chuột phải (Copy, Select all, Copy all text), cuộn bằng con lăn. File lớn: chỉ đọc phần đầu (32 KB / 400 dòng) và ghi rõ "Showing the beginning of the file".
