@@ -55,3 +55,15 @@ TEST(Win32Util_FileTime) {
     epoch.dwHighDateTime = static_cast<DWORD>(116444736000000000ULL >> 32);
     CHECK(FileTimeToUnix100ns(epoch) == 0);
 }
+
+TEST(Win32Util_PathKey) {
+    using win32::PathKeyOf;
+    CHECK(PathKeyOf(Path("C:/Users/Foo")) == PathKeyOf(Path("c:/users/FOO/")));
+    CHECK(PathKeyOf(Path("C:/")) == PathKeyOf(Path("c:/")));
+    CHECK(PathKeyOf(Path("C:/")) == "C:/");   // root giữ dấu '/'
+    CHECK(PathKeyOf(Path("//srv/Share/a")) == PathKeyOf(Path("//SRV/share/A")));
+    CHECK(PathKeyOf(Path("C:/Tài liệu")) == PathKeyOf(Path("C:/TÀI LIỆU")));
+    CHECK(PathKeyOf(Path("C:/a")) != PathKeyOf(Path("C:/ab")));
+    CHECK(IsUnderKey(PathKeyOf(Path("C:/A/b")), PathKeyOf(Path("c:/a"))));
+    CHECK(!IsUnderKey(PathKeyOf(Path("C:/ab")), PathKeyOf(Path("c:/a"))));
+}

@@ -41,6 +41,11 @@ public:
         return n;
     }
 
+    size_t TotalCount() {
+        std::lock_guard lock(mutex_);
+        return watches_.size();
+    }
+
 private:
     std::mutex mutex_;
     WatchId nextId_ = 1;

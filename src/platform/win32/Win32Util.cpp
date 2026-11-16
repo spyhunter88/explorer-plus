@@ -131,6 +131,17 @@ int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept {
     return static_cast<int64_t>(t) - 116444736000000000LL;
 }
 
+Utf8 PathKeyOf(const Path& path) {
+    std::wstring w = Widen(DefaultPathKey(path));
+    if (w.empty()) return {};
+    std::wstring upper(w.size(), L'\0');
+    const int n = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, w.data(), static_cast<int>(w.size()),
+                                upper.data(), static_cast<int>(upper.size()), nullptr, nullptr, 0);
+    if (n <= 0) return Narrow(w);
+    upper.resize(static_cast<size_t>(n));
+    return Narrow(upper);
+}
+
 uint16_t FlagsFromAttributes(DWORD a, DWORD reparseTag) noexcept {
     uint16_t f = EntryFlag_None;
     if (a & FILE_ATTRIBUTE_DIRECTORY) f |= EntryFlag_Directory;

@@ -61,6 +61,16 @@ std::string_view Path::FileName() const {
     return s.substr(start);
 }
 
+Utf8 DefaultPathKey(const Path& path) {
+    const size_t rl = PathRootLength(path.Str());
+    return Utf8(TrimTrailingSlashes(path.Str(), rl));
+}
+
+bool IsUnderKey(std::string_view c, std::string_view p) noexcept {
+    if (p.empty() || c.size() <= p.size() || c.compare(0, p.size(), p) != 0) return false;
+    return p.back() == '/' || c[p.size()] == '/';
+}
+
 Path Path::Join(std::string_view name) const {
     if (value_.empty()) return Path(Utf8(name));
     Utf8 out = value_;

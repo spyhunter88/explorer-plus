@@ -30,7 +30,7 @@
 | Thứ tự | Mục | Mức | Phạm vi | Trạng thái |
 |---|---|---|---|---|
 | 1 | A1 — Copy/Move không đi xuyên junction / symlink | Nghiêm trọng (mất dữ liệu) | core + platform | xong |
-| 2 | A9 — So sánh đường dẫn theo quy tắc của hệ thống file | Trung bình | core + platform | chưa làm |
+| 2 | A9 — So sánh đường dẫn theo quy tắc của hệ thống file | Trung bình | core + platform | xong (bước 6 — gộp `SamePathCI` của UI — cố ý để lại: UI đã so không phân biệt hoa thường, đổi không lợi gì thêm) |
 | 3 | A4 — Tách cài đặt và dữ liệu dùng chung khỏi `session.txt` | Nghiêm trọng (mất cài đặt) | ui | chưa làm |
 | 4 | A6 — Đóng app không treo | Trung bình | ui | chưa làm |
 | 5 | A5 — Worker của VirtualFS không chặn nhau giữa các ổ | Trung bình | core | chưa làm |

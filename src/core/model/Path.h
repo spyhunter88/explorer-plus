@@ -37,3 +37,10 @@ private:
 
 // Độ dài phần root của đường dẫn (0 nếu là đường dẫn tương đối).
 size_t PathRootLength(std::string_view p) noexcept;
+
+// Khoá so sánh mặc định: bỏ '/' thừa ở cuối (trừ root), giữ nguyên hoa/thường.
+// Platform có thể làm mạnh hơn qua IFileSystem::PathKey (Windows: không phân biệt hoa thường).
+Utf8 DefaultPathKey(const Path& path);
+
+// `child` nằm BÊN TRONG `parent` (không tính chính nó). Cả hai là khoá (PathKey).
+bool IsUnderKey(std::string_view child, std::string_view parent) noexcept;

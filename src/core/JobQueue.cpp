@@ -59,12 +59,8 @@ struct JobQueue::WorkItem {
 
 namespace {
 
-bool IsUnder(const Path& child, const Path& parent) {
-    const Utf8& c = child.Str();
-    const Utf8& p = parent.Str();
-    if (c.size() <= p.size() || c.compare(0, p.size(), p) != 0) return false;
-    return p.back() == '/' || c[p.size()] == '/';
-}
+// So khớp byte — chỉ dùng cho các đường dẫn Core tự dựng từ cùng một gốc (cùng cách viết).
+bool IsUnder(const Path& child, const Path& parent) { return IsUnderKey(child.Str(), parent.Str()); }
 
 } // namespace
 
@@ -369,6 +365,7 @@ void JobQueue::RunCopyOrMove(Job& job) {
         // Cùng volume: thử rename cả file/thư mục (gần như tức thì).
         SetState(job, JobState::Running);
         auto targetVolume = fs_.GetVolume(req.targetDir);
+        const Utf8 targetKey = fs_.PathKey(req.targetDir);
         for (size_t i = 0; i < req.sources.size(); ++i) {
             if (job.cancel.IsCancelled()) return;
             const Path& src = req.sources[i];
@@ -376,12 +373,13 @@ void JobQueue::RunCopyOrMove(Job& job) {
             auto srcVolume = fs_.GetVolume(src);
             const bool sameVolume = targetVolume && srcVolume && !targetVolume->volumeId.empty() &&
                                     targetVolume->volumeId == srcVolume->volumeId;
-            if (dst == src) {   // đã ở đúng chỗ
+            const Utf8 srcKey = fs_.PathKey(src);
+            if (fs_.PathKey(dst) == srcKey) {   // đã ở đúng chỗ
                 ++job.filesTotal;
                 ++job.filesDone;
                 continue;
             }
-            if (sameVolume && !IsUnder(req.targetDir, src) && !(req.targetDir == src)) {
+            if (sameVolume && !IsUnderKey(targetKey, srcKey) && targetKey != srcKey) {
                 SetCurrentFile(job, src);
                 auto moved = fs_.Move(src, dst, MoveOptions{}, job, job.cancel.Token());
                 if (moved) {
@@ -427,9 +425,11 @@ void JobQueue::RunCopyOrMove(Job& job) {
 bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkItem>& items,
                     std::vector<bool>& topClean) {
     const JobRequest& req = job.request;
+    const Utf8 targetKey = fs_.PathKey(req.targetDir);
     for (size_t top : tops) {
         if (job.cancel.IsCancelled()) return false;
         const Path& src = req.sources[top];
+        const Utf8 srcKey = fs_.PathKey(src);
         SetCurrentFile(job, src);
 
         auto st = fs_.Stat(src);
@@ -441,7 +441,7 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
         }
         const bool isLink = (st->flags & EntryFlag_Symlink) != 0;
         const bool isDir = (st->flags & EntryFlag_Directory) != 0 && !isLink;
-        if (isDir && (req.targetDir == src || IsUnder(req.targetDir, src))) {
+        if (isDir && (targetKey == srcKey || IsUnderKey(targetKey, srcKey))) {
             // Không thể copy/move thư mục vào chính nó.
             RecordError(job, FsError{FsErrorCode::InvalidName, req.targetDir, 0, {}});
             ++job.filesFailed;
@@ -450,7 +450,7 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
         }
 
         Path dst = req.targetDir.Join(src.FileName());
-        if (dst == src) {   // copy vào chính thư mục chứa nó → "tên (2)"
+        if (fs_.PathKey(dst) == srcKey) {   // copy vào chính thư mục chứa nó → "tên (2)"
             auto unique = UniqueName(dst);
             if (!unique) {
                 RecordError(job, FsError{FsErrorCode::AlreadyExists, dst, 0, {}});

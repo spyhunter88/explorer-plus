@@ -88,7 +88,7 @@ public:
     // Nếu liệt kê lại thất bại (thư mục bị xoá, mất quyền, mất mạng...), callback nhận lỗi.
     // Sau khi Unsubscribe trả về, callback của id đó không còn được gọi.
     //
-    // Mọi Subscription của cùng một thư mục (so khớp chính xác Path::Str()) dùng chung MỘT lần theo dõi
+    // Mọi Subscription của cùng một thư mục (so khớp theo IFileSystem::PathKey) dùng chung MỘT lần theo dõi
     // của OS và MỘT lần liệt kê lại; snapshot được phát tới từng Subscription.
     // Subscription tạm dừng (active = false, ví dụ tab đang ẩn) không kích hoạt việc liệt kê lại và không
     // nhận callback; nếu thư mục đổi trong lúc đó, bật lại (SetSubscriptionActive(id, true)) sẽ liệt kê lại

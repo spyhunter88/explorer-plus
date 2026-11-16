@@ -540,3 +540,15 @@ TEST(Tabs_BackgroundTabPausedUntilActivated) {
     f.watcher.Fire(Path("/a/Sub"), ChangeBatch{});   // tab đang mở: liệt kê lại → mất thư mục
     REQUIRE(f.host.PumpUntil([&] { return f.Tab(front).lost.has_value(); }));
 }
+
+TEST(Vfs_SubscribeSameDirDifferentSpellingSharesWatch) {
+    Fixture f;
+    f.fs.SetCaseInsensitive(true);
+    const auto a = f.vfs->Subscribe(Path("/a"), [](Result<SnapshotPtr>) {});
+    const auto b = f.vfs->Subscribe(Path("/A/"), [](Result<SnapshotPtr>) {});
+    CHECK(f.watcher.TotalCount() == 1);   // một lần theo dõi OS cho cả hai cách viết
+    f.vfs->Unsubscribe(a);
+    CHECK(f.watcher.TotalCount() == 1);
+    f.vfs->Unsubscribe(b);
+    CHECK(f.watcher.TotalCount() == 0);
+}

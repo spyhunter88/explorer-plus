@@ -70,6 +70,11 @@ public:
         return {};
     }
 
+    // Khoá để so sánh hai đường dẫn theo quy tắc của hệ thống file (hoa/thường, '/' cuối): hai đường dẫn
+    // trỏ cùng một chỗ ⇔ cùng khoá (không tính liên kết, tên 8.3, subst). Thuần xử lý chuỗi, KHÔNG I/O —
+    // ngoại lệ duy nhất của quy tắc "chỉ gọi từ luồng nền": gọi được từ mọi luồng, kể cả UI thread.
+    virtual Utf8 PathKey(const Path& path) const { return DefaultPathKey(path); }
+
     // Liệt kê một cấp. Snapshot trả về đã có sortKey và iconClass.
     // EntryFlag_Symlink chỉ dành cho LIÊN KẾT TÊN (symlink, junction): Core coi đó là mục lá, không đi vào trong.
     // Lỗi một phần (vài mục không đọc được) → vẫn trả snapshot, kèm partialError.

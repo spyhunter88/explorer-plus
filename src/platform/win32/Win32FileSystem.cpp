@@ -210,6 +210,8 @@ static DirectorySnapshot EnumerateThisPc(const Path& dir) {
     return snap;
 }
 
+Utf8 Win32FileSystem::PathKey(const Path& path) const { return PathKeyOf(path); }
+
 Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const CancellationToken& cancel) {
     if (IsThisPc(dir)) return EnumerateThisPc(dir);
     const std::wstring native = ToNativePath(dir);

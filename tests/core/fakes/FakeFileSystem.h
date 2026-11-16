@@ -103,7 +103,17 @@ public:
         return trashed_;
     }
 
+    // PathKey hạ chữ hoa ASCII (giả lập NTFS). Chỉ ảnh hưởng PathKey — việc tra nút vẫn so khớp chính xác.
+    void SetCaseInsensitive(bool on) { caseInsensitive_ = on; }
+
     // ----- IFileSystem -----
+
+    Utf8 PathKey(const Path& path) const override {
+        Utf8 key = DefaultPathKey(path);
+        if (caseInsensitive_)
+            for (char& c : key) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        return key;
+    }
 
     // Trả nội dung theo khối 7 byte (để thử chỗ khớp vắt qua hai khối).
     Result<void> ReadContent(const Path& path, uint64_t maxBytes, const std::function<bool(std::string_view)>& sink,
@@ -378,6 +388,7 @@ private:
     std::vector<Utf8> trashed_;
     std::vector<Utf8> deleted_;
     std::vector<Utf8> copiedLinks_;
+    std::atomic<bool> caseInsensitive_{false};
     uint64_t chunkBytes_ = 1 << 20;
     std::chrono::milliseconds chunkDelay_{0};
 };

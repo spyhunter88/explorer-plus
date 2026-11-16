@@ -123,6 +123,17 @@ TEST(Job_CopyIntoItselfFails) {
     CHECK(!f.fs.Exists("/src/sub/src"));
 }
 
+TEST(Job_CopyIntoSelfDifferentCaseFails) {
+    JobFixture f;
+    f.fs.SetCaseInsensitive(true);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/SRC/sub"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Failed);
+    REQUIRE(p->lastError.has_value());
+    CHECK(p->lastError->code == FsErrorCode::InvalidName);
+}
+
 TEST(Job_ConflictWithoutHandlerFails) {
     JobFixture f;
     f.fs.AddFile("/dst/a.txt", 5);

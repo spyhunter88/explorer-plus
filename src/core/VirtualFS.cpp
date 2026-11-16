@@ -143,8 +143,9 @@ struct VirtualFS::Impl {
         bool           stale = false;   // thư mục đổi trong lúc tạm dừng: liệt kê lại khi bật lại
     };
     // Một lần theo dõi OS + một lần liệt kê lại cho mỗi thư mục, dùng chung cho mọi Subscription
-    // của thư mục đó (khoá: Path::Str()).
+    // của thư mục đó (khoá: IFileSystem::PathKey — "C:/A" và "c:/a" là một thư mục trên Windows).
     struct DirWatch {
+        Path                        dir;   // cách viết của Subscription đầu tiên (dùng để liệt kê lại)
         WatchId                     watchId = 0;
         bool                        flushScheduled = false;
         bool                        broken = false;   // lần liệt kê lại gần nhất thất bại (watch OS có thể đã dừng)
@@ -319,14 +320,15 @@ struct VirtualFS::Impl {
     // platform tính được trong Enumerate (docs/ARCHITECTURE.md §8.2). Một lần cho mọi Subscription
     // của thư mục; kết quả được phát tới các Subscription đang bật.
     void Flush(const Utf8& key) {
+        Path dir;
         {
             std::lock_guard lock(subMutex);
             auto it = watches.find(key);
             if (it == watches.end()) return;
             it->second.flushScheduled = false;   // sự kiện đến sau điểm này sẽ lên lịch lần flush mới
+            dir = it->second.dir;
         }
 
-        const Path dir(key);
         auto listed = fs.Enumerate(dir, CancellationToken{});
         Result<SnapshotPtr> result = listed
             ? Result<SnapshotPtr>(SnapshotPtr(std::make_shared<DirectorySnapshot>(std::move(listed).Value())))
@@ -400,7 +402,7 @@ void VirtualFS::BuildView(SnapshotPtr snapshot, uint64_t generation, const SortS
 
 VirtualFS::SubscriptionId VirtualFS::Subscribe(const Path& dir, ChangeCallback onChanged, bool active) {
     Impl* impl = impl_.get();
-    const Utf8 key = dir.Str();
+    const Utf8 key = impl->fs.PathKey(dir);
     SubscriptionId id;
     bool needWatch = false;
     WatchId oldWatch = 0;
@@ -409,6 +411,7 @@ VirtualFS::SubscriptionId VirtualFS::Subscribe(const Path& dir, ChangeCallback o
         id = impl->nextSubId++;
         impl->subs.emplace(id, Impl::Subscription{dir, std::move(onChanged), active, false});
         Impl::DirWatch& w = impl->watches[key];
+        if (w.subs.empty()) w.dir = dir;
         w.subs.push_back(id);
         // Thư mục mới, hoặc lần liệt kê lại trước đó thất bại (watch OS có thể đã ngừng): theo dõi lại.
         needWatch = w.subs.size() == 1 || w.broken;
@@ -440,7 +443,7 @@ void VirtualFS::Unsubscribe(SubscriptionId id) {
         std::lock_guard lock(impl->subMutex);
         auto it = impl->subs.find(id);
         if (it == impl->subs.end()) return;
-        const Utf8 key = it->second.dir.Str();
+        const Utf8 key = impl->fs.PathKey(it->second.dir);
         impl->subs.erase(it);
         if (auto w = impl->watches.find(key); w != impl->watches.end()) {
             auto& ids = w->second.subs;
@@ -465,7 +468,7 @@ void VirtualFS::SetSubscriptionActive(SubscriptionId id, bool active) {
         it->second.active = active;
         if (!active || !it->second.stale) return;
         // Bật lại sau khi thư mục đã đổi: liệt kê lại ngay (không chờ debounce).
-        auto w = impl->watches.find(it->second.dir.Str());
+        auto w = impl->watches.find(impl->fs.PathKey(it->second.dir));
         if (w == impl->watches.end() || w->second.flushScheduled) return;
         w->second.flushScheduled = true;
         flushKey = w->first;

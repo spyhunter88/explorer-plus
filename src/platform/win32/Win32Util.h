@@ -30,6 +30,10 @@ std::wstring ToNativePath(const Path& path);
 // Dùng cho Shell API (không hiểu tiền tố "\\?\").
 std::wstring ToShellPath(const Path& path);
 
+// Khoá so sánh đường dẫn (IFileSystem::PathKey): bỏ '/' cuối, chữ hoa theo bảng bất biến — NTFS không
+// phân biệt hoa thường. Không I/O.
+Utf8 PathKeyOf(const Path& path);
+
 // Ngược lại của hai hàm trên.
 Path FromNativePath(std::wstring_view native);
 
