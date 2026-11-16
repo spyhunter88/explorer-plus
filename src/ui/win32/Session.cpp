@@ -1,5 +1,6 @@
 #include "Session.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -75,8 +76,14 @@ Session LoadSession(const Path& file) {
             s.recentIgnoreTypes = value;
         } else if (key == "menuStyle") {
             s.compactMenu = value != "classic";
-        } else if (key == "recentHideFolders") {
-            s.recentHideFolders = value == "1";
+        } else if (key == "recentHideFolders") {   // khoá cũ: "không hiện thư mục" = chỉ file
+            if (value == "1") s.recentShow = 1;
+        } else if (key == "recentShow") {
+            const int v = std::atoi(value.c_str());
+            if (v >= 0 && v <= 2) s.recentShow = v;
+        } else if (key == "recentCount") {
+            const int v = std::atoi(value.c_str());
+            if (v >= 1) s.recentCount = std::min(v, 20);
         } else if (key == "previewWidth") {
             s.previewWidth = static_cast<float>(std::atof(value.c_str()));
         } else if (key == "sidebarCollapsed" && !value.empty()) {
@@ -125,7 +132,8 @@ void SaveSession(const Path& file, const Session& s) {
     for (const Path& p : s.recentHidden) out << "recentHide=" << p.Str() << "\n";
     for (const Utf8& p : s.recentIgnorePaths) out << "recentIgnore=" << p << "\n";
     out << "recentIgnoreTypes=" << s.recentIgnoreTypes << "\n";
-    out << "recentHideFolders=" << (s.recentHideFolders ? "1" : "0") << "\n";
+    out << "recentShow=" << s.recentShow << "\n";
+    out << "recentCount=" << s.recentCount << "\n";
     out << "menuStyle=" << (s.compactMenu ? "compact" : "classic") << "\n";
     if (s.previewWidth > 0) out << "previewWidth=" << s.previewWidth << "\n";
     if (s.sidebarCollapsed) out << "sidebarCollapsed=" << *s.sidebarCollapsed << "\n";

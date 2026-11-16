@@ -31,6 +31,10 @@ bool SetFolderMenu(bool install, std::wstring& error);
 bool IsDefaultFileManager();
 bool SetDefaultFileManager(bool on, std::wstring& error);
 
+// Mục "Recent" ở sidebar: hiện gì và bao nhiêu mục.
+inline constexpr int kRecentShowAll = 0, kRecentShowFiles = 1, kRecentShowFolders = 2;
+inline constexpr int kRecentCountDefault = 7, kRecentCountMax = 20;
+
 struct SettingsValues {
     bool confirmTrash = true;
     bool windowsFileDialogs = false;   // false: hộp thoại riêng của app; true: hộp thoại của Windows
@@ -41,7 +45,8 @@ struct SettingsValues {
     // Bỏ qua trong mục "Gần đây".
     std::wstring recentIgnorePaths;   // mỗi dòng một đường dẫn (ẩn chính nó và mọi thứ bên trong)
     std::wstring recentIgnoreTypes;   // ".tmp; .log"
-    bool         recentHideFolders = false;
+    int          recentShow = kRecentShowAll;   // kRecentShow*
+    int          recentCount = kRecentCountDefault;
     // Menu chuột phải: true = gọn kiểu Windows 11 (có "Show more options"); false = menu Explorer đầy đủ.
     bool         compactMenu = true;
 };

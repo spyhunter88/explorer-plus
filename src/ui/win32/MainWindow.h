@@ -505,7 +505,8 @@ private:
     std::vector<Path>       recentHidden_;
     std::vector<Utf8>       recentIgnorePaths_;
     Utf8                    recentIgnoreTypes_;
-    bool                    recentHideFolders_ = false;
+    int                     recentShow_ = kRecentShowAll;
+    int                     recentCount_ = kRecentCountDefault;
     std::map<Utf8, Path>              treeExpanded_;   // TreeKey → nút đang mở (ổ đĩa, thư mục)
     std::map<Utf8, std::vector<Path>> treeChildren_;   // TreeKey → thư mục con đã nạp
     std::map<Utf8, bool>              treeLoading_;    // TreeKey đang được nạp

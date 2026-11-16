@@ -33,7 +33,8 @@ struct Session {
     std::vector<Path>               recentHidden;             // mục "Gần đây" người dùng bấm × để ẩn
     std::vector<Utf8>               recentIgnorePaths;        // Cài đặt: ẩn mục nằm trong các đường dẫn này
     Utf8                            recentIgnoreTypes;        // Cài đặt: ".tmp; .log" — ẩn file có đuôi này
-    bool                            recentHideFolders = false;   // Cài đặt: không hiện thư mục trong "Gần đây"
+    int                             recentShow = 0;           // Cài đặt: 0 = tất cả, 1 = chỉ file, 2 = chỉ thư mục
+    int                             recentCount = 7;          // Cài đặt: số mục "Gần đây" (1..20)
     bool                            compactMenu = true;          // Cài đặt: menu chuột phải kiểu Windows 11 (false: menu Explorer đầy đủ)
     float                           previewWidth = 0;         // DIP; 0 = mặc định
     std::optional<uint32_t>         sidebarCollapsed;         // bitmask theo mục sidebar; nullopt = mặc định

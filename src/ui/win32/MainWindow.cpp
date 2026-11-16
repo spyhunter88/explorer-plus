@@ -266,7 +266,8 @@ void MainWindow::OnCreated() {
     recentHidden_ = session_.recentHidden;
     recentIgnorePaths_ = session_.recentIgnorePaths;
     recentIgnoreTypes_ = session_.recentIgnoreTypes;
-    recentHideFolders_ = session_.recentHideFolders;
+    recentShow_ = session_.recentShow;
+    recentCount_ = session_.recentCount;
     useCompactMenu_ = session_.compactMenu;
     if (session_.previewWidth > 0) previewWidth_ = session_.previewWidth;
     if (session_.sidebarCollapsed) sidebarCollapsed_ = *session_.sidebarCollapsed & ((1u << kSectionCount) - 1);
@@ -484,7 +485,8 @@ void MainWindow::ApplySettings(const SettingsValues& v) {
         line.clear();
     }
     recentIgnoreTypes_ = win32::Narrow(v.recentIgnoreTypes);
-    recentHideFolders_ = v.recentHideFolders;
+    recentShow_ = v.recentShow;
+    recentCount_ = v.recentCount;
     ApplyRecentFilter();
 }
 
@@ -495,7 +497,8 @@ void MainWindow::ApplySettingsFromSession() {
     windowsFileDialogs_ = s.windowsFileDialogs;
     recentIgnorePaths_ = s.recentIgnorePaths;
     recentIgnoreTypes_ = s.recentIgnoreTypes;
-    recentHideFolders_ = s.recentHideFolders;
+    recentShow_ = s.recentShow;
+    recentCount_ = s.recentCount;
     useCompactMenu_ = s.compactMenu;
     ApplyRecentFilter();
 }
@@ -505,7 +508,7 @@ bool MainWindow::IsThisPcTab(const TabState& tab) const {
     return win32::IsThisPc(p);
 }
 
-// Lọc danh sách "Gần đây" của Windows theo Cài đặt và các mục người dùng đã bấm × (tối đa 15 mục).
+// Lọc danh sách "Gần đây" của Windows theo Cài đặt (file / thư mục, số mục) và các mục người dùng đã bấm ×.
 void MainWindow::ApplyRecentFilter() {
     std::vector<std::wstring> types;
     {
@@ -527,8 +530,9 @@ void MainWindow::ApplyRecentFilter() {
     }
     recent_.clear();
     for (const KnownPlace& r : recentAll_) {
-        if (recent_.size() >= 15) break;
-        if (recentHideFolders_ && r.directory) continue;
+        if (static_cast<int>(recent_.size()) >= std::clamp(recentCount_, 1, kRecentCountMax)) break;
+        if (recentShow_ == kRecentShowFiles && r.directory) continue;
+        if (recentShow_ == kRecentShowFolders && !r.directory) continue;
         if (std::any_of(recentHidden_.begin(), recentHidden_.end(),
                         [&](const Path& h) { return SamePathCI(h.Str(), r.path.Str()); }))
             continue;
@@ -571,7 +575,8 @@ void MainWindow::SaveSessionNow() {
     s.recentHidden = recentHidden_;
     s.recentIgnorePaths = recentIgnorePaths_;
     s.recentIgnoreTypes = recentIgnoreTypes_;
-    s.recentHideFolders = recentHideFolders_;
+    s.recentShow = recentShow_;
+    s.recentCount = recentCount_;
     s.compactMenu = useCompactMenu_;
     s.previewWidth = previewWidth_;
     s.sidebarCollapsed = sidebarCollapsed_;
@@ -2588,7 +2593,8 @@ void MainWindow::ShowSettings() {
     values.showModifiedColumn = shown(kColModified);
     for (const Utf8& p : recentIgnorePaths_) values.recentIgnorePaths += win32::Widen(p) + L"\r\n";
     values.recentIgnoreTypes = win32::Widen(recentIgnoreTypes_);
-    values.recentHideFolders = recentHideFolders_;
+    values.recentShow = recentShow_;
+    values.recentCount = recentCount_;
     values.compactMenu = useCompactMenu_;
     ShowSettingsDialog(hwnd_, values);
     ApplySettings(values);
@@ -2813,7 +2819,7 @@ void MainWindow::ReloadPlaces() {
         auto places = env_.QuickAccess(30);
         if (places.empty()) places = env_.KnownPlaces();
         auto drives = env_.Drives();
-        auto recent = env_.RecentItems(80);   // lấy dư để còn đủ mục sau khi lọc (ApplyRecentFilter)
+        auto recent = env_.RecentItems(200);   // lấy dư để còn đủ mục sau khi lọc (ApplyRecentFilter)
         host_.PostToUI([this, places = std::move(places), drives = std::move(drives),
                         recent = std::move(recent)]() mutable {
             places_ = std::move(places);

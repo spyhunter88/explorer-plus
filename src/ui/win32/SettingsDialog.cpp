@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <uxtheme.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "DialogTemplate.h"
@@ -44,7 +45,11 @@ enum : WORD {
     kIdColModified,
     kIdRecentPaths,
     kIdRecentTypes,
-    kIdRecentFolders,
+    kIdRecentAll,           // ba nút radio liền nhau (CheckRadioButton)
+    kIdRecentFilesOnly,
+    kIdRecentFoldersOnly,
+    kIdRecentCount,
+    kIdRecentCountSpin,
     kIdMenuCompact,
     kIdMenuClassic,
     kIdTabs,
@@ -217,7 +222,13 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         CheckDlgButton(dlg, kIdColModified, ctx->values->showModifiedColumn ? BST_CHECKED : BST_UNCHECKED);
         SetDlgItemTextW(dlg, kIdRecentPaths, ctx->values->recentIgnorePaths.c_str());
         SetDlgItemTextW(dlg, kIdRecentTypes, ctx->values->recentIgnoreTypes.c_str());
-        CheckDlgButton(dlg, kIdRecentFolders, ctx->values->recentHideFolders ? BST_CHECKED : BST_UNCHECKED);
+        CheckRadioButton(dlg, kIdRecentAll, kIdRecentFoldersOnly,
+                         ctx->values->recentShow == kRecentShowFiles     ? kIdRecentFilesOnly
+                         : ctx->values->recentShow == kRecentShowFolders ? kIdRecentFoldersOnly
+                                                                         : kIdRecentAll);
+        SendDlgItemMessageW(dlg, kIdRecentCountSpin, UDM_SETRANGE32, 1, kRecentCountMax);
+        SendDlgItemMessageW(dlg, kIdRecentCountSpin, UDM_SETPOS32, 0,
+                            std::clamp(ctx->values->recentCount, 1, kRecentCountMax));
         CheckRadioButton(dlg, kIdMenuCompact, kIdMenuClassic, ctx->values->compactMenu ? kIdMenuCompact : kIdMenuClassic);
         SyncIntegration(dlg);
         return TRUE;
@@ -259,7 +270,14 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             ctx->values->showModifiedColumn = IsDlgButtonChecked(dlg, kIdColModified) == BST_CHECKED;
             ctx->values->recentIgnorePaths = DlgText(dlg, kIdRecentPaths);
             ctx->values->recentIgnoreTypes = DlgText(dlg, kIdRecentTypes);
-            ctx->values->recentHideFolders = IsDlgButtonChecked(dlg, kIdRecentFolders) == BST_CHECKED;
+            ctx->values->recentShow = IsDlgButtonChecked(dlg, kIdRecentFilesOnly) == BST_CHECKED     ? kRecentShowFiles
+                                      : IsDlgButtonChecked(dlg, kIdRecentFoldersOnly) == BST_CHECKED ? kRecentShowFolders
+                                                                                                     : kRecentShowAll;
+            {
+                BOOL ok = FALSE;
+                const UINT n = GetDlgItemInt(dlg, kIdRecentCount, &ok, FALSE);
+                if (ok) ctx->values->recentCount = std::clamp(static_cast<int>(n), 1, kRecentCountMax);
+            }
             ctx->values->compactMenu = IsDlgButtonChecked(dlg, kIdMenuCompact) == BST_CHECKED;
             EndDialog(dlg, IDOK);
             return TRUE;
@@ -387,7 +405,7 @@ bool SetDefaultFileManager(bool on, std::wstring& error) {
 // ---------------------------------------------------------------------------
 
 void ShowSettingsDialog(HWND owner, SettingsValues& values) {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES};
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES | ICC_UPDOWN_CLASS};
     InitCommonControlsEx(&icc);
     constexpr DWORD kCheck = BS_AUTOCHECKBOX | WS_TABSTOP;
     constexpr DWORD kNote = SS_LEFT | SS_NOPREFIX;
@@ -465,8 +483,18 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values) {
     add(DialogTemplate::kStatic, kNote, L, 118, W, 10, 0xFFFF,
         L"Never show files of these types (for example: .tmp; .log; .ini):");
     add(DialogTemplate::kEdit, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, L, 130, W, 13, kIdRecentTypes, L"");
-    add(DialogTemplate::kButton, kCheck, L, 150, W, 10, kIdRecentFolders, L"Don't show folders in Recent");
-    add(DialogTemplate::kStatic, kNote, L, 166, W, 34, 0xFFFF,
+    add(DialogTemplate::kStatic, kNote, L, 151, 30, 10, 0xFFFF, L"Show:");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, L + 34, 150, 82, 10, kIdRecentAll,
+        L"Files and folders");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, L + 120, 150, 58, 10, kIdRecentFilesOnly, L"Only files");
+    add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, L + 182, 150, 66, 10, kIdRecentFoldersOnly, L"Only folders");
+    add(DialogTemplate::kStatic, kNote | WS_GROUP, L, 168, 92, 10, 0xFFFF, L"Number of items (1–20):");
+    add(DialogTemplate::kEdit, ES_NUMBER | WS_BORDER | WS_TABSTOP | WS_GROUP, L + 94, 166, 30, 13, kIdRecentCount, L"");
+    // Nút tăng/giảm bám vào ô số ngay trước nó (UDS_AUTOBUDDY).
+    t.Add(UPDOWN_CLASSW, UDS_AUTOBUDDY | UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0,
+          0, kIdRecentCountSpin, L"");
+    ctx.pages.emplace_back(kIdRecentCountSpin, page);
+    add(DialogTemplate::kStatic, kNote, L, 188, W, 34, 0xFFFF,
         L"Hover a Recent item and click × to hide just that item. Recent comes from Windows' own list "
         L"(the same as File Explorer); hiding only affects this app.");
 
