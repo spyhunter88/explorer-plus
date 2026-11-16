@@ -48,7 +48,7 @@ flowchart TB
     end
 
     subgraph Core["core/ (C++20 thuần)"]
-        App["AppController (chưa có — MainWindow nối trực tiếp, §11.1)"]
+        App["AppController"]
         Tabs["TabManager"]
         VFS["VirtualFS (snapshot + view)"]
         Jobs["JobQueue"]
@@ -553,7 +553,7 @@ Nguyên tắc:
 - **Panel xem trước** (Alt+P): kéo vạch chia để đổi độ rộng (200 DIP tới 60% cửa sổ, nháy đúp → 300; lưu trong phiên `previewWidth=`). Ảnh/video/PDF → thumbnail lớn; không có thumbnail → đọc 32 KB đầu file trên luồng nền và hiện văn bản (UTF-16 có BOM, UTF-8, hoặc mã ANSI); file nhị phân → icon lớn. Kèm loại, kích thước, ngày sửa; chọn nhiều mục → tổng số và dung lượng.
 - Icon lớn: loại file không có icon 256px thì Windows trả icon 48px nằm ở góc khung 256px — `Win32IconProvider` phát hiện và dùng bản 48px.
 
-Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `DrawText` trực tiếp cho các hàng hiển thị — đủ nhanh ở mức hiện tại, cần đo với thư mục lớn); không có lớp `AppController` riêng — `MainWindow` tạo và nối trực tiếp `VirtualFS`, `TabManager`, `JobQueue`.
+Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `DrawText` trực tiếp cho các hàng hiển thị — đủ nhanh ở mức hiện tại, cần đo với thư mục lớn); `MainWindow` giữ một `AppController` ([core/AppController.h](../src/core/AppController.h)): nó sở hữu `VirtualFS`, `TabManager`, `JobQueue` và các lệnh không cần UI (copy/move/xoá, tạo thư mục, đổi tên, chọn mục khi nó xuất hiện). Quy tắc thuần cũng đã ở Core: chọn mục (`Selection`), tên file (`FileNames`), kéo-thả (`DropPolicy`), lọc Gần đây (`RecentFilter`), định dạng session / settings / workspaces (`persist/`). UI còn: cửa sổ, input, bố cục, vẽ, hộp thoại, OLE, clipboard, menu Shell, đọc/ghi file cấu hình.
 
 **Phím tắt**
 

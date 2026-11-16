@@ -257,9 +257,9 @@ void MainWindow::OnCreated() {
     renderer_.Initialize(hwnd_, static_cast<float>(dpi_));
 
     host_.Attach(hwnd_);
-    vfs_ = std::make_unique<VirtualFS>(fs_, watcher_, host_);
-    tabs_ = std::make_unique<TabManager>(*vfs_, host_);
-    jobs_ = std::make_unique<JobQueue>(fs_, host_, &laneLock_);
+    app_ = std::make_unique<AppController>(fs_, watcher_, host_, &laneLock_);
+    tabs_ = &app_->Tabs();
+    jobs_ = app_->Jobs();
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
     icons_ = std::make_unique<IconCache>(iconProvider_, host_);
     runner_ = std::make_unique<BackgroundRunner>();
@@ -705,7 +705,8 @@ void MainWindow::OnDestroy() {
     shellOps_.reset();   // chờ thao tác Windows còn chạy (không huỷ được từ ngoài)
     // Thứ tự: job (huỷ thao tác đang chạy) → tab → VirtualFS → icon → runner → host.
     // jobs_ KHÔNG nằm trong vùng canh giờ: phải chờ thao tác ghi dừng hẳn và file ghi dở được dọn.
-    jobs_.reset();
+    jobs_ = nullptr;
+    if (app_) app_->StopJobs();
     {
         // Từ đây chỉ còn dừng các luồng đọc (liệt kê, icon, tìm kiếm, việc lẻ). Một luồng kẹt trong lời gọi OS
         // ở ổ mạng chết không huỷ được và giữ tiến trình hàng chục giây: hết hạn thì kết thúc tiến trình luôn
@@ -713,8 +714,8 @@ void MainWindow::OnDestroy() {
         ShowWindow(hwnd_, SW_HIDE);
         ShutdownWatchdog watchdog(kShutdownGraceMs);
         search_.Shutdown();
-        tabs_.reset();
-        vfs_.reset();
+        tabs_ = nullptr;
+        app_.reset();
         icons_.reset();
         runner_.reset();
     }
@@ -2079,12 +2080,13 @@ void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target)
         UpdateShutdownBlock();
         return;
     }
+    if (!app_) return;
     const std::wstring title = JobTitle(type, sources, target);
-    JobRequest r;
-    r.type = type;
-    r.sources = std::move(sources);
-    r.targetDir = std::move(target);
-    jobTitles_[jobs_->Submit(std::move(r))] = title;
+    const JobId id = type == JobType::Copy || type == JobType::Move
+                         ? app_->CopyOrMove(std::move(sources), target, type == JobType::Move)
+                         : app_->Remove(std::move(sources), type == JobType::Delete);
+    if (id == 0) return;   // không có gì để làm (ví dụ: di chuyển vào đúng thư mục đang chứa)
+    jobTitles_[id] = title;
     UpdateShutdownBlock();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -2123,15 +2125,9 @@ void MainWindow::BeginRename() {
             return;
         }
         if (clean == name) return;
-        const Utf8 newName = win32::Narrow(clean);
-        runner_->Post([this, path, newName, id] {
-            auto r = fs_.Rename(path, newName);
-            std::optional<FsError> error;
-            if (!r) error = r.Error();
-            host_.PostToUI([this, error, newName, id] {
-                if (error) ShowError(L"Couldn't rename", ErrorText(*error));
-                else ExpectSelection(id, newName);
-            });
+        if (!app_) return;
+        app_->Rename(id, path, win32::Narrow(clean), [this](const Result<void>& r) {
+            if (!r) ShowError(L"Couldn't rename", ErrorText(r.Error()));
         });
     });
 }
@@ -2167,15 +2163,9 @@ void MainWindow::BeginNewFolder() {
             ShowError(L"Couldn't create the folder", error);
             return;
         }
-        const Utf8 folder = win32::Narrow(clean);
-        runner_->Post([this, dir, folder, id] {
-            auto r = fs_.MakeDirectory(dir.Join(folder));
-            std::optional<FsError> error;
-            if (!r) error = r.Error();
-            host_.PostToUI([this, error, folder, id] {
-                if (error) ShowError(L"Couldn't create the folder", ErrorText(*error));
-                else ExpectSelection(id, folder);
-            });
+        if (!app_) return;
+        app_->CreateFolder(id, dir, win32::Narrow(clean), [this](const Result<void>& r) {
+            if (!r) ShowError(L"Couldn't create the folder", ErrorText(r.Error()));
         });
     });
 }
@@ -3949,41 +3939,19 @@ void MainWindow::RefreshActive() {
 }
 
 void MainWindow::ExpectSelection(TabId tab, Utf8 name, Path dir) {
-    pendingSelect_[tab] = PendingSelect{std::move(name), GetTickCount64() + 5000, std::move(dir)};
+    if (app_) app_->ExpectSelection(tab, std::move(name), std::move(dir));
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+// Mục chờ chọn vừa xuất hiện (core: AppController) → cuộn tới nếu tab đang hiện.
 void MainWindow::ApplyPendingSelections() {
-    const ULONGLONG now = GetTickCount64();
-    for (auto it = pendingSelect_.begin(); it != pendingSelect_.end();) {
-        const TabState* tab = tabs_->FindTab(it->first);
-        if (!tab || now > it->second.deadline) {
-            it = pendingSelect_.erase(it);
-            continue;
+    if (!app_ || !app_->HasPendingSelections()) return;
+    for (const auto& [id, entry] : app_->ApplyPendingSelections()) {
+        for (int p = 0; p < 2; ++p) {
+            const PaneSide side = static_cast<PaneSide>(p);
+            if (const TabState* active = ActiveTab(side); active && active->id == id)
+                if (auto row = RowOfEntry(*active, entry)) EnsureVisible(side, *row);
         }
-        bool done = false;
-        const Path& wantDir = it->second.dir;
-        if (tab->view.snapshot && (wantDir.Empty() || SamePathCI(tab->view.snapshot->path.Str(), wantDir.Str()))) {
-            const DirectorySnapshot& s = *tab->view.snapshot;
-            for (size_t i = 0; i < s.entries.size(); ++i) {
-                if (s.Name(s.entries[i]) != it->second.name) continue;
-                const uint32_t entry = static_cast<uint32_t>(i);
-                Selection sel;
-                sel.entries = {entry};
-                sel.anchor = entry;
-                sel.focus = entry;
-                tabs_->SetSelection(tab->id, std::move(sel));
-                PaneSide side = PaneSide::Left;
-                for (int p = 0; p < 2; ++p)
-                    for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(p)).tabs)
-                        if (t.id == it->first) side = static_cast<PaneSide>(p);
-                if (const TabState* active = ActiveTab(side); active && active->id == it->first)
-                    if (auto row = RowOfEntry(*active, entry)) EnsureVisible(side, *row);
-                done = true;
-                break;
-            }
-        }
-        it = done ? pendingSelect_.erase(it) : std::next(it);
     }
 }
 

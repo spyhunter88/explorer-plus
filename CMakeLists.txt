@@ -48,6 +48,7 @@ set(CORE_HEADERS
     src/core/FileNames.h
     src/core/DropPolicy.h
     src/core/RecentFilter.h
+    src/core/AppController.h
     src/core/persist/KeyValue.h
     src/core/persist/SessionFile.h
     src/core/persist/SharedSettings.h
@@ -78,6 +79,7 @@ set(CORE_SOURCES
     src/core/FileNames.cpp
     src/core/DropPolicy.cpp
     src/core/RecentFilter.cpp
+    src/core/AppController.cpp
     src/core/persist/SessionFile.cpp
     src/core/persist/SharedSettings.cpp
     src/core/persist/WorkspaceStore.cpp
@@ -115,6 +117,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/SelectionTest.cpp
         tests/core/FileNamesDropTest.cpp
         tests/core/PersistTest.cpp
+        tests/core/AppControllerTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/common

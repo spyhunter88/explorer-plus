@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "AppController.h"
 #include "BackgroundRunner.h"
 #include "CompactMenu.h"
 #include "D2DRenderer.h"
@@ -209,11 +210,6 @@ private:
     struct PendingConflict {
         ConflictRequest request;
         ConflictReply   reply;
-    };
-    struct PendingSelect {
-        Utf8      name;
-        ULONGLONG deadline;
-        Path      dir;   // rỗng: thư mục nào cũng được; ngược lại chỉ chọn khi tab đã ở thư mục này
     };
     struct ColumnDrag {
         int   column;
@@ -545,9 +541,11 @@ private:
     Win32Environment  env_;
     Win32AppHost      host_;
     Win32LaneLock     laneLock_;   // lane của JobQueue dùng chung giữa các cửa sổ (QĐ-5); sống lâu hơn jobs_
-    std::unique_ptr<VirtualFS>        vfs_;
-    std::unique_ptr<TabManager>       tabs_;
-    std::unique_ptr<JobQueue>         jobs_;
+    // Core của cửa sổ (VirtualFS, TabManager, JobQueue, lệnh thao tác file). tabs_ / jobs_ trỏ vào bên trong app_
+    // (lối tắt cho mã sẵn có); nullptr trước OnCreated và sau OnDestroy.
+    std::unique_ptr<AppController>    app_;
+    TabManager*                       tabs_ = nullptr;
+    JobQueue*                         jobs_ = nullptr;
     std::unique_ptr<IconCache>        icons_;
     std::unique_ptr<BackgroundRunner> runner_;
     std::unique_ptr<ShellFileOperations> shellOps_;   // chế độ hộp thoại Windows
@@ -648,7 +646,6 @@ private:
     DropTarget*               dropTarget_ = nullptr;
     std::wstring typeAhead_;
     ULONGLONG    typeAheadTick_ = 0;
-    std::map<TabId, PendingSelect> pendingSelect_;
     std::map<TabId, uint64_t>      dismissedError_;
     std::deque<PendingConflict>    conflicts_;
     bool conflictDialogOpen_ = false;

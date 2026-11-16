@@ -1,6 +1,6 @@
 # Phương án: sửa các issue kiến trúc (rà soát 2026-11-16)
 
-> Trạng thái (2026-11-16): đã làm hết trừ A2 bước 2–4 và A12 mục 4–5 — xem cột Trạng thái ở §1. Ban đầu: Mọi nhận định dưới đây rút ra từ việc đọc code ở commit `70f2f74`; chưa issue nào được tái hiện bằng test hay chạy app. Việc đầu tiên của mỗi mục là viết test tái hiện.
+> Trạng thái (2026-11-16): đã làm hết trừ A12 mục 4–5 (CI, lưu trữ tài liệu cũ — chờ chủ dự án) — xem cột Trạng thái ở §1. Ban đầu: Mọi nhận định dưới đây rút ra từ việc đọc code ở commit `70f2f74`; chưa issue nào được tái hiện bằng test hay chạy app. Việc đầu tiên của mỗi mục là viết test tái hiện.
 > Đọc trước: [docs/ARCHITECTURE.md](../ARCHITECTURE.md) §3, §4, §8, §9, §12; `src/core/JobQueue.cpp`, `src/core/VirtualFS.cpp`, `src/ui/win32/MainWindow.h`.
 
 ## 0. Quy ước cho người hiện thực
@@ -39,7 +39,7 @@
 | 8 | A11 — Luồng tìm kiếm có chủ | Nhẹ | ui | xong |
 | 9 | A3 — Lane theo ổ vật lý dùng chung giữa các cửa sổ | Nghiêm trọng (trái QĐ-5) | core + platform | xong (chưa thử tay hai cửa sổ) |
 | 10 | A8 — JobQueue: bớt bộ nhớ khi quét, thu hồi luồng | Trung bình | core | xong (chưa đo bộ nhớ 500k file) |
-| 11 | A2 — Kéo logic nghiệp vụ từ `MainWindow` về Core | Nghiêm trọng (dài hạn) | core + ui | bước 1 xong (Selection); bước 2–4 chưa làm |
+| 11 | A2 — Kéo logic nghiệp vụ từ `MainWindow` về Core | Nghiêm trọng (dài hạn) | core + ui | xong (bước 3: đọc/ghi file cấu hình vẫn ở UI, chưa thêm IEnvironment::ReadUserFile — Core đã không phụ thuộc file) |
 | 12 | A12 — Tài liệu, CMake, CI | Nhẹ | docs + build | xong 1–3; CI và lưu trữ tài liệu cũ chờ chủ dự án quyết |
 
 A1 đứng đầu vì chạm tới dữ liệu người dùng. A9 đi ngay sau vì A1 và A3 dùng lại hàm so sánh đường dẫn. A2 để gần cuối vì lớn nhất và không chặn mục nào khác; nó chia thành nhiều bước nhỏ làm được xen kẽ.

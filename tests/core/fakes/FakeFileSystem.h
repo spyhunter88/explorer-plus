@@ -319,8 +319,27 @@ public:
         return {};
     }
 
-    Result<void> Rename(const Path& p, std::string_view) override {
-        return MakeFsError(FsErrorCode::NotSupported, p);
+    // Đổi tên trong cùng thư mục (kéo theo các nút con). Đích tồn tại → AlreadyExists.
+    Result<void> Rename(const Path& p, std::string_view newName) override {
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
+        if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
+        const auto parent = p.Parent();
+        if (!parent) return MakeFsError(FsErrorCode::InvalidName, p);
+        const Utf8 to = parent->Join(newName).Str();
+        if (nodes_.count(to)) return MakeFsError(FsErrorCode::AlreadyExists, Path(to));
+        const Utf8 from = p.Str(), prefix = from + "/";
+        std::vector<std::pair<Utf8, Node>> moved;
+        for (auto it = nodes_.begin(); it != nodes_.end();) {
+            if (it->first == from || it->first.rfind(prefix, 0) == 0) {
+                moved.emplace_back(to + it->first.substr(from.size()), it->second);
+                it = nodes_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto& [k, n] : moved) nodes_[k] = n;
+        return {};
     }
 
 private:
