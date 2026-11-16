@@ -16,6 +16,8 @@
 #include "ConflictDialog.h"
 #include "DragDrop.h"
 #include "Format.h"
+#include "DropPolicy.h"
+#include "FileNames.h"
 #include "JumpList.h"
 #include "Selection.h"
 #include "SettingsDialog.h"
@@ -101,44 +103,27 @@ void OpenInExplorer(BackgroundRunner& runner, const Path& path, bool select) {
     });
 }
 
-// Chuẩn hoá tên người dùng gõ khi đổi tên / tạo thư mục, như Explorer: bỏ khoảng trắng ở hai đầu và
-// dấu chấm ở cuối. Win32 vẫn tự cắt các ký tự này, nhưng qua đường dẫn \\?\ (Win32FileSystem) thì
-// không — khi đó sẽ tạo ra mục mà Shell và Thùng rác không mở được (không xoá được bằng Del).
+// Tên người dùng gõ khi đổi tên / tạo thư mục: quy tắc ở core/FileNames (kWindowsNameRules — đường dẫn \\?\ của
+// Win32FileSystem không tự cắt khoảng trắng / dấu chấm cuối như Win32, sẽ tạo ra mục Shell không mở được).
 // Trả về rỗng và đặt `error` nếu tên không hợp lệ.
-std::wstring CleanFileName(std::wstring name, std::wstring& error) {
-    const auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == 0x3000 || c == 0x00A0; };
-    while (!name.empty() && isSpace(name.front())) name.erase(name.begin());
-    while (!name.empty() && (isSpace(name.back()) || name.back() == L'.')) name.pop_back();
-    if (name.empty()) {
-        error = L"The name cannot be empty.";
-        return {};
+std::wstring CleanFileName(const std::wstring& typed, std::wstring& error) {
+    const CleanedName c = ::CleanFileName(win32::Narrow(typed), kWindowsNameRules);
+    const std::wstring name = win32::Widen(c.name);
+    switch (c.problem) {
+    case NameProblem::None: return name;
+    case NameProblem::Empty: error = L"The name cannot be empty."; break;
+    case NameProblem::InvalidChar:
+        error = L"A name cannot contain any of these characters: / \\ : * ? \" < > |";
+        break;
+    case NameProblem::Reserved: error = L"\"" + name + L"\" is a name reserved by Windows."; break;
     }
-    for (wchar_t c : name) {
-        if (c < 32 || wcschr(L"/\\:*?\"<>|", c)) {
-            error = L"A name cannot contain any of these characters: / \\ : * ? \" < > |";
-            return {};
-        }
-    }
-    // Tên thiết bị dành riêng của Windows (kể cả khi có đuôi: "con.txt").
-    std::wstring stem = name.substr(0, name.find(L'.'));
-    for (auto& c : stem) c = static_cast<wchar_t>(std::towupper(c));
-    static const wchar_t* const kReserved[] = {L"CON", L"PRN", L"AUX", L"NUL", L"COM1", L"COM2", L"COM3",
-                                               L"COM4", L"COM5", L"COM6", L"COM7", L"COM8", L"COM9", L"LPT1",
-                                               L"LPT2", L"LPT3", L"LPT4", L"LPT5", L"LPT6", L"LPT7", L"LPT8",
-                                               L"LPT9"};
-    for (const wchar_t* r : kReserved) {
-        if (stem == r) {
-            error = L"\"" + name + L"\" is a name reserved by Windows.";
-            return {};
-        }
-    }
-    return name;
+    return {};
 }
 
+// Phần tên được bôi sẵn khi đổi tên (đơn vị UTF-16 cho ô EDIT).
 std::wstring StemSelectionEnd(const std::wstring& name, bool isDirectory) {
-    if (isDirectory) return name;
-    const size_t dot = name.rfind(L'.');
-    return (dot == std::wstring::npos || dot == 0) ? name : name.substr(0, dot);
+    const Utf8 utf8 = win32::Narrow(name);
+    return win32::Widen(StemForRename(utf8, isDirectory));
 }
 
 // Đọc phần đầu file để xem trước: UTF-16 (có BOM), UTF-8, hoặc mã ANSI của hệ thống.
@@ -2411,40 +2396,24 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
     }
 }
 
-// Giống Explorer: Ctrl → copy, Shift → di chuyển, Alt → copy (chưa hỗ trợ tạo shortcut);
-// không giữ phím: cùng ổ → di chuyển, khác ổ → copy.
-// `dir` rỗng = thả vào "Đã ghim": hiệu ứng "liên kết" (không bao giờ MOVE — nguồn kéo như Explorer sẽ xoá
-// file gốc nếu nhận MOVE). Không kiểm tra "có thư mục không" ở đây: hàm này chạy mỗi lần chuột di chuyển trên
-// UI thread, hỏi đĩa (ổ mạng) có thể treo; OnDrop lọc thư mục trên luồng nền, file bị bỏ qua.
+// Quy tắc ở core/DropPolicy (giống Explorer; Alt chưa tạo shortcut). `dir` rỗng = thả vào "Đã ghim".
+// Không kiểm tra "có thư mục không" ở đây: hàm này chạy mỗi lần chuột di chuyển trên UI thread, hỏi đĩa
+// (ổ mạng) có thể treo; OnDrop lọc thư mục trên luồng nền, file bị bỏ qua.
 DWORD MainWindow::ChooseDropEffect(const Path& dir, DWORD keys, DWORD allowed, const std::vector<Path>& paths) const {
-    if (paths.empty()) return DROPEFFECT_NONE;
-    if (dir.Empty()) {
-        return (allowed & DROPEFFECT_LINK) ? DROPEFFECT_LINK : (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    DropQuery q;
+    q.ctrl = (keys & MK_CONTROL) != 0;
+    q.shift = (keys & MK_SHIFT) != 0;
+    q.alt = (keys & MK_ALT) != 0;
+    q.allowed = static_cast<uint8_t>(((allowed & DROPEFFECT_COPY) ? static_cast<uint8_t>(DropEffect::Copy) : 0) |
+                                     ((allowed & DROPEFFECT_MOVE) ? static_cast<uint8_t>(DropEffect::Move) : 0) |
+                                     ((allowed & DROPEFFECT_LINK) ? static_cast<uint8_t>(DropEffect::Link) : 0));
+    switch (DecideDropEffect(dir, paths, q, fs_)) {
+    case DropEffect::Copy: return DROPEFFECT_COPY;
+    case DropEffect::Move: return DROPEFFECT_MOVE;
+    case DropEffect::Link: return DROPEFFECT_LINK;
+    case DropEffect::None: break;
     }
-    for (const Path& p : paths)
-        if (IsSameOrInside(dir, p)) return DROPEFFECT_NONE;   // thả vào chính nó / thư mục con của nó
-
-    DWORD want;
-    if (keys & MK_CONTROL) want = DROPEFFECT_COPY;
-    else if (keys & MK_SHIFT) want = DROPEFFECT_MOVE;
-    else if (keys & MK_ALT) want = DROPEFFECT_COPY;
-    else {
-        const std::string_view a = dir.Str(), b = paths[0].Str();
-        const size_t ra = PathRootLength(a), rb = PathRootLength(b);
-        want = ra > 0 && SamePathCI(a.substr(0, ra), b.substr(0, rb)) ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
-    }
-    if (!(want & allowed))
-        want = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
-
-    if (want == DROPEFFECT_MOVE) {
-        // Di chuyển vào đúng thư mục đang chứa: không làm gì.
-        const bool allThere = std::all_of(paths.begin(), paths.end(), [&](const Path& p) {
-            const auto parent = p.Parent();
-            return parent && SamePathCI(parent->Str(), dir.Str());
-        });
-        if (allThere) return DROPEFFECT_NONE;
-    }
-    return want;
+    return DROPEFFECT_NONE;
 }
 
 DWORD MainWindow::OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths) {

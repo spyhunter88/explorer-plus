@@ -45,6 +45,8 @@ set(CORE_HEADERS
     src/core/IPlatform.h
     src/core/FileSearch.h
     src/core/Selection.h
+    src/core/FileNames.h
+    src/core/DropPolicy.h
     src/core/JobQueue.h
     src/core/TabManager.h
     src/core/VirtualFS.h
@@ -68,6 +70,8 @@ set(CORE_SOURCES
     src/core/JobQueue.cpp
     src/core/FileSearch.cpp
     src/core/Selection.cpp
+    src/core/FileNames.cpp
+    src/core/DropPolicy.cpp
 )
 
 find_package(Threads REQUIRED)
@@ -100,6 +104,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/JobQueueTest.cpp
         tests/core/FileSearchTest.cpp
         tests/core/SelectionTest.cpp
+        tests/core/FileNamesDropTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/common
