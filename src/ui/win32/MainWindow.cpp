@@ -32,6 +32,29 @@ constexpr UINT_PTR kBackgroundTimer = 4;   // chế độ chạy nền: cập nh
 constexpr UINT_PTR kMarqueeTimer = 5;      // kéo khung chọn ra ngoài danh sách: tự cuộn
 constexpr UINT kShellOpDoneMessage = WM_APP + 20;      // ShellFileOperations báo xong một thao tác
 constexpr UINT kBackgroundDoneMessage = WM_APP + 21;   // chạy nền xong hết → huỷ cửa sổ, thoát
+constexpr DWORD kShutdownGraceMs = 3000;   // đóng cửa sổ: thời gian tối đa chờ các luồng đọc dừng (OnDestroy)
+
+// Kết thúc tiến trình nếu đối tượng chưa bị huỷ sau `ms` (xem MainWindow::OnDestroy).
+class ShutdownWatchdog {
+public:
+    explicit ShutdownWatchdog(DWORD ms) : done_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+        thread_ = std::thread([this, ms] {
+            if (WaitForSingleObject(done_, ms) == WAIT_TIMEOUT) TerminateProcess(GetCurrentProcess(), 0);
+        });
+    }
+    ~ShutdownWatchdog() {
+        SetEvent(done_);
+        thread_.join();
+        CloseHandle(done_);
+    }
+    ShutdownWatchdog(const ShutdownWatchdog&) = delete;
+    ShutdownWatchdog& operator=(const ShutdownWatchdog&) = delete;
+
+private:
+    HANDLE      done_;
+    std::thread thread_;
+};
+
 constexpr float kTitleHeight = 40;     // phải khớp MainWindowPaint.cpp
 constexpr size_t kPreviewTextBytes = 32 * 1024;
 constexpr size_t kPreviewTextLines = 400;
@@ -722,11 +745,20 @@ void MainWindow::OnDestroy() {
     if (shutdownBlocked_) ShutdownBlockReasonDestroy(hwnd_);
     shellOps_.reset();   // chờ thao tác Windows còn chạy (không huỷ được từ ngoài)
     // Thứ tự: job (huỷ thao tác đang chạy) → tab → VirtualFS → icon → runner → host.
+    // jobs_ KHÔNG nằm trong vùng canh giờ: phải chờ thao tác ghi dừng hẳn và file ghi dở được dọn.
     jobs_.reset();
-    tabs_.reset();
-    vfs_.reset();
-    icons_.reset();
-    runner_.reset();
+    {
+        // Từ đây chỉ còn dừng các luồng đọc (liệt kê, icon, tìm kiếm, việc lẻ). Một luồng kẹt trong lời gọi OS
+        // ở ổ mạng chết không huỷ được và giữ tiến trình hàng chục giây: hết hạn thì kết thúc tiến trình luôn
+        // (phiên đã lưu trong OnClose / EnterBackgroundMode, không còn gì đang ghi).
+        ShowWindow(hwnd_, SW_HIDE);
+        ShutdownWatchdog watchdog(kShutdownGraceMs);
+        search_.Shutdown();
+        tabs_.reset();
+        vfs_.reset();
+        icons_.reset();
+        runner_.reset();
+    }
     host_.Detach();
     PostQuitMessage(0);
 }
