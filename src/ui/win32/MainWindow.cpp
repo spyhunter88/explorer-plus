@@ -17,6 +17,7 @@
 #include "DragDrop.h"
 #include "Format.h"
 #include "JumpList.h"
+#include "Selection.h"
 #include "SettingsDialog.h"
 #include "ShellIntegration.h"
 #include "win32/Win32Util.h"
@@ -1164,10 +1165,7 @@ const TabState* MainWindow::ActiveTab(PaneSide side) const {
 }
 
 std::optional<size_t> MainWindow::RowOfEntry(const TabState& tab, uint32_t entry) const {
-    const auto& order = tab.view.order;
-    auto it = std::find(order.begin(), order.end(), entry);
-    if (it == order.end()) return std::nullopt;
-    return static_cast<size_t>(it - order.begin());
+    return ::RowOfEntry(tab.view, entry);
 }
 
 Path MainWindow::EntryPath(const TabState& tab, uint32_t entry) const {
@@ -1855,23 +1853,10 @@ void MainWindow::OnChar(wchar_t ch) {
     typeAheadTick_ = now;
     typeAhead_.push_back(static_cast<wchar_t>(std::towlower(ch)));
 
-    const DirectoryView& v = tab->view;
-    const size_t rows = v.RowCount();
-    size_t start = 0;
-    if (tab->selection.focus)
-        if (auto r = RowOfEntry(*tab, *tab->selection.focus)) start = typeAhead_.size() == 1 ? *r + 1 : *r;
-    for (size_t i = 0; i < rows; ++i) {
-        const size_t row = (start + i) % rows;
-        std::wstring name = win32::Widen(v.RowName(row));
-        if (name.size() < typeAhead_.size()) continue;
-        bool match = true;
-        for (size_t k = 0; k < typeAhead_.size() && match; ++k)
-            match = std::towlower(name[k]) == typeAhead_[k];
-        if (match) {
-            SetFocusRow(ActiveSide(), row, false);
-            break;
-        }
-    }
+    Utf8 prefix = win32::Narrow(typeAhead_);
+    FoldCaseUtf8(prefix);
+    if (auto row = TypeAheadRow(tab->view, tab->selection, prefix, typeAhead_.size() == 1))
+        SetFocusRow(ActiveSide(), *row, false);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1925,17 +1910,7 @@ void MainWindow::UpdateMarquee() {
             }
     }
 
-    std::vector<uint32_t> hit = inside;
-    std::sort(hit.begin(), hit.end());
-    Selection sel;
-    if (m.toggle) {   // Ctrl: đảo trạng thái
-        std::set_symmetric_difference(m.base.begin(), m.base.end(), hit.begin(), hit.end(),
-                                      std::back_inserter(sel.entries));
-    } else {
-        std::set_union(m.base.begin(), m.base.end(), hit.begin(), hit.end(), std::back_inserter(sel.entries));
-    }
-    sel.focus = inside.empty() ? tab->selection.focus : std::optional<uint32_t>(inside.front());
-    sel.anchor = sel.focus;
+    Selection sel = ApplyMarquee(m.base, inside, m.toggle, tab->selection.focus);   // Ctrl: đảo trạng thái
     if (sel.entries != tab->selection.entries || sel.focus != tab->selection.focus)
         tabs_->SetSelection(tab->id, std::move(sel));
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2006,75 +1981,32 @@ void MainWindow::SelectRow(PaneSide side, size_t row, bool ctrl, bool shift) {
         SetFocusRow(side, row, true);
         return;
     }
-    const uint32_t entry = tab->view.order[row];
-    Selection sel;
-    if (ctrl) {
-        sel.entries = tab->selection.entries;
-        auto it = std::lower_bound(sel.entries.begin(), sel.entries.end(), entry);
-        if (it != sel.entries.end() && *it == entry) sel.entries.erase(it);
-        else sel.entries.insert(it, entry);
-    } else {
-        sel.entries = {entry};
-    }
-    sel.anchor = entry;
-    sel.focus = entry;
-    tabs_->SetSelection(tab->id, std::move(sel));
+    tabs_->SetSelection(tab->id, ctrl ? ToggleRow(tab->view, tab->selection, row) : SelectOnly(tab->view, row));
 }
 
 void MainWindow::SetFocusRow(PaneSide side, size_t row, bool extend) {
     const TabState* tab = ActiveTab(side);
     if (!tab || row >= tab->view.RowCount()) return;
-    const uint32_t entry = tab->view.order[row];
-    Selection sel;
-    std::optional<size_t> anchorRow;
-    if (extend && tab->selection.anchor) anchorRow = RowOfEntry(*tab, *tab->selection.anchor);
-    if (anchorRow) {
-        const size_t a = std::min(*anchorRow, row), b = std::max(*anchorRow, row);
-        for (size_t r = a; r <= b; ++r) sel.entries.push_back(tab->view.order[r]);
-        std::sort(sel.entries.begin(), sel.entries.end());
-        sel.anchor = tab->selection.anchor;
-    } else {
-        sel.entries = {entry};
-        sel.anchor = entry;
-    }
-    sel.focus = entry;
-    tabs_->SetSelection(tab->id, std::move(sel));
+    tabs_->SetSelection(tab->id, FocusRow(tab->view, tab->selection, row, extend));
     EnsureVisible(side, row);
 }
 
 void MainWindow::MoveFocus(long delta, bool extend) {
     const TabState* tab = ActiveTab();
     if (!tab) return;
-    const size_t rows = tab->view.RowCount();
-    if (rows == 0) return;
-    long current = -1;
-    if (tab->selection.focus)
-        if (auto r = RowOfEntry(*tab, *tab->selection.focus)) current = static_cast<long>(*r);
-    long target;
-    if (current < 0) target = delta > 0 ? 0 : static_cast<long>(rows) - 1;
-    else target = static_cast<long>(std::clamp<long long>(static_cast<long long>(current) + delta, 0,
-                                                          static_cast<long long>(rows) - 1));
-    SetFocusRow(ActiveSide(), static_cast<size_t>(target), extend);
+    if (auto target = MoveTarget(tab->view, tab->selection, delta)) SetFocusRow(ActiveSide(), *target, extend);
 }
 
 void MainWindow::SelectAll() {
     const TabState* tab = ActiveTab();
     if (!tab) return;
-    Selection sel;
-    sel.entries = tab->view.order;
-    std::sort(sel.entries.begin(), sel.entries.end());
-    sel.anchor = tab->selection.anchor;
-    sel.focus = tab->selection.focus;
-    tabs_->SetSelection(tab->id, std::move(sel));
+    tabs_->SetSelection(tab->id, SelectAllRows(tab->view, tab->selection));
 }
 
 void MainWindow::ClearSelection() {
     const TabState* tab = ActiveTab();
     if (!tab || tab->selection.entries.empty()) return;
-    Selection sel;
-    sel.focus = tab->selection.focus;
-    sel.anchor = tab->selection.focus;
-    tabs_->SetSelection(tab->id, std::move(sel));
+    tabs_->SetSelection(tab->id, ClearKeepFocus(tab->selection));
 }
 
 void MainWindow::ScrollTo(PaneSide side, long topLine) {
