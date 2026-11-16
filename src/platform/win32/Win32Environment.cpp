@@ -42,6 +42,10 @@ Utf8 DisplayName(const Path& path) {
 } // namespace
 
 Path Win32Environment::UserDataDirectory() const {
+    // Chạy thử bản dev / kiểm thử tay mà không đụng dữ liệu của bản đang dùng hằng ngày.
+    wchar_t custom[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"EXPLORERPLUS_DATA_DIR", custom, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) return win32::FromNativePath(custom);
     Path base = KnownFolder(FOLDERID_RoamingAppData);
     return base.Empty() ? base : base.Join("ExplorerPlus");
 }

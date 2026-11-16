@@ -32,8 +32,6 @@ constexpr UINT_PTR kBackgroundTimer = 4;   // chế độ chạy nền: cập nh
 constexpr UINT_PTR kMarqueeTimer = 5;      // kéo khung chọn ra ngoài danh sách: tự cuộn
 constexpr UINT kShellOpDoneMessage = WM_APP + 20;      // ShellFileOperations báo xong một thao tác
 constexpr UINT kBackgroundDoneMessage = WM_APP + 21;   // chạy nền xong hết → huỷ cửa sổ, thoát
-// Cài đặt đổi ở một instance → báo các instance khác (wParam: bit 0 confirmTrash, bit 1 hộp thoại Windows).
-const UINT kSettingsChangedMessage = RegisterWindowMessageW(L"ExplorerPlus.SettingsChanged");
 constexpr float kTitleHeight = 40;     // phải khớp MainWindowPaint.cpp
 constexpr size_t kPreviewTextBytes = 32 * 1024;
 constexpr size_t kPreviewTextLines = 400;
@@ -264,8 +262,6 @@ void MainWindow::OnCreated() {
     showSidebar_ = session_.showSidebar;
     showExtensions_ = session_.showExtensions;
     showPreview_ = session_.showPreview;
-    confirmTrash_ = session_.confirmTrash;
-    windowsFileDialogs_ = session_.windowsFileDialogs;
     viewMode_ = static_cast<ViewMode>(std::clamp(session_.viewMode, 0, 3));
     // Độ rộng cột: định dạng cũ (Tên / Kích thước / Ngày sửa), rồi định dạng mới theo id cột.
     const int legacy[3] = {kColName, kColSize, kColModified};
@@ -280,19 +276,19 @@ void MainWindow::OnCreated() {
                 order.push_back(c);
         columns_ = std::move(order);
     }
-    recentHidden_ = session_.recentHidden;
-    recentIgnorePaths_ = session_.recentIgnorePaths;
-    recentIgnoreTypes_ = session_.recentIgnoreTypes;
-    recentShow_ = session_.recentShow;
-    recentCount_ = session_.recentCount;
-    useCompactMenu_ = session_.compactMenu;
     if (session_.previewWidth > 0) previewWidth_ = session_.previewWidth;
     if (session_.sidebarCollapsed) sidebarCollapsed_ = *session_.sidebarCollapsed & ((1u << kSectionCount) - 1);
-    pinned_ = session_.pinned;
-    workspacesEnabled_ = session_.workspacesEnabled;
-    workspaceMaxTabs_ = std::clamp(session_.workspaceMaxTabs, 1, kWorkspaceTabsLimit);
-    jumpListSources_ = session_.jumpListSources;
-    jumpShortcuts_ = session_.jumpShortcuts;
+    // Cài đặt dùng chung (settings.txt). Chưa có file: chuyển từ session.txt kiểu cũ (≤ 0.8.0) một lần.
+    SharedSettings shared;
+    if (!ReadSharedSettings(SharedSettingsFile(), shared)) {
+        if (session_.hasLegacy) shared = session_.legacy;
+        const Path dataDir = env_.UserDataDirectory();
+        if (!dataDir.Empty()) {
+            (void)fs_.MakeDirectory(dataDir);
+            WriteSharedSettings(SharedSettingsFile(), shared);
+        }
+    }
+    LoadSharedFields(shared);
 
     if (freshWindow_) dualPane_ = false;   // cửa sổ tách ra: một panel, chỉ các tab được truyền vào
     std::vector<SessionTab> startTabs = freshWindow_ ? std::vector<SessionTab>{} : session_.tabs;
@@ -553,22 +549,75 @@ void MainWindow::ApplySettings(const SettingsValues& v) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-// Instance khác đổi Cài đặt (đã ghi file phiên): đọc lại phần cài đặt dùng chung, giữ nguyên bố cục cửa sổ này.
-void MainWindow::ApplySettingsFromSession() {
-    const Session s = LoadSession(env_.UserDataDirectory().Join("session.txt"));
+// ---------------------------------------------------------------------------
+// Cài đặt dùng chung (settings.txt — Settings.h)
+// ---------------------------------------------------------------------------
+
+Path MainWindow::SharedSettingsFile() const { return env_.UserDataDirectory().Join("settings.txt"); }
+
+void MainWindow::LoadSharedFields(const SharedSettings& s) {
     confirmTrash_ = s.confirmTrash;
     windowsFileDialogs_ = s.windowsFileDialogs;
+    useCompactMenu_ = s.compactMenu;
+    contextMenuItems_ = s.contextMenuItems;
     recentIgnorePaths_ = s.recentIgnorePaths;
     recentIgnoreTypes_ = s.recentIgnoreTypes;
     recentShow_ = s.recentShow;
     recentCount_ = s.recentCount;
-    useCompactMenu_ = s.compactMenu;
-    ApplyRecentFilter();
     workspacesEnabled_ = s.workspacesEnabled;
     workspaceMaxTabs_ = std::clamp(s.workspaceMaxTabs, 1, kWorkspaceTabsLimit);
     jumpListSources_ = s.jumpListSources;
     jumpShortcuts_ = s.jumpShortcuts;
+    pinned_ = s.pinned;
+    recentHidden_ = s.recentHidden;
+}
+
+// Các trường do hộp thoại Cài đặt sửa (không gồm thư mục ghim và mục Gần đây đã ẩn).
+void MainWindow::StoreSettingsFields(SharedSettings& s) const {
+    s.confirmTrash = confirmTrash_;
+    s.windowsFileDialogs = windowsFileDialogs_;
+    s.compactMenu = useCompactMenu_;
+    s.contextMenuItems = contextMenuItems_;
+    s.recentIgnorePaths = recentIgnorePaths_;
+    s.recentIgnoreTypes = recentIgnoreTypes_;
+    s.recentShow = recentShow_;
+    s.recentCount = recentCount_;
+    s.workspacesEnabled = workspacesEnabled_;
+    s.workspaceMaxTabs = workspaceMaxTabs_;
+    s.jumpListSources = jumpListSources_;
+    s.jumpShortcuts = jumpShortcuts_;
+}
+
+// Bản trong bộ nhớ: dùng khi settings.txt chưa có (ví dụ bị xoá trong lúc chạy).
+SharedSettings MainWindow::CurrentShared() const {
+    SharedSettings s;
+    StoreSettingsFields(s);
+    s.pinned = pinned_;
+    s.recentHidden = recentHidden_;
+    return s;
+}
+
+void MainWindow::ApplyShared(const SharedSettings& s) {
+    LoadSharedFields(s);
+    ApplyRecentFilter();
     UpdateJumpListNow();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Đọc lại bản mới nhất trên đĩa → sửa đúng phần đổi → ghi → áp dụng → báo các cửa sổ khác.
+// Không bao giờ ghi cả danh sách từ bộ nhớ đè lên: cửa sổ khác có thể vừa thêm một mục.
+void MainWindow::EditShared(const std::function<void(SharedSettings&)>& edit) {
+    const Path dir = env_.UserDataDirectory();
+    if (dir.Empty()) return;
+    (void)fs_.MakeDirectory(dir);   // đã tồn tại cũng được
+    ApplyShared(UpdateSharedSettings(SharedSettingsFile(), CurrentShared(), edit));
+    BroadcastSettingsChanged();
+}
+
+// Cửa sổ khác vừa ghi settings.txt.
+void MainWindow::ReloadSharedSettings() {
+    SharedSettings s = CurrentShared();
+    if (ReadSharedSettings(SharedSettingsFile(), s)) ApplyShared(s);
 }
 
 bool MainWindow::IsThisPcTab(const TabState& tab) const {
@@ -620,10 +669,11 @@ void MainWindow::ApplyRecentFilter() {
 }
 
 void MainWindow::HideRecent(const Path& path) {
-    if (std::none_of(recentHidden_.begin(), recentHidden_.end(), [&](const Path& h) { return h == path; }))
-        recentHidden_.push_back(path);
-    if (recentHidden_.size() > 500) recentHidden_.erase(recentHidden_.begin());   // giữ file phiên gọn
-    ApplyRecentFilter();
+    EditShared([&](SharedSettings& s) {
+        auto& h = s.recentHidden;
+        if (std::none_of(h.begin(), h.end(), [&](const Path& x) { return x == path; })) h.push_back(path);
+        if (h.size() > 500) h.erase(h.begin());   // giữ file gọn
+    });
 }
 
 void MainWindow::SaveSessionNow() {
@@ -635,24 +685,11 @@ void MainWindow::SaveSessionNow() {
     s.showSidebar = showSidebar_;
     s.showExtensions = showExtensions_;
     s.showPreview = showPreview_;
-    s.confirmTrash = confirmTrash_;
-    s.windowsFileDialogs = windowsFileDialogs_;
     s.viewMode = static_cast<int>(viewMode_);
     for (int c = 0; c < kColumnCount; ++c) s.columnWidths[c] = colWidth_[c];
     s.columnOrder = columns_;
-    s.recentHidden = recentHidden_;
-    s.recentIgnorePaths = recentIgnorePaths_;
-    s.recentIgnoreTypes = recentIgnoreTypes_;
-    s.recentShow = recentShow_;
-    s.recentCount = recentCount_;
-    s.compactMenu = useCompactMenu_;
     s.previewWidth = previewWidth_;
     s.sidebarCollapsed = sidebarCollapsed_;
-    s.pinned = pinned_;
-    s.workspacesEnabled = workspacesEnabled_;
-    s.workspaceMaxTabs = workspaceMaxTabs_;
-    s.jumpListSources = jumpListSources_;
-    s.jumpShortcuts = jumpShortcuts_;
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     if (GetWindowPlacement(hwnd_, &wp)) s.placement = wp;
@@ -832,7 +869,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     const auto isCaptionButton = [](WPARAM ht) { return ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE; };
 
     if (msg == kSettingsChangedMessage && msg != 0) {
-        ApplySettingsFromSession();
+        ReloadSharedSettings();
         return 0;
     }
     if (msg == kWorkspacesChangedMessage && msg != 0) {
@@ -3050,27 +3087,11 @@ void MainWindow::ShowSettings(int page) {
     for (const Path& p : jumpShortcuts_) values.jumpShortcuts.push_back(DisplayPath(p));
     ShowSettingsDialog(hwnd_, values, page);
     ApplySettings(values);
-    SaveSessionNow();
-    BroadcastSettingsChanged();
+    SaveSessionNow();   // cột đang hiện: bố cục riêng của cửa sổ này
+    EditShared([this](SharedSettings& s) { StoreSettingsFields(s); });
 }
 
-// Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác
-// (chúng đọc lại phần cài đặt từ file phiên vừa ghi).
-void MainWindow::BroadcastSettingsChanged() {
-    struct Ctx {
-        HWND   self;
-        WPARAM bits;
-    } ctx{hwnd_, 0};
-    EnumWindows(
-        [](HWND w, LPARAM lp) -> BOOL {
-            const auto* c = reinterpret_cast<const Ctx*>(lp);
-            wchar_t cls[64];
-            if (w != c->self && GetClassNameW(w, cls, 64) && wcscmp(cls, kClassName) == 0)
-                PostMessageW(w, kSettingsChangedMessage, c->bits, 0);
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-}
+void MainWindow::BroadcastSettingsChanged() { ::BroadcastSettingsChanged(hwnd_, kClassName); }
 
 void MainWindow::NextTab(int direction) {
     const PaneState& pane = tabs_->State().Pane(ActiveSide());
@@ -3195,16 +3216,16 @@ void MainWindow::ToggleSidebar() {
 }
 
 void MainWindow::PinFolder(const Path& path) {
-    if (path.Empty() || std::find(pinned_.begin(), pinned_.end(), path) != pinned_.end()) return;
-    pinned_.push_back(path);
-    UpdateJumpListNow();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (path.Empty()) return;
+    EditShared([&](SharedSettings& s) {
+        if (std::find(s.pinned.begin(), s.pinned.end(), path) == s.pinned.end()) s.pinned.push_back(path);
+    });
 }
 
 void MainWindow::UnpinFolder(const Path& path) {
-    pinned_.erase(std::remove(pinned_.begin(), pinned_.end(), path), pinned_.end());
-    UpdateJumpListNow();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    EditShared([&](SharedSettings& s) {
+        s.pinned.erase(std::remove(s.pinned.begin(), s.pinned.end(), path), s.pinned.end());
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -3961,8 +3982,11 @@ void MainWindow::RenameViaShell(const Path& item, const std::wstring& oldName, c
         if (!drive) {   // thư mục đã ghim: cập nhật đường dẫn
             if (const auto parent = item.Parent()) {
                 const Path renamed = parent->Join(win32::Narrow(name));
-                for (Path& p : pinned_)
-                    if (p == item) p = renamed;
+                if (std::find(pinned_.begin(), pinned_.end(), item) != pinned_.end())
+                    EditShared([&](SharedSettings& s) {
+                        for (Path& p : s.pinned)
+                            if (p == item) p = renamed;
+                    });
             }
         }
         ReloadPlaces();
@@ -4424,17 +4448,14 @@ void MainWindow::UpdateJumpListNow() {
     if (!UpdateJumpList(categories, removed)) return;   // lần sau thử lại
     jumpSignature_ = signature;
     // Người dùng gỡ một mục "My shortcuts" khỏi jump list (Remove from this list): bỏ khỏi danh sách riêng luôn.
-    const size_t before = jumpShortcuts_.size();
-    jumpShortcuts_.erase(std::remove_if(jumpShortcuts_.begin(), jumpShortcuts_.end(),
-                                        [&](const Path& p) {
-                                            return std::find(removed.begin(), removed.end(),
-                                                             QuoteArgument(win32::ToShellPath(p))) != removed.end();
-                                        }),
-                         jumpShortcuts_.end());
-    if (jumpShortcuts_.size() != before) {
-        SaveSessionNow();
-        BroadcastSettingsChanged();
-    }
+    auto gone = [&](const Path& p) {
+        return std::find(removed.begin(), removed.end(), QuoteArgument(win32::ToShellPath(p))) != removed.end();
+    };
+    if (std::any_of(jumpShortcuts_.begin(), jumpShortcuts_.end(), gone))
+        EditShared([&](SharedSettings& s) {
+            s.jumpShortcuts.erase(std::remove_if(s.jumpShortcuts.begin(), s.jumpShortcuts.end(), gone),
+                                  s.jumpShortcuts.end());
+        });
 }
 
 bool MainWindow::IsJumpShortcut(const Path& path) const {
@@ -4444,15 +4465,14 @@ bool MainWindow::IsJumpShortcut(const Path& path) const {
 
 void MainWindow::ToggleJumpShortcut(const Path& path) {
     if (path.Empty() || win32::IsThisPc(path)) return;
-    if (IsJumpShortcut(path)) {
-        jumpShortcuts_.erase(std::remove_if(jumpShortcuts_.begin(), jumpShortcuts_.end(),
-                                            [&](const Path& p) { return SamePathCI(p.Str(), path.Str()); }),
-                             jumpShortcuts_.end());
-    } else {
-        jumpShortcuts_.push_back(path);
-        jumpListSources_ |= kJumpShortcuts;   // vừa thêm thì phải thấy được
-    }
-    SaveSessionNow();
-    BroadcastSettingsChanged();
-    UpdateJumpListNow();
+    const bool remove = IsJumpShortcut(path);
+    EditShared([&](SharedSettings& s) {
+        auto same = [&](const Path& p) { return SamePathCI(p.Str(), path.Str()); };
+        s.jumpShortcuts.erase(std::remove_if(s.jumpShortcuts.begin(), s.jumpShortcuts.end(), same),
+                              s.jumpShortcuts.end());
+        if (!remove) {
+            s.jumpShortcuts.push_back(path);
+            s.jumpListSources |= kJumpShortcuts;   // vừa thêm thì phải thấy được
+        }
+    });
 }

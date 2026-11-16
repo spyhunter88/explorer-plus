@@ -14,10 +14,7 @@
 //   showHidden=0
 //   dualPane=0
 //   sidebar=1
-//   pin=D:/Dự án          (lặp lại, mỗi dòng một thư mục)
-//   workspaces=1          (bật Workspaces; danh sách workspace nằm ở workspaces.txt — Workspaces.h)
-//   jumpList=11           (bitmask nhóm trong jump list của taskbar: kJump* trong SettingsDialog.h)
-//   jumpShortcut=D:/a     (lặp lại: danh sách riêng của jump list)
+//   (cài đặt dùng chung — ghim, Gần đây, jump list, menu... — nằm ở settings.txt: Settings.h)
 //   previewWidth=300      (DIP)
 //   sidebarCollapsed=4    (bitmask: bit 0 Truy cập nhanh, 1 Đã ghim, 2 Gần đây, 3 Máy tính)
 //   window=<flags>,<showCmd>,<left>,<top>,<right>,<bottom>
@@ -41,16 +38,10 @@ Session LoadSession(const Path& file) {
             s.dualPane = value == "1";
         } else if (key == "sidebar") {
             s.showSidebar = value != "0";
-        } else if (key == "pin" && !value.empty()) {
-            s.pinned.emplace_back(value);
         } else if (key == "view") {
             s.viewMode = std::atoi(value.c_str());
         } else if (key == "extensions") {
             s.showExtensions = value != "0";
-        } else if (key == "confirmTrash") {
-            s.confirmTrash = value != "0";
-        } else if (key == "fileDialogs") {
-            s.windowsFileDialogs = value == "windows";
         } else if (key == "preview") {
             s.showPreview = value == "1";
         } else if (key == "columns") {
@@ -71,31 +62,6 @@ Session LoadSession(const Path& file) {
             while (std::getline(list, item, ','))
                 if (!item.empty()) order.push_back(std::atoi(item.c_str()));
             s.columnOrder = std::move(order);
-        } else if (key == "recentHide" && !value.empty()) {
-            s.recentHidden.emplace_back(value);
-        } else if (key == "recentIgnore" && !value.empty()) {
-            s.recentIgnorePaths.push_back(value);
-        } else if (key == "recentIgnoreTypes") {
-            s.recentIgnoreTypes = value;
-        } else if (key == "menuStyle") {
-            s.compactMenu = value != "classic";
-        } else if (key == "workspaces") {
-            s.workspacesEnabled = value != "0";
-        } else if (key == "workspaceMaxTabs") {
-            const int v = std::atoi(value.c_str());
-            if (v >= 1) s.workspaceMaxTabs = std::min(v, 50);
-        } else if (key == "jumpList" && !value.empty()) {
-            s.jumpListSources = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
-        } else if (key == "jumpShortcut" && !value.empty()) {
-            s.jumpShortcuts.emplace_back(value);
-        } else if (key == "recentHideFolders") {   // khoá cũ: "không hiện thư mục" = chỉ file
-            if (value == "1") s.recentShow = 1;
-        } else if (key == "recentShow") {
-            const int v = std::atoi(value.c_str());
-            if (v >= 0 && v <= 2) s.recentShow = v;
-        } else if (key == "recentCount") {
-            const int v = std::atoi(value.c_str());
-            if (v >= 1) s.recentCount = std::min(v, 20);
         } else if (key == "previewWidth") {
             s.previewWidth = static_cast<float>(std::atof(value.c_str()));
         } else if (key == "sidebarCollapsed" && !value.empty()) {
@@ -118,6 +84,8 @@ Session LoadSession(const Path& file) {
             tab.active = value[2] == '1';
             tab.path = Path(value.substr(4));
             if (!tab.path.Empty()) s.tabs.push_back(std::move(tab));
+        } else if (s.legacy.ParseKey(key, value)) {   // session.txt kiểu cũ (≤ 0.8.0)
+            s.hasLegacy = true;
         }
     }
     return s;
@@ -129,11 +97,9 @@ void SaveSession(const Path& file, const Session& s) {
     out << "showHidden=" << (s.showHidden ? "1" : "0") << "\n";
     out << "dualPane=" << (s.dualPane ? "1" : "0") << "\n";
     out << "sidebar=" << (s.showSidebar ? "1" : "0") << "\n";
-    for (const Path& p : s.pinned) out << "pin=" << p.Str() << "\n";
     out << "view=" << s.viewMode << "\n";
     out << "extensions=" << (s.showExtensions ? "1" : "0") << "\n";
     out << "preview=" << (s.showPreview ? "1" : "0") << "\n";
-    out << "confirmTrash=" << (s.confirmTrash ? "1" : "0") << "\n";
     out << "colWidths=" << s.columnWidths[0] << "," << s.columnWidths[1] << "," << s.columnWidths[2] << ","
         << s.columnWidths[3] << "\n";
     if (s.columnOrder) {
@@ -141,16 +107,6 @@ void SaveSession(const Path& file, const Session& s) {
         for (size_t i = 0; i < s.columnOrder->size(); ++i) out << (i ? "," : "") << (*s.columnOrder)[i];
         out << "\n";
     }
-    for (const Path& p : s.recentHidden) out << "recentHide=" << p.Str() << "\n";
-    for (const Utf8& p : s.recentIgnorePaths) out << "recentIgnore=" << p << "\n";
-    out << "recentIgnoreTypes=" << s.recentIgnoreTypes << "\n";
-    out << "recentShow=" << s.recentShow << "\n";
-    out << "recentCount=" << s.recentCount << "\n";
-    out << "menuStyle=" << (s.compactMenu ? "compact" : "classic") << "\n";
-    out << "workspaces=" << (s.workspacesEnabled ? "1" : "0") << "\n";
-    out << "workspaceMaxTabs=" << s.workspaceMaxTabs << "\n";
-    out << "jumpList=" << s.jumpListSources << "\n";
-    for (const Path& p : s.jumpShortcuts) out << "jumpShortcut=" << p.Str() << "\n";
     if (s.previewWidth > 0) out << "previewWidth=" << s.previewWidth << "\n";
     if (s.sidebarCollapsed) out << "sidebarCollapsed=" << *s.sidebarCollapsed << "\n";
     if (s.placement) {

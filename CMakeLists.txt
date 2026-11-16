@@ -196,6 +196,7 @@ if(WIN32)
         src/ui/win32/InlineEdit.cpp
         src/ui/win32/ShellIntegration.cpp
         src/ui/win32/Session.cpp
+        src/ui/win32/Settings.cpp
         src/ui/win32/SettingsDialog.cpp
         src/ui/win32/Format.cpp
         src/ui/win32/Win32AppHost.cpp

@@ -39,6 +39,7 @@
 #include "ProgressDialog.h"
 #include "SearchWindow.h"
 #include "Session.h"
+#include "Settings.h"
 #include "SettingsDialog.h"
 #include "ShellFileOperation.h"
 #include "TabManager.h"
@@ -499,7 +500,14 @@ private:
     void RefreshTree();
     static Utf8 TreeKey(const Path& p);
     void ApplyRecentFilter();
-    void ApplySettingsFromSession();
+    // Cài đặt dùng chung (settings.txt — Settings.h).
+    Path SharedSettingsFile() const;
+    void LoadSharedFields(const SharedSettings& s);         // chỉ gán biến thành viên
+    void StoreSettingsFields(SharedSettings& s) const;      // các trường do hộp thoại Cài đặt sửa
+    SharedSettings CurrentShared() const;
+    void ApplyShared(const SharedSettings& s);              // gán + lọc Gần đây + jump list + vẽ lại
+    void EditShared(const std::function<void(SharedSettings&)>& edit);
+    void ReloadSharedSettings();
     bool IsThisPcTab(const TabState& tab) const;
     void SubmitJob(JobType type, std::vector<Path> sources, Path target);
     void ExpectSelection(TabId tab, Utf8 name, Path dir = {});
@@ -568,6 +576,7 @@ private:
     bool     confirmTrash_ = true;   // hỏi trước khi chuyển vào Thùng rác (Cài đặt)
     bool     windowsFileDialogs_ = false;   // copy/move/xoá bằng IFileOperation (Cài đặt)
     bool     useCompactMenu_ = true;        // menu chuột phải kiểu Windows 11 (Cài đặt)
+    uint32_t contextMenuItems_ = 0xFFFFFFFFu;   // mục hiện trong menu gọn: bitmask kMenu* (Cài đặt)
     CompactMenu contextMenu_;
     ViewMode viewMode_ = ViewMode::Details;
     float    colWidth_[kColumnCount] = {360, 140, 96, 150};   // theo id cột (DIP)
