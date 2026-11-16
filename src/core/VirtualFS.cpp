@@ -138,9 +138,17 @@ struct VirtualFS::Impl {
 
     struct Subscription {
         Path           dir;
-        WatchId        watchId = 0;
         ChangeCallback onChanged;
-        bool           flushScheduled = false;
+        bool           active = true;
+        bool           stale = false;   // thư mục đổi trong lúc tạm dừng: liệt kê lại khi bật lại
+    };
+    // Một lần theo dõi OS + một lần liệt kê lại cho mỗi thư mục, dùng chung cho mọi Subscription
+    // của thư mục đó (khoá: Path::Str()).
+    struct DirWatch {
+        WatchId                     watchId = 0;
+        bool                        flushScheduled = false;
+        bool                        broken = false;   // lần liệt kê lại gần nhất thất bại (watch OS có thể đã dừng)
+        std::vector<SubscriptionId> subs;
     };
 
     IFileSystem&       fs;
@@ -161,13 +169,14 @@ struct VirtualFS::Impl {
     // Timer cho debounce watcher
     std::mutex                                timerMutex;
     std::condition_variable                   timerCv;
-    std::multimap<Clock::time_point, SubscriptionId> timers;
+    std::multimap<Clock::time_point, Utf8>    timers;   // khoá DirWatch
     bool                                      timerStopping = false;
     std::thread                               timerThread;
 
     // Đăng ký theo dõi
     std::mutex                                       subMutex;
     std::unordered_map<SubscriptionId, Subscription> subs;
+    std::unordered_map<Utf8, DirWatch>               watches;
     SubscriptionId                                   nextSubId = 1;
 
     Impl(IFileSystem& f, IDirectoryWatcher& w, IAppHost& h, VirtualFSOptions o)
@@ -184,8 +193,9 @@ struct VirtualFS::Impl {
         std::vector<WatchId> watchIds;
         {
             std::lock_guard lock(subMutex);
-            for (auto& [id, sub] : subs)
-                if (sub.watchId != 0) watchIds.push_back(sub.watchId);
+            for (auto& [key, w] : watches)
+                if (w.watchId != 0) watchIds.push_back(w.watchId);
+            watches.clear();
             subs.clear();
         }
         for (WatchId w : watchIds) watcher.Unwatch(w);
@@ -249,10 +259,10 @@ struct VirtualFS::Impl {
                 timerCv.wait_until(lock, due);
                 continue;
             }
-            const SubscriptionId id = timers.begin()->second;
+            Utf8 key = std::move(timers.begin()->second);
             timers.erase(timers.begin());
             lock.unlock();
-            Enqueue([this, id] { Flush(id); });
+            Enqueue([this, key = std::move(key)] { Flush(key); });
             lock.lock();
         }
     }
@@ -281,47 +291,73 @@ struct VirtualFS::Impl {
         }
     }
 
-    // Watcher thread (hoặc bất kỳ luồng nào).
-    void OnChange(SubscriptionId id) {
+    // Watcher thread (hoặc bất kỳ luồng nào). Chỉ liệt kê lại khi còn ít nhất một Subscription đang bật;
+    // các Subscription tạm dừng chỉ được đánh dấu "cũ".
+    void OnChange(const Utf8& key) {
         {
             std::lock_guard lock(subMutex);
-            auto it = subs.find(id);
-            if (it == subs.end() || it->second.flushScheduled) return;
+            auto it = watches.find(key);
+            if (it == watches.end()) return;
+            bool anyActive = false;
+            for (SubscriptionId id : it->second.subs) {
+                auto s = subs.find(id);
+                if (s == subs.end()) continue;
+                if (s->second.active) anyActive = true;
+                else s->second.stale = true;
+            }
+            if (!anyActive || it->second.flushScheduled) return;
             it->second.flushScheduled = true;
         }
         {
             std::lock_guard lock(timerMutex);
-            timers.emplace(Clock::now() + options.debounce, id);
+            timers.emplace(Clock::now() + options.debounce, key);
         }
         timerCv.notify_all();
     }
 
     // Worker thread. Liệt kê lại toàn bộ thay vì vá snapshot: sortKey và iconClass chỉ
-    // platform tính được trong Enumerate (docs/ARCHITECTURE.md §8.2).
-    void Flush(SubscriptionId id) {
-        Path dir;
+    // platform tính được trong Enumerate (docs/ARCHITECTURE.md §8.2). Một lần cho mọi Subscription
+    // của thư mục; kết quả được phát tới các Subscription đang bật.
+    void Flush(const Utf8& key) {
         {
             std::lock_guard lock(subMutex);
-            auto it = subs.find(id);
-            if (it == subs.end()) return;
+            auto it = watches.find(key);
+            if (it == watches.end()) return;
             it->second.flushScheduled = false;   // sự kiện đến sau điểm này sẽ lên lịch lần flush mới
-            dir = it->second.dir;
         }
 
+        const Path dir(key);
         auto listed = fs.Enumerate(dir, CancellationToken{});
         Result<SnapshotPtr> result = listed
             ? Result<SnapshotPtr>(SnapshotPtr(std::make_shared<DirectorySnapshot>(std::move(listed).Value())))
             : Result<SnapshotPtr>(MakeUnexpected(listed.Error()));   // ví dụ: thư mục bị xoá
 
-        Post([this, id, result = std::move(result)]() mutable {
-            ChangeCallback cb;
+        Post([this, key, result = std::move(result)] {
+            std::vector<SubscriptionId> targets;
             {
                 std::lock_guard lock(subMutex);
-                auto it = subs.find(id);
-                if (it == subs.end()) return;   // đã Unsubscribe
-                cb = it->second.onChanged;
+                auto it = watches.find(key);
+                if (it == watches.end()) return;   // mọi Subscription đã huỷ
+                if (!result) it->second.broken = true;
+                targets = it->second.subs;
             }
-            cb(std::move(result));
+            // Gọi từng callback ngoài khoá; kiểm tra lại trước mỗi lần vì callback trước có thể
+            // Unsubscribe / tạm dừng các Subscription sau.
+            for (SubscriptionId id : targets) {
+                ChangeCallback cb;
+                {
+                    std::lock_guard lock(subMutex);
+                    auto s = subs.find(id);
+                    if (s == subs.end()) continue;
+                    if (!s->second.active) {
+                        s->second.stale = true;
+                        continue;
+                    }
+                    s->second.stale = false;
+                    cb = s->second.onChanged;
+                }
+                cb(result);
+            }
         });
     }
 };
@@ -362,18 +398,37 @@ void VirtualFS::BuildView(SnapshotPtr snapshot, uint64_t generation, const SortS
     });
 }
 
-VirtualFS::SubscriptionId VirtualFS::Subscribe(const Path& dir, ChangeCallback onChanged) {
+VirtualFS::SubscriptionId VirtualFS::Subscribe(const Path& dir, ChangeCallback onChanged, bool active) {
     Impl* impl = impl_.get();
+    const Utf8 key = dir.Str();
     SubscriptionId id;
+    bool needWatch = false;
+    WatchId oldWatch = 0;
     {
         std::lock_guard lock(impl->subMutex);
         id = impl->nextSubId++;
-        impl->subs.emplace(id, Impl::Subscription{dir, 0, std::move(onChanged), false});
+        impl->subs.emplace(id, Impl::Subscription{dir, std::move(onChanged), active, false});
+        Impl::DirWatch& w = impl->watches[key];
+        w.subs.push_back(id);
+        // Thư mục mới, hoặc lần liệt kê lại trước đó thất bại (watch OS có thể đã ngừng): theo dõi lại.
+        needWatch = w.subs.size() == 1 || w.broken;
+        if (w.broken) {
+            oldWatch = w.watchId;
+            w.watchId = 0;
+            w.broken = false;
+        }
     }
-    const WatchId watchId = impl->watcher.Watch(dir, [impl, id](ChangeBatch) { impl->OnChange(id); });
-    {
-        std::lock_guard lock(impl->subMutex);
-        if (auto it = impl->subs.find(id); it != impl->subs.end()) it->second.watchId = watchId;
+    // Không giữ khoá khi gọi watcher: callback của nó (OnChange) cần subMutex.
+    if (oldWatch != 0) impl->watcher.Unwatch(oldWatch);
+    if (needWatch) {
+        const WatchId watchId = impl->watcher.Watch(dir, [impl, key](ChangeBatch) { impl->OnChange(key); });
+        bool orphan = false;
+        {
+            std::lock_guard lock(impl->subMutex);
+            if (auto it = impl->watches.find(key); it != impl->watches.end()) it->second.watchId = watchId;
+            else orphan = true;
+        }
+        if (orphan && watchId != 0) impl->watcher.Unwatch(watchId);
     }
     return id;
 }
@@ -385,11 +440,37 @@ void VirtualFS::Unsubscribe(SubscriptionId id) {
         std::lock_guard lock(impl->subMutex);
         auto it = impl->subs.find(id);
         if (it == impl->subs.end()) return;
-        watchId = it->second.watchId;
+        const Utf8 key = it->second.dir.Str();
         impl->subs.erase(it);
+        if (auto w = impl->watches.find(key); w != impl->watches.end()) {
+            auto& ids = w->second.subs;
+            ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+            if (ids.empty()) {   // Subscription cuối của thư mục: bỏ theo dõi OS
+                watchId = w->second.watchId;
+                impl->watches.erase(w);
+            }
+        }
     }
     // Không giữ khoá khi Unwatch: watcher có thể đang gọi OnChange (cần subMutex).
     if (watchId != 0) impl->watcher.Unwatch(watchId);
+}
+
+void VirtualFS::SetSubscriptionActive(SubscriptionId id, bool active) {
+    Impl* impl = impl_.get();
+    Utf8 flushKey;
+    {
+        std::lock_guard lock(impl->subMutex);
+        auto it = impl->subs.find(id);
+        if (it == impl->subs.end() || it->second.active == active) return;
+        it->second.active = active;
+        if (!active || !it->second.stale) return;
+        // Bật lại sau khi thư mục đã đổi: liệt kê lại ngay (không chờ debounce).
+        auto w = impl->watches.find(it->second.dir.Str());
+        if (w == impl->watches.end() || w->second.flushScheduled) return;
+        w->second.flushScheduled = true;
+        flushKey = w->first;
+    }
+    impl->Enqueue([impl, key = std::move(flushKey)] { impl->Flush(key); });
 }
 
 void VirtualFS::ProbeDirectory(const Path& dir, std::function<void(bool exists)> onResult) {

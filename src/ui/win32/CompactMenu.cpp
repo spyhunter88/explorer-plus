@@ -8,7 +8,7 @@
 
 namespace {
 
-constexpr const wchar_t* kClassName = L"DualNativeFileManager.CompactMenu";
+constexpr const wchar_t* kClassName = L"ExplorerPlus.CompactMenu";
 constexpr float kPad = 4;
 constexpr float kIconBtnW = 40, kIconBtnH = 36, kIconGap = 2;
 constexpr float kItemH = 32;
@@ -92,13 +92,18 @@ void CompactMenu::Layout() {
         if (it.separatorBefore && i > 0) y += kSepH;
         float need = 44 + renderer_.MeasureText(it.text, it.bold ? TextStyle::Bold : TextStyle::Normal) + 20;
         if (!it.shortcut.empty()) need += 32 + renderer_.MeasureText(it.shortcut, TextStyle::Normal);
+        if (it.closeId) need += 32;
         w = std::max(w, need + 2 * kPad);
         slots_.push_back({false, i, D2D1::RectF(kPad, y, 0, y + kItemH)});
         y += kItemH;
     }
     w = std::min(w, 480.0f);
-    for (Slot& s : slots_)
-        if (!s.icon) s.rect.right = w - kPad;
+    for (Slot& s : slots_) {
+        if (s.icon) continue;
+        s.rect.right = w - kPad;
+        if (items_[s.index].closeId)
+            s.close = D2D1::RectF(s.rect.right - 30, s.rect.top + 4, s.rect.right - 4, s.rect.bottom - 4);
+    }
     width_ = w;
     height_ = y + kPad;
 }
@@ -106,11 +111,21 @@ void CompactMenu::Layout() {
 void CompactMenu::Paint() {
     if (!rendererReady_ || !renderer_.BeginFrame(MenuBackground(theme_))) return;
     const D2D1_COLOR_F hover = MenuHover(theme_), dim = Disabled(theme_);
+    auto shifted = [this](D2D1_RECT_F r) {
+        r.top -= scroll_;
+        r.bottom -= scroll_;
+        return r;
+    };
     for (size_t s = 0; s < slots_.size(); ++s) {
         const Slot& slot = slots_[s];
         const CompactMenuItem& it = slot.icon ? iconRow_[slot.index] : items_[slot.index];
-        const D2D1_RECT_F& r = slot.rect;
+        const D2D1_RECT_F r = shifted(slot.rect);
+        if (r.bottom < 0 || r.top > viewH_ + kSepH) continue;
         if (static_cast<int>(s) == hot_ && it.enabled) renderer_.FillRounded(r, 4, hover);
+        if (it.checked) {
+            const float mid = (r.top + r.bottom) / 2;
+            renderer_.FillRounded(D2D1::RectF(r.left + 1, mid - 8, r.left + 4, mid + 8), 1.5f, theme_.accent);
+        }
         const D2D1_COLOR_F color = it.enabled ? theme_.text : dim;
         if (slot.icon) {
             if (it.glyph) renderer_.Text(it.glyph, r, color, TextStyle::IconLarge);
@@ -122,19 +137,41 @@ void CompactMenu::Paint() {
         }
         if (it.glyph) renderer_.Text(it.glyph, D2D1::RectF(r.left + 6, r.top, r.left + 34, r.bottom), color, TextStyle::IconLarge);
         float textRight = r.right - 12;
-        if (!it.shortcut.empty()) {
-            renderer_.Text(it.shortcut, D2D1::RectF(r.left + 44, r.top, r.right - 12, r.bottom),
+        if (it.closeId) {
+            const D2D1_RECT_F c = shifted(slot.close);
+            if (static_cast<int>(s) == hot_ && hotClose_) renderer_.FillRounded(c, 4, hover);
+            renderer_.Text(Glyph::Close, c, theme_.textDim, TextStyle::Icon);
+            textRight = c.left - 4;
+        }
+        if (!it.shortcut.empty()) {   // chữ mờ bên phải (trước nút ✕), tối đa ~nửa hàng
+            const float scW = std::min(renderer_.MeasureText(it.shortcut, TextStyle::Normal) + 2,
+                                       (textRight - r.left - 44) * 0.45f);
+            renderer_.Text(it.shortcut, D2D1::RectF(textRight - scW, r.top, textRight, r.bottom),
                            it.enabled ? theme_.textDim : dim, TextStyle::Right);
-            textRight -= renderer_.MeasureText(it.shortcut, TextStyle::Normal) + 24;
+            textRight -= scW + 16;
         }
         renderer_.Text(it.text, D2D1::RectF(r.left + 44, r.top, textRight, r.bottom), color,
                        it.bold ? TextStyle::Bold : TextStyle::Normal);
     }
-    if (iconRowBottom_ > 0) renderer_.Line({0, iconRowBottom_}, {width_, iconRowBottom_}, MenuSeparator(theme_));
+    if (iconRowBottom_ > 0)
+        renderer_.Line({0, iconRowBottom_ - scroll_}, {width_, iconRowBottom_ - scroll_}, MenuSeparator(theme_));
+    if (height_ > viewH_ + 0.5f) {   // thanh cuộn mảnh (chỉ để báo còn nội dung)
+        const float trackH = viewH_ - 2 * kPad;
+        const float thumbH = std::max(24.0f, trackH * viewH_ / height_);
+        const float top = kPad + (trackH - thumbH) * (scroll_ / (height_ - viewH_));
+        renderer_.FillRounded(D2D1::RectF(width_ - 4, top, width_ - 1.5f, top + thumbH), 1.25f, dim);
+    }
     renderer_.EndFrame();
 }
 
+void CompactMenu::SetItemText(UINT id, std::wstring text) {
+    for (CompactMenuItem& it : items_)
+        if (it.id == id) it.text = std::move(text);
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 int CompactMenu::SlotAt(float x, float y) const {
+    y += scroll_;
     for (size_t i = 0; i < slots_.size(); ++i)
         if (Contains(slots_[i].rect, x, y)) return static_cast<int>(i);
     return -1;
@@ -164,7 +201,7 @@ void CompactMenu::UpdateTooltip() {
     tooltipText_ = iconRow_[s.index].text;
     ti.lpszText = tooltipText_.data();
     SendMessageW(tooltip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
-    POINT pt{static_cast<LONG>(s.rect.left * Scale()), static_cast<LONG>((s.rect.bottom + 6) * Scale())};
+    POINT pt{static_cast<LONG>(s.rect.left * Scale()), static_cast<LONG>((s.rect.bottom - scroll_ + 6) * Scale())};
     ClientToScreen(hwnd_, &pt);
     SendMessageW(tooltip_, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x, pt.y));
     SendMessageW(tooltip_, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&ti));
@@ -216,10 +253,59 @@ void CompactMenu::Activate(int slot) {
     done_ = true;
 }
 
+void CompactMenu::CloseItem(int slot) {
+    if (slot < 0 || static_cast<size_t>(slot) >= slots_.size() || !onClose_) return;
+    const Slot& s = slots_[static_cast<size_t>(slot)];
+    if (s.icon) return;
+    const UINT closeId = items_[s.index].closeId;
+    if (!closeId || !onClose_(closeId)) return;
+    items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(s.index));
+    if (items_.empty() && iconRow_.empty()) {
+        done_ = true;
+        return;
+    }
+    Layout();
+    Resize();
+    // Mục nằm dưới con trỏ sau khi gỡ thành hot: bấm ✕ liên tiếp để đóng nhiều tab.
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(hwnd_, &pt);
+    const float x = static_cast<float>(pt.x) / Scale(), y = static_cast<float>(pt.y) / Scale();
+    const bool inside = x >= 0 && y >= 0 && x < width_ && y < viewH_;
+    hot_ = -1;
+    SetHot(inside ? SlotAt(x, y) : std::min(slot, static_cast<int>(slots_.size()) - 1), false);
+    hotClose_ = inside && hot_ >= 0 && Contains(slots_[static_cast<size_t>(hot_)].close, x, y + scroll_);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void CompactMenu::ScrollBy(float dy) {
+    const float maxScroll = std::max(0.0f, height_ - viewH_);
+    const float next = std::clamp(scroll_ + dy, 0.0f, maxScroll);
+    if (next == scroll_) return;
+    scroll_ = next;
+    UpdateTooltip();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void CompactMenu::EnsureHotVisible() {
+    if (hot_ < 0) return;
+    const D2D1_RECT_F& r = slots_[static_cast<size_t>(hot_)].rect;
+    if (r.top - kPad < scroll_) ScrollBy(r.top - kPad - scroll_);
+    else if (r.bottom + kPad > scroll_ + viewH_) ScrollBy(r.bottom + kPad - scroll_ - viewH_);
+}
+
+void CompactMenu::Resize() {
+    viewH_ = std::min(height_, maxViewH_ > 0 ? maxViewH_ : height_);
+    scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, height_ - viewH_));
+    const int w = static_cast<int>(width_ * Scale() + 0.5f), h = static_cast<int>(viewH_ * Scale() + 0.5f);
+    SetWindowPos(hwnd_, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    renderer_.Resize(static_cast<UINT>(w), static_cast<UINT>(h));
+}
+
 LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     const float x = static_cast<float>(GET_X_LPARAM(lp)) / Scale();
     const float y = static_cast<float>(GET_Y_LPARAM(lp)) / Scale();
-    const bool inside = x >= 0 && y >= 0 && x < width_ && y < height_;
+    const bool inside = x >= 0 && y >= 0 && x < width_ && y < viewH_;
     switch (msg) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
@@ -232,9 +318,15 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return 1;
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
         SetHot(inside ? SlotAt(x, y) : -1, false);
+        const bool onClose = hot_ >= 0 && Contains(slots_[static_cast<size_t>(hot_)].close, x, y + scroll_);
+        if (onClose != hotClose_) {
+            hotClose_ = onClose;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return 0;
+    }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
@@ -243,7 +335,17 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-        if (inside) Activate(SlotAt(x, y));
+        if (inside) {
+            const int slot = SlotAt(x, y);
+            if (slot >= 0 && msg == WM_LBUTTONUP && Contains(slots_[static_cast<size_t>(slot)].close, x, y + scroll_))
+                CloseItem(slot);
+            else
+                Activate(slot);
+        }
+        pressed_ = false;
+        return 0;
+    case WM_MBUTTONUP:
+        if (inside) CloseItem(SlotAt(x, y));   // chuột giữa: đóng (như trên thanh tab)
         pressed_ = false;
         return 0;
     case WM_CAPTURECHANGED:
@@ -255,7 +357,8 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuItem>& iconRow,
-                       const std::vector<CompactMenuItem>& items, const Theme& theme, UINT dpi, UINT moreId) {
+                       const std::vector<CompactMenuItem>& items, const Theme& theme, UINT dpi, UINT moreId,
+                       std::function<bool(UINT closeId)> onClose) {
     if (hwnd_ && owner_ != owner) {   // cửa sổ popup thuộc về một cửa sổ chủ cố định
         if (tooltip_) DestroyWindow(tooltip_);
         DestroyWindow(hwnd_);
@@ -269,7 +372,10 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
     iconRow_ = iconRow;
     items_ = items;
     moreId_ = moreId;
+    onClose_ = std::move(onClose);
     hot_ = -1;
+    hotClose_ = false;
+    scroll_ = 0;
     done_ = false;
     pressed_ = false;
     result_ = 0;
@@ -279,11 +385,13 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
     Layout();
 
     // Vị trí giống TrackPopupMenu: góc trên-trái tại con trỏ, lật sang trái / lên trên nếu tràn màn hình.
-    const int w = static_cast<int>(width_ * Scale() + 0.5f), h = static_cast<int>(height_ * Scale() + 0.5f);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST), &mi);
     const RECT& work = mi.rcWork;
+    maxViewH_ = static_cast<float>(work.bottom - work.top) / Scale() - 16;
+    viewH_ = std::min(height_, maxViewH_);
+    const int w = static_cast<int>(width_ * Scale() + 0.5f), h = static_cast<int>(viewH_ * Scale() + 0.5f);
     int px = screen.x, py = screen.y;
     if (px + w > work.right) px = std::max<int>(work.left, screen.x - w);
     if (py + h > work.bottom) py = std::max<int>(work.top, screen.y - h);
@@ -315,9 +423,16 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
                 if (moreId_) result_ = moreId_;
                 done_ = true;
                 break;
-            case VK_UP: MoveHot(-1, false); break;
+            case VK_UP:
+                MoveHot(-1, false);
+                EnsureHotVisible();
+                break;
             case VK_DOWN:
-            case VK_TAB: MoveHot(shift && msg.wParam == VK_TAB ? -1 : 1, false); break;
+            case VK_TAB:
+                MoveHot(shift && msg.wParam == VK_TAB ? -1 : 1, false);
+                EnsureHotVisible();
+                break;
+            case VK_DELETE: CloseItem(hot_); break;
             case VK_LEFT: MoveHot(-1, true); break;
             case VK_RIGHT: MoveHot(1, true); break;
             case VK_RETURN:
@@ -329,6 +444,10 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
         if (msg.message == WM_CHAR || msg.message == WM_SYSCHAR || msg.message == WM_KEYUP ||
             msg.message == WM_SYSKEYUP)
             continue;
+        if (msg.message == WM_MOUSEWHEEL) {   // đi tới cửa sổ có focus (cửa sổ chính): cuộn menu
+            ScrollBy(-static_cast<float>(GET_WHEEL_DELTA_WPARAM(msg.wParam)) / WHEEL_DELTA * kItemH * 3);
+            continue;
+        }
         if (msg.message == WM_NCLBUTTONDOWN || msg.message == WM_NCRBUTTONDOWN) {
             done_ = true;
             continue;
@@ -339,6 +458,7 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
     }
 
     if (GetCapture() == hwnd_) ReleaseCapture();
+    onClose_ = nullptr;
     hot_ = -1;
     UpdateTooltip();
     ShowWindow(hwnd_, SW_HIDE);

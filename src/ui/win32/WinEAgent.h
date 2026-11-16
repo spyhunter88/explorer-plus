@@ -25,4 +25,8 @@ void EnsureRunning();
 
 std::wstring ThisExe();
 
+// Bản cũ (tên "Dual File Manager"): xoá khoá Run cũ và dừng agent cũ nếu đang chạy.
+// Trả true nếu bản cũ đã bật Win+E (để bật lại bằng tên mới).
+bool RemoveLegacyRegistration();
+
 } // namespace wine_agent

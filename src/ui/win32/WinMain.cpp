@@ -63,6 +63,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
 
     // Mỗi lần mở app (kể cả Win+E, menu chuột phải) là một instance riêng; kéo-thả giữa các instance
     // đi qua OLE (CF_HDROP) như với Explorer.
+    MigrateLegacyInstall();   // bản cũ tên "Dual File Manager": dữ liệu + registry → tên ExplorerPlus
     wine_agent::EnsureRunning();
 
     // COM STA + OLE (clipboard, menu Shell).

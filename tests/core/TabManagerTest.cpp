@@ -479,3 +479,64 @@ TEST(Tabs_ShutdownWithWorkInFlight) {
     host.PumpFor(150ms);   // task còn trong hàng đợi UI phải bị bỏ qua an toàn
     CHECK(true);
 }
+
+TEST(Tabs_SameDirectoryShareOneWatchAndOneReload) {
+    Fixture f;
+    const TabId left = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    const TabId right = f.tabs->NewTab(PaneSide::Right, Path("/a"));
+    REQUIRE(f.WaitIdle(left));
+    REQUIRE(f.WaitIdle(right));
+    CHECK(f.watcher.WatchCount(Path("/a")) == 1);   // một lần theo dõi OS cho cả hai tab
+    const int loads = f.fs.enumerateCalls;
+
+    f.fs.AddFile("/a/new.txt", 1);
+    f.watcher.Fire(Path("/a"), ChangeBatch{});
+    REQUIRE(f.host.PumpUntil([&] {
+        return f.EntryIndex(left, "new.txt").has_value() && f.EntryIndex(right, "new.txt").has_value();
+    }));
+    f.host.PumpFor(30ms);
+    CHECK(f.fs.enumerateCalls == loads + 1);   // liệt kê lại một lần, phát cho cả hai
+
+    f.tabs->Navigate(right, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(right));
+    CHECK(f.watcher.WatchCount(Path("/a")) == 1);   // tab trái vẫn theo dõi
+    f.tabs->Navigate(left, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(left));
+    CHECK(f.watcher.WatchCount(Path("/a")) == 0);
+    CHECK(f.watcher.WatchCount(Path("/a/Sub")) == 1);
+}
+
+TEST(Tabs_BackgroundTabPausedUntilActivated) {
+    Fixture f;
+    const TabId background = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(background));
+    const TabId front = f.tabs->NewTab(PaneSide::Left, Path("/a/Sub"));   // tab mới thành tab đang mở
+    REQUIRE(f.WaitIdle(front));
+    const int loads = f.fs.enumerateCalls;
+
+    // Thư mục của tab nền đổi: không liệt kê lại khi tab còn ẩn.
+    f.fs.AddFile("/a/new.txt", 1);
+    f.watcher.Fire(Path("/a"), ChangeBatch{});
+    f.host.PumpFor(40ms);
+    CHECK(f.fs.enumerateCalls == loads);
+    CHECK(!f.EntryIndex(background, "new.txt").has_value());
+
+    // Mở lại tab: làm mới đúng một lần.
+    f.tabs->ActivateTab(background);
+    REQUIRE(f.host.PumpUntil([&] { return f.EntryIndex(background, "new.txt").has_value(); }));
+    f.host.PumpFor(30ms);
+    CHECK(f.fs.enumerateCalls == loads + 1);
+
+    // Không có thay đổi trong lúc ẩn: chuyển qua lại không liệt kê lại.
+    f.tabs->ActivateTab(front);
+    f.tabs->ActivateTab(background);
+    f.host.PumpFor(30ms);
+    CHECK(f.fs.enumerateCalls == loads + 1);
+
+    // Thư mục của tab nền bị xoá: phát hiện khi mở lại tab.
+    f.tabs->ActivateTab(front);
+    f.fs.Remove("/a/Sub/inner.txt");
+    f.fs.Remove("/a/Sub");
+    f.watcher.Fire(Path("/a/Sub"), ChangeBatch{});   // tab đang mở: liệt kê lại → mất thư mục
+    REQUIRE(f.host.PumpUntil([&] { return f.Tab(front).lost.has_value(); }));
+}

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="DualNativeFileManager" version="0.1.0.0"/>
+  <assemblyIdentity type="win32" name="ExplorerPlus" version="0.1.0.0"/>
   <!-- Common Controls v6: TaskDialog, giao diện control hiện đại -->
   <dependency>
     <dependentAssembly>

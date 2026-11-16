@@ -1,5 +1,9 @@
 #include "D2DRenderer.h"
 
+#include <shlwapi.h>
+
+#include <algorithm>
+
 using Microsoft::WRL::ComPtr;
 
 bool D2DRenderer::Initialize(HWND hwnd, float dpi) {
@@ -238,4 +242,81 @@ void D2DRenderer::PopClip() {
 
 void D2DRenderer::DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r) {
     if (bitmap) dc_->DrawBitmap(bitmap, r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+
+ComPtr<IDWriteTextLayout> D2DRenderer::CreateTextLayout(std::wstring_view text, TextStyle style, float maxWidth) {
+    ComPtr<IDWriteTextLayout> layout;
+    if (!dwrite_ || FAILED(dwrite_->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), Format(style),
+                                                     std::max(1.0f, maxWidth), 1.0e7f, layout.GetAddressOf())))
+        return nullptr;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    DWRITE_TRIMMING none{DWRITE_TRIMMING_GRANULARITY_NONE, 0, 0};
+    layout->SetTrimming(&none, nullptr);
+    return layout;
+}
+
+void D2DRenderer::DrawTextLayout(IDWriteTextLayout* layout, D2D1_POINT_2F origin, const D2D1_COLOR_F& c) {
+    if (!layout) return;
+    brush_->SetColor(c);
+    dc_->DrawTextLayout(origin, layout, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+ComPtr<ID2D1SvgDocument> D2DRenderer::CreateSvg(const std::string& bytes) {
+    ComPtr<ID2D1DeviceContext5> dc5;
+    if (!dc_ || bytes.empty() || FAILED(dc_.As(&dc5))) return nullptr;
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<UINT>(bytes.size())));
+    if (!stream) return nullptr;
+    ComPtr<ID2D1SvgDocument> doc;
+    if (FAILED(dc5->CreateSvgDocument(stream.Get(), D2D1::SizeF(100, 100), doc.GetAddressOf()))) return nullptr;
+    return doc;
+}
+
+void D2DRenderer::DrawSvg(ID2D1SvgDocument* doc, const D2D1_RECT_F& box) {
+    ComPtr<ID2D1DeviceContext5> dc5;
+    if (!doc || FAILED(dc_.As(&dc5))) return;
+    const float boxW = box.right - box.left, boxH = box.bottom - box.top;
+    if (boxW <= 0 || boxH <= 0) return;
+
+    // Kích thước gốc: viewBox, nếu không có thì width/height (px) của thẻ <svg>.
+    ComPtr<ID2D1SvgElement> root;
+    doc->GetRoot(root.GetAddressOf());
+    float w = 0, h = 0;
+    bool hasViewBox = false;
+    if (root) {
+        D2D1_SVG_VIEWBOX vb{};
+        if (SUCCEEDED(root->GetAttributeValue(L"viewBox", D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb, sizeof(vb))) &&
+            vb.width > 0 && vb.height > 0) {
+            w = vb.width;
+            h = vb.height;
+            hasViewBox = true;
+        } else {
+            D2D1_SVG_LENGTH lw{}, lh{};
+            if (SUCCEEDED(root->GetAttributeValue(L"width", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &lw, sizeof(lw))) &&
+                SUCCEEDED(root->GetAttributeValue(L"height", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &lh, sizeof(lh))) &&
+                lw.units == D2D1_SVG_LENGTH_UNITS_NUMBER && lh.units == D2D1_SVG_LENGTH_UNITS_NUMBER) {
+                w = lw.value;
+                h = lh.value;
+            }
+        }
+    }
+    if (w <= 0 || h <= 0) {
+        w = boxW;
+        h = boxH;
+    }
+    const float s = std::min(boxW / w, boxH / h);
+    const float x = box.left + (boxW - w * s) / 2, y = box.top + (boxH - h * s) / 2;
+
+    D2D1_MATRIX_3X2_F old;
+    dc_->GetTransform(&old);
+    if (hasViewBox) {
+        // viewBox tự co giãn vào viewport: đặt viewport đúng cỡ hiển thị (nét vẽ sắc ở mọi tỉ lệ).
+        doc->SetViewportSize(D2D1::SizeF(w * s, h * s));
+        dc_->SetTransform(D2D1::Matrix3x2F::Translation(x, y) * old);
+    } else {
+        doc->SetViewportSize(D2D1::SizeF(w, h));
+        dc_->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(x, y) * old);
+    }
+    dc5->DrawSvgDocument(doc);
+    dc_->SetTransform(old);
 }

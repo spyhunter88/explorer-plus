@@ -123,7 +123,7 @@ TEST(Win32Icon_ThumbnailDoesNotCrash) {
 TEST(Win32Environment_Directories) {
     Win32Environment env;
     const Path data = env.UserDataDirectory();
-    CHECK(data.FileName() == "DualNativeFileManager");
+    CHECK(data.FileName() == "ExplorerPlus");
     CHECK(PathRootLength(data.Str()) == 3);   // "X:/"
 
     Win32FileSystem fs;

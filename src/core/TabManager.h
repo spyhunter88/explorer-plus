@@ -151,6 +151,10 @@ private:
     void ApplyView(TabState& tab, DirectoryView view);
     void Resubscribe(TabState& tab);
     void ReleaseTab(TabState& tab);
+    // Chỉ tab đang mở của mỗi panel theo dõi thay đổi "trực tiếp"; tab nền tạm dừng (không liệt kê lại),
+    // được làm mới một lần khi được mở lại nếu thư mục đã đổi. Gọi sau mỗi lần activeTab thay đổi.
+    bool IsShown(TabId id) const;
+    void SyncWatchActivity();
     VirtualFS::ViewCallback ViewCallbackFor(TabId id);
 
     VirtualFS&        vfs_;

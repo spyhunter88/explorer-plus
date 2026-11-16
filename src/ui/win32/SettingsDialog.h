@@ -6,8 +6,8 @@
 //     (ghi đè lệnh "mở cửa sổ mới" của This PC — cách các trình quản lý file khác thay Explorer cho Win+E).
 //     Tắt = xoá khoá ghi đè → Win+E về lại Explorer. Khoá do ứng dụng khác để lại (đã gỡ) cũng xoá được.
 //     Windows 11 mới bỏ qua khoá này, nên bật Win+E còn đăng ký tiến trình nền bắt phím (WinEAgent.h,
-//     HKCU\...\Run\DualFileManager.WinE).
-//   - Menu chuột phải "Mở bằng Dual File Manager" cho thư mục, ổ đĩa, nền thư mục.
+//     HKCU\...\Run\ExplorerPlus.WinE).
+//   - Menu chuột phải "Mở bằng ExplorerPlus" cho thư mục, ổ đĩa, nền thư mục.
 //
 // Thẻ Workspaces (bật/tắt tính năng, số tab tối đa, sắp xếp / bật / tắt / xoá từng workspace) và Taskbar
 // (nhóm nào hiện trong jump list, danh sách thư mục riêng) chỉ sửa SettingsValues; MainWindow áp dụng khi đóng.
@@ -32,8 +32,11 @@ bool SetWinE(bool useThisApp, std::wstring& error);   // false: xoá ghi đè (v
 bool IsFolderMenuInstalled();
 bool SetFolderMenu(bool install, std::wstring& error);
 // "Replace default": mở thư mục / ổ đĩa (nháy đúp trên Desktop, trong Explorer, ShellExecute...) bằng app này.
-// Đặt verb mặc định của HKCU\Software\Classes\{Directory,Drive}\shell thành verb "DualFileManager".
+// Đặt verb mặc định của HKCU\Software\Classes\{Directory,Drive}\shell thành verb "ExplorerPlus".
 bool IsDefaultFileManager();
+// Gọi khi khởi động: chuyển dữ liệu (%APPDATA%) và tích hợp Windows (menu, mặc định, Win+E) của bản cũ tên
+// "Dual File Manager" sang tên ExplorerPlus. Không làm gì nếu không còn dấu vết của bản cũ.
+void MigrateLegacyInstall();
 bool SetDefaultFileManager(bool on, std::wstring& error);
 
 // Mục "Recent" ở sidebar: hiện gì và bao nhiêu mục.

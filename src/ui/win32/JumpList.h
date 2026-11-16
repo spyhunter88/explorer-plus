@@ -3,7 +3,7 @@
 // mở bằng một cú bấm. Xem docs/ARCHITECTURE.md §11.2.
 //
 // Mỗi mục là một lối tắt tới chính file .exe kèm tham số (đường dẫn thư mục, hoặc --workspace=<id>), nên bấm
-// vào mở một cửa sổ mới, giống "Open with Dual File Manager". Chạy trên UI thread (COM STA).
+// vào mở một cửa sổ mới, giống "Open with ExplorerPlus". Chạy trên UI thread (COM STA).
 
 #include <windows.h>
 

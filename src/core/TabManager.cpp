@@ -87,6 +87,7 @@ TabId TabManager::NewTab(PaneSide side, const Path& path) {
     pane.tabs.push_back(std::move(tab));
     pane.activeTab = pane.tabs.size() - 1;
     StartLoad(pane.tabs.back(), path, NavKind::Open);
+    SyncWatchActivity();
     return id;
 }
 
@@ -103,6 +104,7 @@ bool TabManager::CloseTab(TabId id) {
     ReleaseTab(pane.tabs[loc->index]);
     pane.tabs.erase(pane.tabs.begin() + static_cast<std::ptrdiff_t>(loc->index));
     if (pane.activeTab > loc->index || pane.activeTab >= pane.tabs.size()) --pane.activeTab;
+    SyncWatchActivity();
     host_.RequestRender();
     return true;
 }
@@ -126,6 +128,7 @@ bool TabManager::MoveTab(TabId id, PaneSide side, size_t slot) {
     dst.tabs.insert(dst.tabs.begin() + static_cast<std::ptrdiff_t>(slot), std::move(tab));
     dst.activeTab = slot;
     state_.activePane = side;
+    SyncWatchActivity();
     host_.RequestRender();
     return true;
 }
@@ -135,7 +138,20 @@ void TabManager::ActivateTab(TabId id) {
     if (!loc) return;
     state_.Pane(loc->side).activeTab = loc->index;
     state_.activePane = loc->side;
+    SyncWatchActivity();
     host_.RequestRender();
+}
+
+bool TabManager::IsShown(TabId id) const {
+    auto loc = Locate(id);
+    return loc && state_.Pane(loc->side).activeTab == loc->index;
+}
+
+void TabManager::SyncWatchActivity() {
+    for (const auto& pane : state_.panes)
+        for (size_t i = 0; i < pane.tabs.size(); ++i)
+            if (pane.tabs[i].watchSubscription != 0)
+                vfs_.SetSubscriptionActive(pane.tabs[i].watchSubscription, i == pane.activeTab);
 }
 
 void TabManager::SetActivePane(PaneSide side) {
@@ -340,10 +356,13 @@ void TabManager::Resubscribe(TabState& tab) {
 
     std::weak_ptr<int> weak = alive_;
     const TabId id = tab.id;
-    tab.watchSubscription = vfs_.Subscribe(tab.currentPath, [this, weak, id](Result<SnapshotPtr> updated) {
-        if (weak.expired()) return;
-        OnChanged(id, std::move(updated));
-    });
+    tab.watchSubscription = vfs_.Subscribe(
+        tab.currentPath,
+        [this, weak, id](Result<SnapshotPtr> updated) {
+            if (weak.expired()) return;
+            OnChanged(id, std::move(updated));
+        },
+        IsShown(id));
 }
 
 void TabManager::OnChanged(TabId id, Result<SnapshotPtr> updated) {

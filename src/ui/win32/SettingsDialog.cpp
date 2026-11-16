@@ -19,8 +19,8 @@ constexpr const wchar_t* kWinEVerb =
 constexpr const wchar_t* kWinECommand =
     L"Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell\\opennewwindow\\command";
 
-constexpr const wchar_t* kMenuVerb = L"DualFileManager";
-constexpr const wchar_t* kMenuText = L"Open with Dual File Manager";
+constexpr const wchar_t* kMenuVerb = L"ExplorerPlus";
+constexpr const wchar_t* kMenuText = L"Open with ExplorerPlus";
 // Lớp Shell nhận mục menu và tham số đường dẫn tương ứng (%V: thư mục đang mở khi bấm vào nền).
 struct MenuTarget {
     const wchar_t* cls;
@@ -251,7 +251,7 @@ void SyncIntegration(HWND dlg) {
     case WinEStatus::Kind::ThisApp:
         status = s.helperMissing ? L"⚠ Win+E is only half set up (newer Windows 11 builds ignore the registry key). "
                                    L"Tick the box again to finish."
-                                 : L"Currently: Win+E opens Dual File Manager.";
+                                 : L"Currently: Win+E opens ExplorerPlus.";
         break;
     case WinEStatus::Kind::OtherApp:
         status = s.exeExists ? L"Currently: Win+E opens another app:\n" + s.exe
@@ -562,7 +562,7 @@ bool IsDefaultFileManager() {
 
 bool SetDefaultFileManager(bool on, std::wstring& error) {
     if (on) {
-        // Verb "Open with Dual File Manager" phải có trước (cũng là mục menu chuột phải).
+        // Verb "Open with ExplorerPlus" phải có trước (cũng là mục menu chuột phải).
         if (!IsFolderMenuInstalled() && !SetFolderMenu(true, error)) return false;
         for (const wchar_t* key : kDefaultVerbKeys)
             if (!SetString(key, nullptr, kMenuVerb, error)) return false;
@@ -580,6 +580,58 @@ bool SetDefaultFileManager(bool on, std::wstring& error) {
     }
     NotifyShell();
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Chuyển từ bản cũ ("Dual File Manager" / DualNativeFileManager)
+// ---------------------------------------------------------------------------
+
+void MigrateLegacyInstall() {
+    // 1. Dữ liệu người dùng: %APPDATA%\DualNativeFileManager → %APPDATA%\ExplorerPlus (copy, chỉ khi chưa có
+    //    thư mục mới; bản cũ có thể vẫn đang chạy và ghi vào thư mục cũ).
+    PWSTR roaming = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming))) {
+        const std::wstring oldDir = std::wstring(roaming) + L"\\DualNativeFileManager";
+        const std::wstring newDir = std::wstring(roaming) + L"\\ExplorerPlus";
+        CoTaskMemFree(roaming);
+        const DWORD oldAttr = GetFileAttributesW(oldDir.c_str());
+        if (GetFileAttributesW(newDir.c_str()) == INVALID_FILE_ATTRIBUTES && oldAttr != INVALID_FILE_ATTRIBUTES &&
+            (oldAttr & FILE_ATTRIBUTE_DIRECTORY) && CreateDirectoryW(newDir.c_str(), nullptr)) {
+            WIN32_FIND_DATAW fd;
+            HANDLE find = FindFirstFileW((oldDir + L"\\*").c_str(), &fd);
+            if (find != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    const std::wstring name = fd.cFileName;
+                    if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".tmp") == 0) continue;
+                    CopyFileW((oldDir + L"\\" + name).c_str(), (newDir + L"\\" + name).c_str(), TRUE);
+                } while (FindNextFileW(find, &fd));
+                FindClose(find);
+            }
+        }
+    }
+
+    // 2. Tích hợp Windows dưới tên cũ: gỡ, rồi bật lại đúng các tuỳ chọn đó với tên mới và exe hiện tại.
+    constexpr const wchar_t* kLegacyVerb = L"DualFileManager";
+    bool menu = false, replaceDefault = false;
+    for (const MenuTarget& t : kMenuTargets) {
+        const std::wstring verb = std::wstring(t.cls) + kLegacyVerb;
+        if (!KeyExists(verb.c_str())) continue;
+        menu = true;
+        if (RegDeleteTreeW(HKEY_CURRENT_USER, verb.c_str()) == ERROR_SUCCESS) RegDeleteKeyW(HKEY_CURRENT_USER, verb.c_str());
+    }
+    for (const wchar_t* key : kDefaultVerbKeys) {
+        if (ReadString(HKEY_CURRENT_USER, key, nullptr) != kLegacyVerb) continue;
+        replaceDefault = true;
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, key, nullptr);
+        DeleteIfEmpty(key);
+    }
+    const bool winE = wine_agent::RemoveLegacyRegistration();
+    std::wstring error;   // lỗi ở đây không chặn việc mở app; người dùng bật lại được trong Cài đặt
+    if (menu || replaceDefault) SetFolderMenu(true, error);
+    if (replaceDefault) SetDefaultFileManager(true, error);
+    if (winE) SetWinE(true, error);
+    if (menu || replaceDefault || winE) NotifyShell();
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +663,7 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
     page = 0;
     add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF, L"Copy, move and delete using:");
     add(DialogTemplate::kButton, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, L, 42, W, 10, kIdDialogsOwn,
-        L"Dual File Manager dialogs (recommended)");
+        L"ExplorerPlus dialogs (recommended)");
     add(DialogTemplate::kStatic, kNote, L + 12, 53, W - 12, 18, 0xFFFF,
         L"Progress inside the window with pause and queue; name clashes compare both files side by side.");
     add(DialogTemplate::kButton, BS_AUTORADIOBUTTON, L, 73, W, 10, kIdDialogsWindows,
@@ -633,14 +685,14 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
 
     // --- Windows integration ---
     page = 1;
-    add(DialogTemplate::kButton, kCheck, L, 30, W, 10, kIdWinE, L"Win+E opens Dual File Manager instead of Explorer");
+    add(DialogTemplate::kButton, kCheck, L, 30, W, 10, kIdWinE, L"Win+E opens ExplorerPlus instead of Explorer");
     add(DialogTemplate::kStatic, kNote, L + 12, 43, W - 12, 26, kIdWinEStatus, L"");
     add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + 12, 71, 110, 14, kIdWinERestore,
         L"Restore Win+E to Explorer");
     add(DialogTemplate::kButton, kCheck, L, 96, W, 10, kIdMenu,
-        L"Add \"Open with Dual File Manager\" to the folder right-click menu");
+        L"Add \"Open with ExplorerPlus\" to the folder right-click menu");
     add(DialogTemplate::kButton, kCheck, L, 112, W, 10, kIdReplaceDefault,
-        L"Replace default: open folders and drives with Dual File Manager");
+        L"Replace default: open folders and drives with ExplorerPlus");
     add(DialogTemplate::kStatic, kNote, L + 12, 124, W - 12, 18, 0xFFFF,
         L"Double-clicking a folder on the Desktop or in Explorer opens it here. Untick to give it back to Explorer.");
     add(DialogTemplate::kStatic, kNote, L, 150, W, 26, 0xFFFF,

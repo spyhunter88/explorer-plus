@@ -268,7 +268,7 @@ INT_PTR CALLBACK ProgressDialog::Proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
     if (!self || msg != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
     if (id == IDCANCEL) {   // ✕ hoặc Esc: hỏi trước khi huỷ hết
-        if (MessageBoxW(dlg, L"Cancel all running file operations?", L"Dual File Manager",
+        if (MessageBoxW(dlg, L"Cancel all running file operations?", L"ExplorerPlus",
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES &&
             self->callbacks_.cancelAll)
             self->callbacks_.cancelAll();

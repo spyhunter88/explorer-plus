@@ -43,7 +43,7 @@ Utf8 DisplayName(const Path& path) {
 
 Path Win32Environment::UserDataDirectory() const {
     Path base = KnownFolder(FOLDERID_RoamingAppData);
-    return base.Empty() ? base : base.Join("DualNativeFileManager");
+    return base.Empty() ? base : base.Join("ExplorerPlus");
 }
 
 Path Win32Environment::HomeDirectory() const {

@@ -28,7 +28,7 @@ class IEnvironment {
 public:
     virtual ~IEnvironment() = default;
 
-    // %APPDATA%\DualNativeFileManager  |  ~/Library/Application Support/DualNativeFileManager
+    // %APPDATA%\ExplorerPlus  |  ~/Library/Application Support/ExplorerPlus
     virtual Path UserDataDirectory() const = 0;
     virtual Path HomeDirectory() const = 0;
 

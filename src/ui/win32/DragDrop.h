@@ -25,7 +25,7 @@ std::vector<Path> PathsFromDataObject(IDataObject* data);
 // Shell tự lo drop source và ảnh kéo.
 HRESULT StartFileDrag(HWND hwnd, const std::vector<Path>& items, DWORD allowedEffects, DWORD* effect);
 
-// Kéo một tab (định dạng clipboard riêng "DualFileManager.Tab", không có CF_HDROP nên Explorer không nhận).
+// Kéo một tab (định dạng clipboard riêng "ExplorerPlus.Tab", không có CF_HDROP nên Explorer không nhận).
 // Thả vào cửa sổ khác của app: cửa sổ đó mở tab và trả DROPEFFECT_MOVE → nguồn đóng tab của mình.
 struct TabDragInfo {
     DWORD    pid = 0;     // tiến trình nguồn

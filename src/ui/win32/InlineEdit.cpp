@@ -3,7 +3,7 @@
 #include <commctrl.h>
 
 namespace {
-constexpr const wchar_t* kHostClass = L"DualNativeFileManager.InlineEditHost";
+constexpr const wchar_t* kHostClass = L"ExplorerPlus.InlineEditHost";
 }
 
 InlineEdit::~InlineEdit() {

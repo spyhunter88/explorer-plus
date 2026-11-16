@@ -3,6 +3,28 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/); số phiên bản theo [SemVer](https://semver.org/lang/vi/) (0.x: còn đang phát triển, chưa hứa giữ tương thích file phiên).
 Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử commit.
 
+## [Chưa phát hành]
+
+### Thêm
+- Nút **"N ⌄"** cuối thanh tab: danh sách mọi tab của panel (tab đang mở có vạch nhấn, chữ mờ là thư mục cha), mỗi tab có nút ✕ (cũng: chuột giữa, Delete) — đóng mà menu vẫn mở; *Close all except current tab*, *Close all tabs*. Số màu nhấn = có tab đang bị ẩn vì thiếu chỗ.
+- Xem trước văn bản: chọn bằng chuột (kéo, Shift+bấm, nháy đúp chọn từ), Ctrl+C / Ctrl+A, menu chuột phải (Copy, Select all, Copy all text), cuộn bằng con lăn. File lớn: chỉ đọc phần đầu (32 KB / 400 dòng) và ghi rõ "Showing the beginning of the file".
+- Xem trước SVG bằng Direct2D khi Windows không có thumbnail cho SVG.
+- Chọn nhiều mục bằng cách kéo khung từ chỗ trống của danh sách (Ctrl: đảo trạng thái, Shift: thêm vào); kéo ra ngoài thì tự cuộn. Ở chế độ Chi tiết, phần trống bên phải các cột cũng là chỗ trống.
+
+### Đổi
+- Mở thư mục "ở tab mới" (chuột giữa, menu, tìm kiếm, dòng lệnh) mà đã có tab mở đúng thư mục đó → chuyển sang tab đó thay vì tạo tab trùng. Nút +, Ctrl+T, *Duplicate tab* vẫn luôn tạo tab mới.
+- Tiêu đề tab của ổ đĩa có cả nhãn ổ ("DATA (D:)"); tab mở lần đầu thất bại vẫn hiện tên thư mục thay vì "…".
+- Tab co lại tới ~112 DIP; hết chỗ thì chỉ hiện một đoạn tab liên tiếp chứa tab đang mở.
+- Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
+
+## [0.8.0] — 2026-11-16
+
+### Đổi
+- **Đổi tên ứng dụng thành ExplorerPlus** (trước đây: Dual File Manager / DualNativeFileManager): tên hiển thị, file `ExplorerPlus.exe`, thư mục dữ liệu `%APPDATA%\ExplorerPlus`, verb registry `ExplorerPlus` ("Open with ExplorerPlus"), khoá Run `ExplorerPlus.WinE`, tên lớp cửa sổ và thông điệp giữa các cửa sổ.
+
+### Chuyển dữ liệu
+- Lần đầu chạy, ExplorerPlus tự copy `session.txt`, `workspaces.txt` từ `%APPDATA%\DualNativeFileManager` (nếu chưa có thư mục mới), gỡ menu chuột phải / "Replace default" / Win+E đăng ký dưới tên cũ rồi bật lại đúng các tuỳ chọn đó với tên mới (dừng luôn tiến trình bắt Win+E cũ). Thư mục dữ liệu cũ được giữ nguyên.
+
 ## [0.7.0] — 2026-11-16
 
 ### Thêm

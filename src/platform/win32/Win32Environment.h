@@ -5,7 +5,7 @@
 
 class Win32Environment final : public IEnvironment {
 public:
-    Path UserDataDirectory() const override;   // %APPDATA%\DualNativeFileManager
+    Path UserDataDirectory() const override;   // %APPDATA%\ExplorerPlus
     Path HomeDirectory() const override;       // %USERPROFILE%
 
     // Home, Desktop, Downloads, Documents, Pictures, Music, Videos — tên theo ngôn ngữ Windows.

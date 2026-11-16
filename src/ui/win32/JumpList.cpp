@@ -109,7 +109,7 @@ bool UpdateJumpList(const std::vector<JumpCategory>& categories, std::vector<std
     ComPtr<IObjectCollection> tasks;
     if (SUCCEEDED(CoCreateInstance(CLSID_EnumerableObjectCollection, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_PPV_ARGS(&tasks)))) {
-        JumpItem task{L"New window", L"", L"Open a new Dual File Manager window", false};
+        JumpItem task{L"New window", L"", L"Open a new ExplorerPlus window", false};
         if (ComPtr<IShellLinkW> link = MakeLink(exe, task)) {
             tasks->AddObject(link.Get());
             ComPtr<IObjectArray> array;

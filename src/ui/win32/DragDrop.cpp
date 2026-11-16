@@ -70,7 +70,7 @@ HRESULT StartFileDrag(HWND hwnd, const std::vector<Path>& items, DWORD allowedEf
 namespace {
 
 CLIPFORMAT TabFormat() {
-    static const CLIPFORMAT f = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"DualFileManager.Tab"));
+    static const CLIPFORMAT f = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"ExplorerPlus.Tab"));
     return f;
 }
 

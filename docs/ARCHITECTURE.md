@@ -1,4 +1,4 @@
-# Kiến trúc DualNativeFileManager
+# Kiến trúc ExplorerPlus
 
 > Trạng thái: **Bản đề xuất (Draft)** — các mục đánh dấu **[QĐ]** là quyết định kiến trúc cần chốt trước khi viết code.
 > Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
@@ -110,7 +110,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE dnfm_core dnfm_platform)
 
 Đã hiện thực trong [CMakeLists.txt](../CMakeLists.txt):
 - Target `dnfm_check_core_includes` chạy [cmake/CheckCoreIncludes.cmake](../cmake/CheckCoreIncludes.cmake) mỗi lần build và báo lỗi nếu `src/core` include header OS (`windows.h`, `Foundation/`, `unistd.h`...), `platform/`, `ui/` hoặc `../`.
-- Mặc định build `dnfm_core` + `dnfm_core_tests` (mọi OS); trên Windows thêm `dnfm_platform` + `dnfm_platform_tests` (`DNFM_BUILD_PLATFORM`) và ứng dụng `DualNativeFileManager.exe` (`DNFM_BUILD_APP`). Trên macOS hiện chỉ build core + test cho tới khi có mã nguồn platform/UI.
+- Mặc định build `dnfm_core` + `dnfm_core_tests` (mọi OS); trên Windows thêm `dnfm_platform` + `dnfm_platform_tests` (`DNFM_BUILD_PLATFORM`) và ứng dụng `ExplorerPlus.exe` (`DNFM_BUILD_APP`). Trên macOS hiện chỉ build core + test cho tới khi có mã nguồn platform/UI.
 
 Bố cục `src/core` hiện tại:
 
@@ -512,14 +512,14 @@ Nguyên tắc:
 | File | Vai trò |
 |---|---|
 | `WinMain.cpp` | Điểm vào: mỗi lần mở là một instance riêng; `--wine-agent` chạy tiến trình nền bắt Win+E; `OleInitialize` (STA), vòng lặp thông điệp |
-| `WinEAgent` | Tiến trình nền (cùng exe, `--wine-agent`, cửa sổ message-only): hook `WH_KEYBOARD_LL` nuốt Win+E, gửi phím mặt nạ `0xE8` để Start không bật, mở instance mới. Đăng ký `HKCU\…\Run\DualFileManager.WinE` khi bật Win+E trong Cài đặt (Windows 11 mới bỏ qua khoá `opennewwindow`) |
+| `WinEAgent` | Tiến trình nền (cùng exe, `--wine-agent`, cửa sổ message-only): hook `WH_KEYBOARD_LL` nuốt Win+E, gửi phím mặt nạ `0xE8` để Start không bật, mở instance mới. Đăng ký `HKCU\…\Run\ExplorerPlus.WinE` khi bật Win+E trong Cài đặt (Windows 11 mới bỏ qua khoá `opennewwindow`) |
 | `MainWindow.cpp` | Window proc, chuột/bàn phím, lệnh, hộp thoại (`TaskDialog`) |
 | `MainWindowPaint.cpp` | Bố cục (DIP), vẽ, hit-test |
 | `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
 | `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
 | `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
 | `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard. Nằm trong **popup top-level** do cửa sổ chính sở hữu, không phải cửa sổ con: swap chain flip model che mất cửa sổ con GDI. Cửa sổ chính giữ trạng thái active khi popup có focus (`WM_ACTIVATE`/`WM_NCACTIVATE`), huỷ ô khi cửa sổ di chuyển/đổi cỡ |
-| `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command` + đăng ký `WinEAgent`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng Dual File Manager" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong phiên). Chỉ ghi HKCU. Sáu thẻ: General, Windows integration, View, Recent, Workspaces, Taskbar (§11.2) |
+| `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command` + đăng ký `WinEAgent`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng ExplorerPlus" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong phiên). Chỉ ghi HKCU. Sáu thẻ: General, Windows integration, View, Recent, Workspaces, Taskbar (§11.2) |
 | `ConflictDialog` | Hộp thoại trùng tên của chế độ hộp thoại riêng: hai mục cạnh nhau (icon Shell 48 px, kích thước, ngày sửa, nhãn Newer/Older · Larger/Smaller), Replace (Merge với thư mục) / Keep both / Skip / Cancel, "áp dụng cho tất cả". Lỗi khác vẫn dùng TaskDialog |
 | `ShellFileOperation` | Chế độ hộp thoại Windows (Cài đặt → File operations, `fileDialogs=windows` trong phiên): `IFileOperation` trên luồng STA riêng, hộp thoại không có cửa sổ chủ; `SubmitJob` rẽ nhánh sang đây thay vì `JobQueue` |
 | `ProgressDialog` | Hộp thoại tiến độ của chế độ hộp thoại riêng: hiện khi job chạy quá 0,3 giây (không lấy focus), mỗi job một dòng ("Moving 3 items from A to B", thanh tiến độ / marquee khi đang đếm, dung lượng · tốc độ · thời gian còn lại, file đang xử lý, Pause/Resume, Cancel), tự đóng khi hết job; thanh đáy cửa sổ chỉ còn kết quả (xong / lỗi). Đóng cửa sổ chính khi còn thao tác: hỏi (mặc định "chạy tiếp ở nền"), ẩn cửa sổ chính, hộp thoại chuyển sang chế độ nền (nút taskbar, ghi chú); xong hết thì tiến trình tự thoát. Kèm `ShutdownBlockReasonCreate` khi đăng xuất / tắt máy. Thao tác bằng hộp thoại Windows không huỷ được từ ngoài, app luôn chờ chúng |
@@ -527,14 +527,14 @@ Nguyên tắc:
 | `ShellIntegration` | Menu chuột phải của Explorer (`IContextMenu2/3`), clipboard `CF_HDROP` tương thích Explorer, `SetClipboardText` |
 | `DragDrop` | Kéo-thả OLE: `StartFileDrag` (`SHCreateDataObject` + `SHDoDragDrop`), `DropTarget` (`IDropTarget` + `IDropTargetHelper` cho ảnh kéo) |
 | `app.rc` / `app.ico` | Icon ứng dụng (sinh bằng `tools/make-app-icon.ps1`) |
-| `Session` | Lưu tab, panel đang hoạt động, vị trí cửa sổ vào `%APPDATA%\DualNativeFileManager\session.txt` (ghi file tạm rồi thay thế) |
-| `Workspaces` | Workspace = bộ tab đặt tên (§11.2): `WorkspaceStore` đọc/ghi `workspaces.txt` (dùng chung mọi cửa sổ), thông điệp `DualNativeFileManager.WorkspacesChanged`, hộp thoại nhập tên `PromptText` |
+| `Session` | Lưu tab, panel đang hoạt động, vị trí cửa sổ vào `%APPDATA%\ExplorerPlus\session.txt` (ghi file tạm rồi thay thế) |
+| `Workspaces` | Workspace = bộ tab đặt tên (§11.2): `WorkspaceStore` đọc/ghi `workspaces.txt` (dùng chung mọi cửa sổ), thông điệp `ExplorerPlus.WorkspacesChanged`, hộp thoại nhập tên `PromptText` |
 | `JumpList` | Jump list của nút taskbar (§11.2): `ICustomDestinationList`, mỗi mục là `IShellLink` tới chính exe kèm tham số; tác vụ "New window" |
 | `BackgroundRunner` | Luồng STA cho việc lẻ có thể chặn: đổi tên, tạo thư mục, `ShellExecuteEx` |
 | `app.manifest` | Common Controls v6, PerMonitorV2 DPI, `longPathAware`, code page UTF-8 |
 
 **Bố cục** (xem sơ đồ ở đầu [MainWindow.h](../src/ui/win32/MainWindow.h)):
-- **Thanh tiêu đề tự vẽ chứa tab.** `WM_NCCALCSIZE` bỏ thanh tiêu đề chuẩn nhưng giữ viền trái/phải/dưới của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11). `WM_NCHITTEST` trả `HTCAPTION` cho vùng trống (kéo, nháy đúp phóng to, chuột phải ra menu hệ thống), `HTMAXBUTTON` cho nút phóng to để Windows 11 hiện Snap Layouts, `HTTOP` cho mép trên. Góc trái chỉ có icon ứng dụng (vẽ bằng D2D, cùng hình với `app.ico`); rê chuột hiện tooltip "Dual File Manager"; `WM_NCHITTEST` trả `HTSYSMENU` (bấm: menu hệ thống, nháy đúp: đóng). Glyph nút dùng Segoe Fluent Icons (Win11) hoặc Segoe MDL2 Assets (Win10).
+- **Thanh tiêu đề tự vẽ chứa tab.** `WM_NCCALCSIZE` bỏ thanh tiêu đề chuẩn nhưng giữ viền trái/phải/dưới của Windows (bóng đổ, kéo đổi cỡ, góc bo Windows 11). `WM_NCHITTEST` trả `HTCAPTION` cho vùng trống (kéo, nháy đúp phóng to, chuột phải ra menu hệ thống), `HTMAXBUTTON` cho nút phóng to để Windows 11 hiện Snap Layouts, `HTTOP` cho mép trên. Góc trái chỉ có icon ứng dụng (vẽ bằng D2D, cùng hình với `app.ico`); rê chuột hiện tooltip "ExplorerPlus"; `WM_NCHITTEST` trả `HTSYSMENU` (bấm: menu hệ thống, nháy đúp: đóng). Glyph nút dùng Segoe Fluent Icons (Win11) hoặc Segoe MDL2 Assets (Win10).
 - **Sidebar** (Ctrl+B) chia 4 mục, bấm tiêu đề để thu gọn/mở rộng (trạng thái lưu trong phiên, `sidebarCollapsed=` bitmask): *Truy cập nhanh* = thư mục quen thuộc (`IEnvironment::KnownPlaces`, tên theo ngôn ngữ Windows); *Đã ghim* = thư mục người dùng ghim (lưu trong phiên); *Gần đây* (mặc định thu gọn) = `IEnvironment::RecentItems(15)`, bấm file thì mở thư mục chứa và chọn sẵn file; *Máy tính* = ổ đĩa (`IEnvironment::Drives`) kèm thanh dung lượng; *Workspaces* (khi bật trong Cài đặt) = các bộ tab đã lưu, xem §11.2. Lấy trên luồng nền, làm mới khi cắm/rút thiết bị (`WM_DEVICECHANGE`), khi bấm Làm mới và mỗi 30 giây. Mục bấm được có con trỏ bàn tay.
 - **Một panel là mặc định.** Panel thứ hai bật bằng nút trên thanh tiêu đề hoặc Ctrl+\\. Khi bật, thanh tiêu đề chia theo đường chia panel: tab của panel nào nằm ngay trên panel đó. Ở chế độ một panel, Shift+F5/F6 mở panel thứ hai để chọn nơi đến. Tab của panel trái bắt đầu ngay sau icon ứng dụng. Đóng tab cuối của panel trái (nút × hoặc Ctrl+W) → đóng ứng dụng; của panel phải → tắt chế độ hai panel.
 - Mỗi panel có hàng điều hướng: Back / Forward / Lên / ô địa chỉ / Làm mới. **Ô địa chỉ** giống Explorer: chia đoạn `gốc › a › b ›`; bấm một đoạn để lên cấp đó, bấm › để chọn thư mục con (liệt kê trên luồng nền, tối đa 60 mục), thiếu chỗ thì các đoạn đầu gom vào nút «; bấm vùng trống / F4 / Ctrl+L / Alt+D để sửa (ô EDIT thật, đã bôi đen sẵn); chuột phải: "Sao chép địa chỉ", "Sửa địa chỉ". **Chuột phải** vào Back/Forward hiện danh sách lịch sử (tối đa 20 mục, chỉ tên thư mục / tên ổ đĩa); chọn mục nào thì nhảy thẳng tới đó (`TabManager::GoBack/GoForward(id, steps)` — các mục bị nhảy qua chuyển sang ngăn bên kia đúng thứ tự). Nút Back/Forward bên hông chuột (`WM_XBUTTONUP`) và phím media (`WM_APPCOMMAND`) cũng điều hướng.
@@ -592,7 +592,7 @@ Vòng 3 (chụp cửa sổ): icon app, toolbar chỉ icon, ô địa chỉ chia 
 | | |
 |---|---|
 | Dữ liệu | `WorkspaceStore` ([Workspaces.h](../src/ui/win32/Workspaces.h)): danh sách có thứ tự, mỗi mục `id` ổn định (dùng cho `--workspace=<id>`), tên, `enabled`, danh sách `SessionTab`. |
-| Lưu trữ | File riêng `%APPDATA%\DualNativeFileManager\workspaces.txt` (`nextId=`, `workspace=<id>,<bật>,<tên>`, rồi các dòng `tab=` như `session.txt`). **Không** nằm trong file phiên: mỗi cửa sổ là một tiến trình và ghi đè `session.txt` khi đóng, nên workspace lưu trong đó sẽ bị bản cũ của cửa sổ khác đè mất. Mỗi thay đổi: đọc lại file → sửa → ghi (file tạm rồi thay thế) → `PostMessage(DualNativeFileManager.WorkspacesChanged)` cho các cửa sổ khác đọc lại. |
+| Lưu trữ | File riêng `%APPDATA%\ExplorerPlus\workspaces.txt` (`nextId=`, `workspace=<id>,<bật>,<tên>`, rồi các dòng `tab=` như `session.txt`). **Không** nằm trong file phiên: mỗi cửa sổ là một tiến trình và ghi đè `session.txt` khi đóng, nên workspace lưu trong đó sẽ bị bản cũ của cửa sổ khác đè mất. Mỗi thay đổi: đọc lại file → sửa → ghi (file tạm rồi thay thế) → `PostMessage(ExplorerPlus.WorkspacesChanged)` cho các cửa sổ khác đọc lại. |
 | Cài đặt (phiên) | `workspaces=` bật/tắt tính năng (ẩn mục sidebar và nút lưu), `workspaceMaxTabs=` (1–50, mặc định 20). Thẻ *Workspaces* trong Cài đặt: hai tuỳ chọn trên + ListView có ô tick (bật/tắt từng workspace), Move up/down, Delete. |
 | Lưu | Nút 💾 trên thanh tab (trái nút hai panel): chưa có workspace → hỏi tên ngay; có rồi → menu "Save tabs as a new workspace…" / "Update "X"" (✓ = workspace đang mở trong cửa sổ này) / "Manage workspaces…". Quá giới hạn tab thì chỉ lưu N tab đầu (trái trước, phải sau) và báo. Trùng tên → hỏi thay thế. |
 | Mở | Sidebar, mục *Workspaces* (giữa *Pinned* và *Recent*; chỉ workspace đang bật; số tab ở mép phải, icon màu nhấn = workspace hiện tại; tooltip liệt kê thư mục). Bấm → thêm các tab vào cửa sổ này (tab trùng thư mục dùng lại, bật hai panel nếu workspace có tab bên phải). Chuột giữa / chuột phải → "Open in new window": tiến trình mới `--new-window --workspace=<id> --rect=…` chỉ có tab của workspace. Chuột phải còn có Update, Rename…, Hide from sidebar, Delete…, Manage workspaces…. |
@@ -602,7 +602,7 @@ Mục mới của sidebar dùng bit `kSectionWorkspaces = 4` (thêm vào cuối 
 **Jump list** ([JumpList.h](../src/ui/win32/JumpList.h)) — chuột phải nút app trên taskbar:
 
 - Nhóm (thẻ *Taskbar* trong Cài đặt, `jumpList=` bitmask `kJump*`): *Pinned* (thư mục ghim ở sidebar), *Workspaces* (đang bật), *Quick access*, *My shortcuts* (danh sách riêng `jumpShortcut=` trong phiên; thêm / bỏ / sắp xếp trong Cài đặt, hoặc chuột phải thư mục → "Add to taskbar jump list" ở menu gọn, menu cổ điển, menu sidebar và menu nền thư mục). Mặc định: Pinned + Workspaces + My shortcuts. Tác vụ cố định "New window".
-- Mỗi mục là `IShellLink` tới chính exe: thư mục → tham số là đường dẫn (giống "Open with Dual File Manager"); workspace → `--new-window --workspace=<id>`.
+- Mỗi mục là `IShellLink` tới chính exe: thư mục → tham số là đường dẫn (giống "Open with ExplorerPlus"); workspace → `--new-window --workspace=<id>`.
 - Dựng lại (`MainWindow::UpdateJumpListNow`) khi khởi động, sau mỗi lần nạp Quick access (30 giây/lần), khi ghim/bỏ ghim, đổi workspace, đổi Cài đặt — chỉ khi nội dung khác lần trước (so chuỗi chữ ký). Mục người dùng gỡ khỏi jump list (`BeginList` trả về) bị bỏ qua trong lần dựng đó; nếu là mục của *My shortcuts* thì bỏ luôn khỏi danh sách.
 - Không đặt AppUserModelID riêng (giữ ID mặc định theo đường dẫn exe) để không tách nút taskbar / mục ghim sẵn có của người dùng. Nhiều cửa sổ cùng dựng jump list: cửa sổ dựng sau cùng thắng (nhóm *Pinned* lấy theo cửa sổ đó).
 
@@ -624,9 +624,11 @@ Thứ tự khởi động (Win `wWinMain` / Mac `applicationDidFinishLaunching` 
 
 Tắt ứng dụng: hỏi nếu còn job → lưu phiên → huỷ mọi token → join worker (có timeout) → huỷ Core → huỷ platform → huỷ cửa sổ. Thứ tự huỷ ngược thứ tự tạo.
 
-Cấu hình người dùng (settings, phiên làm việc) lưu trong `%APPDATA%\DualNativeFileManager\` và `~/Library/Application Support/DualNativeFileManager/`; đường dẫn do platform cung cấp (`IEnvironment`).
+Cấu hình người dùng (settings, phiên làm việc) lưu trong `%APPDATA%\ExplorerPlus\` và `~/Library/Application Support/ExplorerPlus/`; đường dẫn do platform cung cấp (`IEnvironment`).
 
-Hiện thực Windows (§11.1): **đã bỏ single-instance** (2026-11-14) — mỗi lần mở app (kể cả Win+E, menu chuột phải) là một tiến trình riêng; kéo-thả giữa các instance đi qua OLE (`CF_HDROP`) như với Explorer. Instance đóng sau cùng ghi đè file phiên; đổi Cài đặt ở một instance thì báo các instance khác bằng thông điệp `DualNativeFileManager.SettingsChanged`. Workspace nằm ở file riêng `workspaces.txt`, ghi ngay khi đổi và báo bằng `DualNativeFileManager.WorkspacesChanged` (§11.2). Tham số dòng lệnh: `--new-window` (không khôi phục tab của phiên), `--rect=l,t,r,b`, `--workspace=<id>`, `--wine-agent`. Phiên làm việc hiện là file văn bản `key=value` do UI đọc/ghi (chưa phải JSON, chưa nằm trong Core).
+Hiện thực Windows (§11.1): **đã bỏ single-instance** (2026-11-14) — mỗi lần mở app (kể cả Win+E, menu chuột phải) là một tiến trình riêng; kéo-thả giữa các instance đi qua OLE (`CF_HDROP`) như với Explorer. Instance đóng sau cùng ghi đè file phiên; đổi Cài đặt ở một instance thì báo các instance khác bằng thông điệp `ExplorerPlus.SettingsChanged`. Workspace nằm ở file riêng `workspaces.txt`, ghi ngay khi đổi và báo bằng `ExplorerPlus.WorkspacesChanged` (§11.2). Tham số dòng lệnh: `--new-window` (không khôi phục tab của phiên), `--rect=l,t,r,b`, `--workspace=<id>`, `--wine-agent`.
+
+**Đổi tên (0.8.0):** app tên cũ là *Dual File Manager* (`DualNativeFileManager.exe`, `%APPDATA%\DualNativeFileManager`, verb `DualFileManager`, khoá Run `DualFileManager.WinE`). Mỗi lần khởi động, `MigrateLegacyInstall()` ([SettingsDialog.cpp](../src/ui/win32/SettingsDialog.cpp)) chạy trước khi nạp phiên: copy file dữ liệu sang `%APPDATA%\ExplorerPlus` nếu thư mục mới chưa có; thấy verb / verb mặc định / khoá Run cũ thì gỡ chúng, dừng agent Win+E cũ (`DualNativeFileManager.WinEAgent`) và bật lại các tuỳ chọn tương ứng với tên mới. Không còn dấu vết cũ thì không làm gì. Tiền tố target CMake `dnfm_*` / tuỳ chọn `DNFM_*` giữ nguyên (chỉ là tên nội bộ của build). Phiên làm việc hiện là file văn bản `key=value` do UI đọc/ghi (chưa phải JSON, chưa nằm trong Core).
 
 ---
 

@@ -23,6 +23,7 @@
 #include <d2d1.h>
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -78,6 +79,8 @@ enum class HitKind {
     Tab,
     TabClose,
     NewTab,
+    TabList,       // nút "▾ N" cuối thanh tab: danh sách mọi tab của panel
+    PreviewText,   // vùng văn bản trong panel xem trước (chọn / copy)
     NavBack,
     NavForward,
     NavUp,
@@ -110,7 +113,7 @@ struct Hit {
 
 class MainWindow {
 public:
-    static constexpr const wchar_t* kClassName = L"DualNativeFileManager.MainWindow";
+    static constexpr const wchar_t* kClassName = L"ExplorerPlus.MainWindow";
 
     MainWindow();
     ~MainWindow();
@@ -131,6 +134,7 @@ private:
     struct PaneLayout {
         struct TabRect {
             TabId       id;
+            size_t      index;   // vị trí trong PaneState::tabs (khi thiếu chỗ chỉ một đoạn tab được vẽ)
             D2D1_RECT_F rect;
             D2D1_RECT_F close;
         };
@@ -147,8 +151,9 @@ private:
         D2D1_RECT_F crumbOverflow{}, pathIcon{};
         D2D1_RECT_F navBack{}, navForward{}, navUp{}, navRefresh{};
         D2D1_RECT_F scrollTrack{}, scrollThumb{};
-        D2D1_RECT_F newTab{}, bannerParent{}, bannerClose{};
-        std::vector<TabRect> tabRects;
+        D2D1_RECT_F newTab{}, tabList{}, bannerParent{}, bannerClose{};
+        std::vector<TabRect> tabRects;   // chỉ các tab đang vẽ (liên tiếp, luôn gồm tab đang mở)
+        size_t tabCount = 0;             // tổng số tab của panel
         // Lưới mục.
         ViewMode mode = ViewMode::Details;
         bool     rowMajor = true;
@@ -236,6 +241,16 @@ private:
         size_t   slot;
         bool operator==(const TabDropMark&) const = default;
     };
+    // Chọn nhiều mục bằng cách kéo khung từ chỗ trống của danh sách (rubber band / marquee).
+    struct Marquee {
+        PaneSide              pane;
+        D2D1_POINT_2F         start{};   // toạ độ nội dung (không đổi khi cuộn), xem ToContent
+        D2D1_POINT_2F         mouse{};   // vị trí chuột hiện tại (client, DIP)
+        D2D1_POINT_2F         down{};    // vị trí bấm (client) — ngưỡng bắt đầu kéo
+        std::vector<uint32_t> base;      // Ctrl / Shift: vùng chọn có sẵn (tăng dần)
+        bool                  toggle = false;   // Ctrl: đảo trạng thái các mục trong khung
+        bool                  active = false;   // đã kéo quá ngưỡng
+    };
     // Nơi thả khi kéo-thả.
     struct DropDest {
         Path               dir;
@@ -246,7 +261,18 @@ private:
         Path         path;
         bool         loading = true;
         bool         binary = false;
+        bool         truncated = false;   // chỉ đọc phần đầu file (file lớn)
+        uint64_t     fileSize = 0;
         std::wstring text;
+    };
+    // SVG xem trước bằng Direct2D (khi Shell không có thumbnail cho SVG).
+    struct PreviewSvg {
+        Path        path;
+        bool        loading = true;
+        bool        failed = false;
+        std::string bytes;
+        Microsoft::WRL::ComPtr<ID2D1SvgDocument> doc;
+        uint64_t    deviceGeneration = 0;
     };
 
     static LRESULT CALLBACK StaticProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -354,8 +380,14 @@ private:
     bool  SpawnProcess(const std::wstring& arguments);   // chạy thêm một instance của app với tham số này
     HBITMAP MakeTabDragImage(const std::wstring& title, SIZE& size) const;
     void  ShowTabMenu(TabId id, PaneSide side, POINT screen);
+    void  ShowTabListMenu(PaneSide side);   // nút "▾ N": mọi tab của panel, nút đóng từng tab, đóng tất cả / trừ tab đang mở
+    void  CloseTabsWhere(PaneSide side, const std::function<bool(size_t index, TabId id)>& pred);
 
     // --- Chọn / cuộn ---
+    D2D1_POINT_2F ToContent(const PaneLayout& L, float x, float y) const;   // client → nội dung danh sách
+    D2D1_POINT_2F FromContent(const PaneLayout& L, D2D1_POINT_2F c) const;
+    void UpdateMarquee();   // chọn các mục giao với khung đang kéo
+    void EndMarquee();
     void ActivatePane(PaneSide side);
     void SelectRow(PaneSide side, size_t row, bool ctrl, bool shift);
     void SetFocusRow(PaneSide side, size_t row, bool extend);
@@ -381,6 +413,12 @@ private:
 
     void RefreshActive();
     void NewTab(PaneSide side, const Path& path, bool activate);
+    // Mở thư mục ở tab: nếu đã có tab (ở panel đang hiện) mở đúng thư mục này thì chuyển sang tab đó
+    // (activate = false: giữ nguyên, không làm gì), ngược lại mở tab mới. Dùng cho "mở ở tab mới";
+    // "+" / Ctrl+T / Duplicate vẫn luôn tạo tab mới. Trả về id tab.
+    TabId OpenTab(PaneSide side, const Path& path, bool activate);
+    std::optional<TabId> FindTabByPath(const Path& path, PaneSide prefer) const;
+    std::wstring TabLabel(const TabState& tab) const;   // tiêu đề tab: ổ đĩa có cả nhãn ("DATA (D:)")
     void CloseActiveTab();
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
     void ShowSettings(int page = -1);   // page: thẻ mở sẵn (-1: thẻ lần trước)
@@ -400,6 +438,14 @@ private:
     void UnpinFolder(const Path& path);
     void ReloadPlaces();
     void LoadPreviewText(const Path& path);
+    void LoadPreviewSvg(const Path& path);
+    // Văn bản xem trước: chọn bằng chuột, Ctrl+C / Ctrl+A, cuộn bằng con lăn.
+    std::optional<UINT32> PreviewTextPosAt(float x, float y) const;
+    void PreviewSelectWordAt(float x, float y);
+    void CopyPreviewText(bool all);
+    void ShowPreviewTextMenu(POINT screen);
+    void ScrollPreviewText(float dy);
+    void ResetPreviewTextView();
     void ClipboardCopy(bool cut);
     void ClipboardPaste();
     // Menu chuột phải: kiểu gọn (Windows 11) hoặc menu Explorer đầy đủ, theo Cài đặt; giữ Shift → menu đầy đủ.
@@ -549,8 +595,18 @@ private:
     mutable std::map<std::wstring, std::wstring> typeNames_;   // đuôi file → tên loại của Shell
     std::vector<DriveInfo>  drives_;
     std::optional<PreviewText> previewText_;
+    std::optional<PreviewSvg>  previewSvg_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> previewLayout_;   // layout của previewText_->text
+    float         previewLayoutW_ = 0;
+    float         previewScroll_ = 0, previewMaxScroll_ = 0;
+    UINT32        previewSelAnchor_ = 0, previewSelCaret_ = 0;   // vị trí ký tự; bằng nhau = không chọn
+    bool          previewSelecting_ = false;   // đang kéo chuột chọn chữ
+    bool          previewFocus_ = false;       // lần bấm cuối ở văn bản xem trước: Ctrl+C / Ctrl+A đi tới đây
+    D2D1_RECT_F   previewTextRect_{};          // vùng văn bản đang vẽ (rỗng: không có văn bản)
+    D2D1_POINT_2F previewTextOrigin_{};
     bool  windowActive_ = true;
     float sidebarScroll_ = 0;
+    size_t tabFirst_[2] = {0, 0};   // tab đầu tiên đang vẽ trên thanh tab (khi thiếu chỗ)
 
     Hit  hover_;
     bool trackingMouse_ = false;
@@ -561,6 +617,7 @@ private:
     std::optional<ColumnDrag> columnDrag_;
     std::optional<PreviewDrag> previewDrag_;
     std::optional<DragCandidate> dragCandidate_;
+    std::optional<Marquee>       marquee_;
     std::optional<TabDragCandidate> tabDragCandidate_;
     std::optional<TabDropMark>      tabDropMark_;     // vẽ vạch chèn khi đang kéo tab qua thanh tab
     bool                            tabDropLocal_ = false;   // tab vừa thả vào chính cửa sổ này

@@ -10,7 +10,7 @@
 
 namespace animated_progress {
 
-constexpr const wchar_t* kClassName = L"DualNativeFileManager.Progress";
+constexpr const wchar_t* kClassName = L"ExplorerPlus.Progress";
 
 void Register();
 

@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,8 @@ struct CompactMenuItem {
     bool           enabled = true;
     bool           bold = false;       // lệnh mặc định (Open)
     bool           separatorBefore = false;
+    bool           checked = false;    // vạch nhấn bên trái (ví dụ: tab đang mở trong danh sách tab)
+    UINT           closeId = 0;        // khác 0: nút ✕ bên phải (chuột giữa / Delete cũng vậy), xem Show()
 };
 
 class CompactMenu {
@@ -32,14 +35,20 @@ public:
     CompactMenu& operator=(const CompactMenu&) = delete;
 
     // Modal. Trả id lệnh được chọn, hoặc 0 nếu huỷ. Shift+F10 / phím Menu trả `moreId` (nếu khác 0).
+    // Bấm nút ✕ của một mục: gọi onClose(closeId) mà KHÔNG đóng menu; trả về true thì mục đó bị gỡ khỏi menu.
+    // Menu cao hơn màn hình: cuộn bằng con lăn / phím mũi tên.
     UINT Show(HWND owner, POINT screen, const std::vector<CompactMenuItem>& iconRow,
-              const std::vector<CompactMenuItem>& items, const Theme& theme, UINT dpi, UINT moreId);
+              const std::vector<CompactMenuItem>& items, const Theme& theme, UINT dpi, UINT moreId,
+              std::function<bool(UINT closeId)> onClose = {});
+    // Đổi chữ của một mục khi menu đang mở (ví dụ trong onClose: cập nhật dòng "N tabs open").
+    void SetItemText(UINT id, std::wstring text);
 
 private:
     struct Slot {
         bool        icon;     // thuộc hàng icon
         size_t      index;    // vào iconRow_ / items_
-        D2D1_RECT_F rect;
+        D2D1_RECT_F rect;     // toạ độ nội dung (chưa trừ scroll_)
+        D2D1_RECT_F close{};  // nút ✕ (rỗng nếu không có)
     };
 
     static LRESULT CALLBACK StaticProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -51,6 +60,10 @@ private:
     void SetHot(int slot, bool fromKeyboard);
     void MoveHot(int delta, bool horizontal);
     void Activate(int slot);
+    void CloseItem(int slot);
+    void EnsureHotVisible();
+    void ScrollBy(float dy);
+    void Resize();   // đặt lại kích thước cửa sổ theo nội dung (giữ góc trên-trái)
     void UpdateTooltip();
     float Scale() const { return static_cast<float>(dpi_) / 96.0f; }
 
@@ -66,6 +79,10 @@ private:
     std::vector<CompactMenuItem> items_;
     std::vector<Slot>            slots_;
     float width_ = 0, height_ = 0, iconRowBottom_ = 0;
+    float viewH_ = 0, scroll_ = 0;   // chiều cao cửa sổ (DIP) và độ cuộn khi nội dung cao hơn màn hình
+    float maxViewH_ = 0;
+    bool  hotClose_ = false;         // chuột đang ở trên nút ✕ của mục hot_
+    std::function<bool(UINT)> onClose_;
     int   hot_ = -1;
     bool  pressed_ = false;
     bool  done_ = false;

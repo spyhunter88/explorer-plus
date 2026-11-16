@@ -15,6 +15,10 @@
 namespace {
 
 constexpr float kTitleH = 40;        // thanh tiêu đề chứa tab
+constexpr float kTabMinW = 112;      // tab hẹp nhất (còn đọc được vài chữ); hết chỗ thì dồn vào nút "▾ N"
+constexpr float kTabMaxW = 220;
+constexpr float kNewTabW = 36;
+constexpr float kTabListW = 52;     // nút danh sách tab
 constexpr float kToolbarH = 44;
 constexpr float kCaptionW = 46;      // nút thu nhỏ / phóng to / đóng
 constexpr float kPathH = 40;         // hàng điều hướng + đường dẫn
@@ -583,15 +587,35 @@ void MainWindow::ComputeLayout() {
         LayoutItems(L, tab);
 
         // Tab.
+        // Tab: co lại tới kTabMinW; vẫn thiếu chỗ thì chỉ vẽ một đoạn tab liên tiếp chứa tab đang mở,
+        // phần còn lại mở từ nút "▾ N" sát mép phải thanh tab.
         L.tabRects.clear();
+        L.tabList = kEmpty;
+        L.tabCount = 0;
         if (tabs_) {
-            const auto& tabs = tabs_->State().Pane(side).tabs;
-            const float avail = L.tabStrip.right - L.tabStrip.left - 36;
-            const float tabW = tabs.empty() ? 0 : std::clamp(avail / static_cast<float>(tabs.size()), 48.0f, 220.0f);
+            const PaneState& pane = tabs_->State().Pane(side);
+            const auto& tabs = pane.tabs;
+            const size_t n = tabs.size();
+            L.tabCount = n;
+            const float listW = n >= 2 ? kTabListW : 0;
+            const float avail = std::max(0.0f, L.tabStrip.right - L.tabStrip.left - kNewTabW - listW);
+            size_t fit = std::max<size_t>(1, static_cast<size_t>(avail / kTabMinW));
+            size_t first = 0, count = n;
+            float tabW = n == 0 ? 0 : std::clamp(avail / static_cast<float>(n), kTabMinW, kTabMaxW);
+            if (n > fit) {
+                count = fit;
+                tabW = std::min(kTabMaxW, avail / static_cast<float>(fit));
+                // Giữ vị trí cuộn cũ nếu tab đang mở vẫn nằm trong đoạn đang vẽ.
+                first = std::min(tabFirst_[s], n - count);
+                if (pane.activeTab < first) first = pane.activeTab;
+                else if (pane.activeTab >= first + count) first = pane.activeTab + 1 - count;
+            }
+            tabFirst_[s] = first;
             float x = L.tabStrip.left;
-            for (const auto& t : tabs) {
+            for (size_t i = first; i < first + count && i < n; ++i) {
                 PaneLayout::TabRect tr;
-                tr.id = t.id;
+                tr.id = tabs[i].id;
+                tr.index = i;
                 tr.rect = D2D1::RectF(x, 6, x + tabW - 2, kTitleH);
                 const float mid = (tr.rect.top + tr.rect.bottom) / 2;
                 tr.close = D2D1::RectF(tr.rect.right - 26, mid - 10, tr.rect.right - 6, mid + 10);
@@ -599,6 +623,10 @@ void MainWindow::ComputeLayout() {
                 x += tabW;
             }
             L.newTab = D2D1::RectF(x + 2, 8, x + 32, kTitleH - 4);
+            if (n >= 2) {
+                const float lx = std::max(L.newTab.right + 4, L.tabStrip.right - kTabListW + 4);
+                L.tabList = D2D1::RectF(lx, 8, lx + kTabListW - 6, kTitleH - 4);
+            }
         }
     }
 }
@@ -720,8 +748,8 @@ void MainWindow::PaintTitleBar() {
         const PaneLayout& L = layout_[s];
         if (!L.visible) continue;
         const PaneState& pane = tabs_->State().Pane(static_cast<PaneSide>(s));
-        if (pane.activeTab < L.tabRects.size())
-            gaps.emplace_back(L.tabRects[pane.activeTab].rect.left, L.tabRects[pane.activeTab].rect.right);
+        for (const auto& tr : L.tabRects)
+            if (tr.index == pane.activeTab) gaps.emplace_back(tr.rect.left, tr.rect.right);
     }
     std::sort(gaps.begin(), gaps.end());
     float x = 0;
@@ -784,7 +812,7 @@ void MainWindow::PaintTabs(PaneSide side) {
         const auto& tr = L.tabRects[i];
         const TabState* t = tabs_->FindTab(tr.id);
         if (!t) continue;
-        const bool isActive = i == pane.activeTab;
+        const bool isActive = tr.index == pane.activeTab;
         const bool hovered = hover_.pane == side && (hover_.kind == HitKind::Tab || hover_.kind == HitKind::TabClose) &&
                              hover_.id == tr.id;
         if (isActive) {
@@ -797,7 +825,7 @@ void MainWindow::PaintTabs(PaneSide side) {
                                theme_.accent);
         } else {
             if (hovered) renderer_.FillRounded(Inset(tr.rect, 0, 3), 6, theme_.hover);
-            if (i + 1 < L.tabRects.size() && i + 1 != pane.activeTab)
+            if (i + 1 < L.tabRects.size() && L.tabRects[i + 1].index != pane.activeTab)
                 renderer_.Line({tr.rect.right + 1, tr.rect.top + 9}, {tr.rect.right + 1, tr.rect.bottom - 9},
                                theme_.border);
         }
@@ -806,8 +834,7 @@ void MainWindow::PaintTabs(PaneSide side) {
             const float iy = (tr.rect.top + tr.rect.bottom - kIcon) / 2;
             renderer_.DrawBitmap(icon, D2D1::RectF(tr.rect.left + 10, iy, tr.rect.left + 10 + kIcon, iy + kIcon));
         }
-        const Path& shown = t->currentPath.Empty() && t->pendingNav ? t->pendingNav->path : t->currentPath;
-        std::wstring title = TabTitle(shown);
+        std::wstring title = TabLabel(*t);
         if (t->loadState == LoadState::Loading) title = L"⋯ " + title;
         const float textRight = (isActive || hovered) ? tr.close.left - 2 : tr.rect.right - 8;
         renderer_.Text(title, D2D1::RectF(tr.rect.left + 32, tr.rect.top, textRight, tr.rect.bottom),
@@ -819,12 +846,26 @@ void MainWindow::PaintTabs(PaneSide side) {
     }
     if (hover_.kind == HitKind::NewTab && hover_.pane == side) renderer_.FillRounded(L.newTab, 4, theme_.hover);
     renderer_.Text(Glyph::Add, L.newTab, theme_.textDim, TextStyle::Icon);
-    // Đang kéo tab: vạch chèn ở khe sẽ thả.
+    // Nút danh sách tab: "N ⌄"; có tab không vẽ được (thiếu chỗ) thì số màu nhấn.
+    if (L.tabCount >= 2) {
+        const bool hot = hover_.kind == HitKind::TabList && hover_.pane == side;
+        if (hot) renderer_.FillRounded(L.tabList, 4, theme_.hover);
+        const bool hidden = L.tabRects.size() < L.tabCount;
+        const D2D1_RECT_F r = L.tabList;
+        renderer_.Text(std::to_wstring(L.tabCount), D2D1::RectF(r.left + 4, r.top, r.right - 18, r.bottom),
+                       hidden ? theme_.accent : theme_.textDim, TextStyle::Right);
+        renderer_.Text(Glyph::ChevronDown, D2D1::RectF(r.right - 20, r.top, r.right - 2, r.bottom), theme_.textDim,
+                       TextStyle::Icon);
+    }
+    // Đang kéo tab: vạch chèn ở khe sẽ thả (khe tính theo PaneState::tabs).
     if (tabDropMark_ && tabDropMark_->pane == side) {
         const size_t slot = tabDropMark_->slot;
-        const float x = slot < L.tabRects.size() ? L.tabRects[slot].rect.left - 1
-                      : L.tabRects.empty()       ? L.tabStrip.left + 2
-                                                 : L.tabRects.back().rect.right + 1;
+        float x = L.tabRects.empty() ? L.tabStrip.left + 2 : L.tabRects.back().rect.right + 1;
+        for (const auto& tr : L.tabRects)
+            if (tr.index == slot) {
+                x = tr.rect.left - 1;
+                break;
+            }
         renderer_.FillRounded(D2D1::RectF(x - 1.5f, L.tabStrip.top + 8, x + 1.5f, L.tabStrip.bottom - 4), 1.5f,
                               theme_.accent);
     }
@@ -861,10 +902,23 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
         for (const ToolButton& b : tools_)
             if (static_cast<size_t>(b.command) == hit.index) return std::pair{b.rect, b.tooltip};
         return std::nullopt;
-    case HitKind::AppIcon: return std::pair{appIcon_, std::wstring(L"Dual File Manager")};
+    case HitKind::AppIcon: return std::pair{appIcon_, std::wstring(L"ExplorerPlus")};
     case HitKind::DualToggle:
         return std::pair{dualToggle_, std::wstring(dualPane_ ? L"Close second pane (Ctrl+\\)" : L"Open second pane (Ctrl+\\)")};
     case HitKind::NewTab: return std::pair{L.newTab, std::wstring(L"New tab (Ctrl+T)")};
+    case HitKind::TabList:
+        return std::pair{L.tabList, L"All tabs (" + std::to_wstring(L.tabCount) + L")" +
+                                        (L.tabRects.size() < L.tabCount
+                                             ? L" · " + std::to_wstring(L.tabCount - L.tabRects.size()) + L" hidden"
+                                             : std::wstring())};
+    case HitKind::Tab:
+        for (const auto& tr : L.tabRects)
+            if (tr.id == hit.id)
+                if (const TabState* t = tabs_->FindTab(tr.id)) {
+                    const Path& p = t->currentPath.Empty() && t->pendingNav ? t->pendingNav->path : t->currentPath;
+                    if (!p.Empty()) return std::pair{tr.rect, DisplayPath(p)};
+                }
+        return std::nullopt;
     case HitKind::WorkspaceSave: {
         std::wstring text = L"Save tabs to a workspace";
         if (currentWorkspace_)
@@ -1095,6 +1149,18 @@ void MainWindow::PaintPane(PaneSide side) {
     renderer_.Fill(D2D1::RectF(L.bounds.left, L.list.top - (L.header.bottom > L.header.top ? 0 : 4), L.bounds.right, L.list.bottom),
                    theme_.pane);
     if (tab) PaintItems(side, *tab);
+    // Khung chọn đang kéo (rubber band).
+    if (marquee_ && marquee_->active && marquee_->pane == side && tab) {
+        const D2D1_POINT_2F a = FromContent(L, marquee_->start);
+        const D2D1_POINT_2F b = marquee_->mouse;
+        const D2D1_RECT_F r = D2D1::RectF(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+        D2D1_COLOR_F fill = theme_.accent;
+        fill.a = 0.16f;
+        renderer_.PushClip(L.list);
+        renderer_.Fill(r, fill);
+        renderer_.Stroke(r, theme_.accent);
+        renderer_.PopClip();
+    }
 
     // --- Thanh trạng thái ---
     renderer_.Fill(L.status, theme_.pane);
@@ -1306,6 +1372,7 @@ void MainWindow::PaintDriveTile(const TabState& tab, const FileEntry& e, const D
 }
 
 void MainWindow::PaintPreview() {
+    previewTextRect_ = D2D1_RECT_F{};   // chỉ có giá trị khi frame này vẽ văn bản (dùng cho hit-test)
     if (!showPreview_) return;
     renderer_.Fill(previewArea_, theme_.pane);
     const bool splitterHot = previewDrag_ || hover_.kind == HitKind::PreviewSplitter;
@@ -1350,17 +1417,86 @@ void MainWindow::PaintPreview() {
             renderer_.DrawBitmap(thumb, FitRect(thumb, imageBox));
             drawn = true;
         } else if (icons_->ThumbnailUnavailable(path, px)) {
-            // Không có thumbnail: thử xem nội dung văn bản.
-            if (!previewText_ || !(previewText_->path == path)) LoadPreviewText(path);
-            if (previewText_ && previewText_->path == path && !previewText_->loading && !previewText_->binary &&
-                !previewText_->text.empty()) {
-                const D2D1_RECT_F textBox = D2D1::RectF(inner.left, inner.top, inner.right, std::max(inner.top + 120, inner.bottom - 130));
-                renderer_.FillRounded(textBox, 6, theme_.chrome);
-                renderer_.PushClip(Inset(textBox, 8, 8));
-                renderer_.Text(previewText_->text, Inset(textBox, 10, 8), theme_.text, TextStyle::Mono);
-                renderer_.PopClip();
-                metaTop = textBox.bottom + 14;
-                drawn = true;
+            // Shell không có thumbnail cho SVG (trừ khi cài thêm, ví dụ PowerToys): tự vẽ bằng Direct2D.
+            const std::string_view name = snap.Name(e);
+            const bool svg = name.size() > 4 && _stricmp(std::string(name.substr(name.size() - 4)).c_str(), ".svg") == 0;
+            if (svg) {
+                if (!previewSvg_ || !(previewSvg_->path == path)) LoadPreviewSvg(path);
+                PreviewSvg& s = *previewSvg_;
+                if (!s.loading && !s.failed) {
+                    if (!s.doc || s.deviceGeneration != renderer_.DeviceGeneration()) {
+                        s.doc = renderer_.CreateSvg(s.bytes);
+                        s.deviceGeneration = renderer_.DeviceGeneration();
+                        if (!s.doc) s.failed = true;   // hệ thống không hỗ trợ / SVG lỗi: xem như văn bản
+                    }
+                    if (s.doc) {
+                        renderer_.PushClip(imageBox);
+                        renderer_.DrawSvg(s.doc.Get(), Inset(imageBox, 4, 4));
+                        renderer_.PopClip();
+                        drawn = true;
+                    }
+                }
+            }
+            // Không có thumbnail: thử xem nội dung văn bản (chọn được, Ctrl+C, cuộn bằng con lăn).
+            if (!drawn && (!svg || (previewSvg_ && !previewSvg_->loading))) {
+                if (!previewText_ || !(previewText_->path == path)) LoadPreviewText(path);
+                if (previewText_ && previewText_->path == path && !previewText_->loading && !previewText_->binary &&
+                    !previewText_->text.empty()) {
+                    const float noteH = previewText_->truncated ? 22.0f : 0.0f;
+                    const D2D1_RECT_F textBox = D2D1::RectF(inner.left, inner.top, inner.right,
+                                                            std::max(inner.top + 120, inner.bottom - 130 - noteH));
+                    renderer_.FillRounded(textBox, 6, theme_.chrome);
+                    const D2D1_RECT_F clip = Inset(textBox, 8, 8);
+                    const float layoutW = std::max(20.0f, clip.right - clip.left - 8);   // chừa chỗ thanh cuộn
+                    if (!previewLayout_ || previewLayoutW_ != layoutW) {
+                        previewLayout_ = renderer_.CreateTextLayout(previewText_->text, TextStyle::Mono, layoutW);
+                        previewLayoutW_ = layoutW;
+                    }
+                    if (previewLayout_) {
+                        DWRITE_TEXT_METRICS m{};
+                        previewLayout_->GetMetrics(&m);
+                        const float viewH = clip.bottom - clip.top;
+                        previewMaxScroll_ = std::max(0.0f, m.height - viewH + 4);
+                        previewScroll_ = std::clamp(previewScroll_, 0.0f, previewMaxScroll_);
+                        previewTextOrigin_ = D2D1::Point2F(clip.left + 2, clip.top - previewScroll_);
+                        previewTextRect_ = clip;
+                        renderer_.PushClip(clip);
+                        const UINT32 a = std::min(previewSelAnchor_, previewSelCaret_);
+                        const UINT32 b = std::max(previewSelAnchor_, previewSelCaret_);
+                        if (b > a) {
+                            UINT32 count = 0;
+                            previewLayout_->HitTestTextRange(a, b - a, previewTextOrigin_.x, previewTextOrigin_.y,
+                                                             nullptr, 0, &count);
+                            std::vector<DWRITE_HIT_TEST_METRICS> hm(count);
+                            if (count && SUCCEEDED(previewLayout_->HitTestTextRange(
+                                             a, b - a, previewTextOrigin_.x, previewTextOrigin_.y, hm.data(), count,
+                                             &count))) {
+                                const D2D1_COLOR_F selColor = previewFocus_ ? theme_.selection : theme_.hover;
+                                for (UINT32 i = 0; i < count; ++i)
+                                    renderer_.Fill(D2D1::RectF(hm[i].left, hm[i].top,
+                                                               hm[i].left + std::max(hm[i].width, 4.0f),
+                                                               hm[i].top + hm[i].height),
+                                                   selColor);
+                            }
+                        }
+                        renderer_.DrawTextLayout(previewLayout_.Get(), previewTextOrigin_, theme_.text);
+                        renderer_.PopClip();
+                        if (previewMaxScroll_ > 0) {   // thanh cuộn mảnh
+                            const float thumbH = std::max(24.0f, viewH * viewH / (viewH + previewMaxScroll_));
+                            const float top = clip.top + (viewH - thumbH) * (previewScroll_ / previewMaxScroll_);
+                            renderer_.FillRounded(D2D1::RectF(clip.right - 3, top, clip.right, top + thumbH), 1.5f,
+                                                  theme_.textDim);
+                        }
+                    }
+                    metaTop = textBox.bottom + 14;
+                    if (previewText_->truncated) {
+                        renderer_.Text(L"Showing the beginning of the file (" + FormatSize(previewText_->fileSize) + L")",
+                                       D2D1::RectF(inner.left + 2, textBox.bottom + 4, inner.right, textBox.bottom + 22),
+                                       theme_.textDim, TextStyle::Small);
+                        metaTop += noteH;
+                    }
+                    drawn = true;
+                }
             }
         }
     }
@@ -1477,6 +1613,7 @@ Hit MainWindow::HitTest(float x, float y) const {
                 return hit;
             }
             if (Contains(L.newTab, x, y)) hit.kind = HitKind::NewTab;
+            else if (L.tabCount >= 2 && Contains(L.tabList, x, y)) hit.kind = HitKind::TabList;
         }
         return hit;
     }
@@ -1529,7 +1666,7 @@ Hit MainWindow::HitTest(float x, float y) const {
     }
 
     if (showPreview_ && Contains(previewArea_, x, y)) {
-        hit.kind = HitKind::Preview;
+        hit.kind = previewLayout_ && Contains(previewTextRect_, x, y) ? HitKind::PreviewText : HitKind::Preview;
         return hit;
     }
 
@@ -1584,7 +1721,10 @@ Hit MainWindow::HitTest(float x, float y) const {
             return hit;
         }
         if (Contains(L.list, x, y)) {
-            if (auto index = IndexAt(hit.pane, x, y)) {
+            // Chi tiết: phần trống bên phải các cột cũng là chỗ trống (bắt đầu khung chọn, menu nền).
+            const bool pastColumns = L.mode == ViewMode::Details && !L.drives && !L.cols.empty() &&
+                                     x >= L.colRight[L.cols.back()];
+            if (auto index = IndexAt(hit.pane, x, y); index && !pastColumns) {
                 hit.kind = HitKind::Item;
                 hit.index = *index;
             } else {

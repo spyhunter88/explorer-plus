@@ -87,10 +87,17 @@ public:
     // Nhận snapshot mới sau khi thư mục thay đổi trên đĩa (đã debounce, liệt kê lại toàn bộ).
     // Nếu liệt kê lại thất bại (thư mục bị xoá, mất quyền, mất mạng...), callback nhận lỗi.
     // Sau khi Unsubscribe trả về, callback của id đó không còn được gọi.
+    //
+    // Mọi Subscription của cùng một thư mục (so khớp chính xác Path::Str()) dùng chung MỘT lần theo dõi
+    // của OS và MỘT lần liệt kê lại; snapshot được phát tới từng Subscription.
+    // Subscription tạm dừng (active = false, ví dụ tab đang ẩn) không kích hoạt việc liệt kê lại và không
+    // nhận callback; nếu thư mục đổi trong lúc đó, bật lại (SetSubscriptionActive(id, true)) sẽ liệt kê lại
+    // ngay một lần.
     using SubscriptionId = uint64_t;
     using ChangeCallback = std::function<void(Result<SnapshotPtr> updated)>;
-    SubscriptionId Subscribe(const Path& dir, ChangeCallback onChanged);
+    SubscriptionId Subscribe(const Path& dir, ChangeCallback onChanged, bool active = true);
     void Unsubscribe(SubscriptionId id);
+    void SetSubscriptionActive(SubscriptionId id, bool active);
 
     // Kiểm tra `dir` còn tồn tại và là thư mục (Stat trên worker).
     void ProbeDirectory(const Path& dir, std::function<void(bool exists)> onResult);

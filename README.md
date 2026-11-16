@@ -1,8 +1,8 @@
-# Dual File Manager
+# ExplorerPlus
 
 Trình quản lý file hai panel cho Windows, viết bằng C++20 (Core dùng chung) + Direct2D (UI Windows). Mục tiêu: nhanh, gọn, cảm giác như File Explorer của Windows 11 nhưng có hai panel, tab và các công cụ cho người dùng nhiều file.
 
-Phiên bản hiện tại: **0.7.0** — xem [CHANGELOG.md](CHANGELOG.md).
+Phiên bản hiện tại: **0.8.0** — xem [CHANGELOG.md](CHANGELOG.md). Trước 0.8.0 ứng dụng tên là *Dual File Manager*; dữ liệu và tích hợp Windows của bản cũ được tự chuyển sang khi chạy ExplorerPlus lần đầu.
 
 ## Tính năng
 
@@ -30,7 +30,7 @@ Phiên bản hiện tại: **0.7.0** — xem [CHANGELOG.md](CHANGELOG.md).
 - Kéo-thả với Explorer và Desktop, clipboard dùng chung với Explorer, menu chuột phải gọn kiểu Windows 11 hoặc menu Explorer đầy đủ.
 
 **Tích hợp Windows** (chỉ ghi HKCU, không cần quyền quản trị)
-- Win+E mở Dual File Manager, mục "Open with Dual File Manager" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định.
+- Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định.
 
 Phím tắt đầy đủ: [docs/ARCHITECTURE.md §11.1](docs/ARCHITECTURE.md#111-ui-windows-srcuiwin32).
 
@@ -58,4 +58,4 @@ Chạy trong *Developer PowerShell / Command Prompt for VS 2022* (hoặc sau `vc
 - [Huong_Dan_Kien_Truc_Dual_Native.md](Huong_Dan_Kien_Truc_Dual_Native.md) — hướng dẫn cấu trúc thư mục và quy tắc cho AI.
 - [CHANGELOG.md](CHANGELOG.md) — lịch sử phiên bản.
 
-Dữ liệu người dùng: `%APPDATA%\DualNativeFileManager\` (`session.txt`, `workspaces.txt`).
+Dữ liệu người dùng: `%APPDATA%\ExplorerPlus\` (`session.txt`, `workspaces.txt`).

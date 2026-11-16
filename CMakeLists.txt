@@ -7,7 +7,7 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     message(STATUS "Vcpkg toolchain auto-loaded from VCPKG_ROOT.")
 endif()
 
-project(DualNativeFileManager LANGUAGES CXX)
+project(ExplorerPlus LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

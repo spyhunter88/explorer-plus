@@ -12,7 +12,7 @@
 #include "MainWindow.h"
 #include "win32/Win32Util.h"
 
-const UINT kWorkspacesChangedMessage = RegisterWindowMessageW(L"DualNativeFileManager.WorkspacesChanged");
+const UINT kWorkspacesChangedMessage = RegisterWindowMessageW(L"ExplorerPlus.WorkspacesChanged");
 
 Workspace* WorkspaceStore::Find(uint64_t id) {
     for (Workspace& w : items)

@@ -7,11 +7,13 @@
 #include <windows.h>
 
 #include <d2d1_1.h>
+#include <d2d1_3.h>   // ID2D1SvgDocument (Windows 10 1703+)
 #include <d3d11.h>
 #include <dwrite.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <string>
 #include <string_view>
 
 #include "model/Bitmap.h"
@@ -95,6 +97,16 @@ public:
     void Text(std::wstring_view text, const D2D1_RECT_F& r, const D2D1_COLOR_F& c, TextStyle style = TextStyle::Normal);
     float MeasureText(std::wstring_view text, TextStyle style);   // độ rộng (DIP) một dòng
     void DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r);
+
+    // Văn bản nhiều dòng giữ lại giữa các frame (xem trước văn bản: chọn chữ, cuộn). Không phụ thuộc thiết bị.
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> CreateTextLayout(std::wstring_view text, TextStyle style, float maxWidth);
+    void DrawTextLayout(IDWriteTextLayout* layout, D2D1_POINT_2F origin, const D2D1_COLOR_F& c);
+
+    // SVG bằng Direct2D (một tập con của SVG: không có <text>, CSS hạn chế). nullptr nếu hệ thống không hỗ trợ
+    // hoặc nội dung lỗi. Tài liệu gắn với thiết bị hiện tại: tạo lại khi DeviceGeneration() đổi.
+    // Chỉ gọi giữa BeginFrame/EndFrame.
+    Microsoft::WRL::ComPtr<ID2D1SvgDocument> CreateSvg(const std::string& bytes);
+    void DrawSvg(ID2D1SvgDocument* doc, const D2D1_RECT_F& box);   // co giãn giữ tỉ lệ, căn giữa trong box
     void PushClip(const D2D1_RECT_F& r);
     void PopClip();
 

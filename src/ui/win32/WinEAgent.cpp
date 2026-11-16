@@ -6,9 +6,9 @@ namespace wine_agent {
 namespace {
 
 constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr const wchar_t* kRunValue = L"DualFileManager.WinE";
-constexpr const wchar_t* kWindowClass = L"DualNativeFileManager.WinEAgent";
-constexpr const wchar_t* kMutexName = L"Local\\DualNativeFileManager.WinEAgent";
+constexpr const wchar_t* kRunValue = L"ExplorerPlus.WinE";
+constexpr const wchar_t* kWindowClass = L"ExplorerPlus.WinEAgent";
+constexpr const wchar_t* kMutexName = L"Local\\ExplorerPlus.WinEAgent";
 constexpr UINT kLaunchMessage = WM_APP + 1;
 // Phím ảo chưa gán (AutoHotkey cũng dùng): gửi trước khi nhả phím Windows để Start menu không bật lên.
 constexpr WORD kMaskKey = 0xE8;
@@ -187,6 +187,26 @@ bool SetRegistered(bool enable, std::wstring& error) {
 void EnsureRunning() {
     if (!IsRegistered() || FindWindowExW(HWND_MESSAGE, nullptr, kWindowClass, nullptr)) return;
     Launch(kArgument);
+}
+
+bool RemoveLegacyRegistration() {
+    constexpr const wchar_t* kLegacyRunValue = L"DualFileManager.WinE";
+    constexpr const wchar_t* kLegacyWindowClass = L"DualNativeFileManager.WinEAgent";
+    const bool registered =
+        RegGetValueW(HKEY_CURRENT_USER, kRunKey, kLegacyRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
+        ERROR_SUCCESS;
+    if (registered) RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kLegacyRunValue);
+    if (HWND w = FindWindowExW(HWND_MESSAGE, nullptr, kLegacyWindowClass, nullptr)) {   // agent cũ còn giữ hook
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        PostMessageW(w, WM_CLOSE, 0, 0);
+        if (process) {
+            WaitForSingleObject(process, 2000);
+            CloseHandle(process);
+        }
+    }
+    return registered;
 }
 
 } // namespace wine_agent
