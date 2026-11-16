@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "FileSearch.h"
@@ -46,6 +47,9 @@ public:
     // Mở (hoặc đưa lên trước) với thư mục gốc `root`. Đang tìm thì giữ nguyên thư mục cũ.
     void Show(HWND owner, const Path& root);
     void Destroy();
+    // Huỷ mọi lần tìm và chờ luồng của chúng kết thúc (có thể lâu nếu đang kẹt ở ổ mạng — xem
+    // MainWindow::OnDestroy, gọi trong vùng có canh giờ).
+    void Shutdown();
     HWND Hwnd() const { return hwnd_; }
 
     // Vòng lặp message: Tab / Enter / Esc trong cửa sổ tìm kiếm (IsDialogMessage).
@@ -86,6 +90,12 @@ private:
     HWND list_ = nullptr;
     Callbacks callbacks_;
     std::shared_ptr<Shared> current_;   // lần tìm đang chạy (hoặc vừa xong)
+    struct Worker {
+        std::shared_ptr<Shared> shared;
+        std::thread             thread;
+    };
+    std::vector<Worker> workers_;       // luồng của các lần tìm chưa được join (kể cả lần đã bị thay)
+    void ReapWorkers();                 // join các luồng đã xong
     std::vector<Row> rows_;
     bool running_ = false;
     ULONGLONG startTick_ = 0, endTick_ = 0;

@@ -107,10 +107,40 @@ struct SearchWindow::Shared {
     }
 };
 
-SearchWindow::~SearchWindow() { Destroy(); }
+SearchWindow::~SearchWindow() {
+    Destroy();
+    Shutdown();
+}
 
 void SearchWindow::Destroy() {
     if (hwnd_) DestroyWindow(hwnd_);
+}
+
+void SearchWindow::Shutdown() {
+    for (Worker& w : workers_) {
+        std::lock_guard lock(w.shared->mutex);
+        w.shared->notify = nullptr;
+        w.shared->cancel.Cancel();
+    }
+    for (Worker& w : workers_)
+        if (w.thread.joinable()) w.thread.join();
+    workers_.clear();
+}
+
+void SearchWindow::ReapWorkers() {
+    for (auto it = workers_.begin(); it != workers_.end();) {
+        bool done;
+        {
+            std::lock_guard lock(it->shared->mutex);
+            done = it->shared->finished;
+        }
+        if (!done) {
+            ++it;
+            continue;
+        }
+        it->thread.join();   // đã báo xong: chỉ còn thoát khỏi lambda, join gần như tức thì
+        it = workers_.erase(it);
+    }
 }
 
 bool SearchWindow::PreTranslate(MSG& msg) {
@@ -502,10 +532,11 @@ void SearchWindow::StartSearch() {
     startTick_ = GetTickCount64();
     SetRoot(options.roots.size() == 1 ? options.roots.front() : root);
 
+    ReapWorkers();
     auto shared = std::make_shared<Shared>();
     shared->notify = hwnd_;
     current_ = shared;
-    std::thread([shared, options = std::move(options)] {
+    std::thread worker([shared, options = std::move(options)] {
         Win32FileSystem fs;
         const SearchEnd end = RunFileSearch(fs, options, shared->cancel.Token(),
                                             [&](std::vector<SearchHit>&& hits, const SearchProgress& progress) {
@@ -518,7 +549,8 @@ void SearchWindow::StartSearch() {
         shared->finished = true;
         shared->end = end;
         shared->Notify();
-    }).detach();
+    });
+    workers_.push_back(Worker{shared, std::move(worker)});
     UpdateButtons();
     UpdateStatus();
 }
@@ -540,6 +572,7 @@ void SearchWindow::DrainResults() {
         finished = current_->finished;
         end_ = current_->end;
     }
+    if (finished) ReapWorkers();
     if (!hits.empty()) {
         rows_.reserve(rows_.size() + hits.size());
         for (SearchHit& h : hits) {
