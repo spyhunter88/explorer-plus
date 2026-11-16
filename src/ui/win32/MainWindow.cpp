@@ -15,6 +15,7 @@
 #include "ConflictDialog.h"
 #include "DragDrop.h"
 #include "Format.h"
+#include "JumpList.h"
 #include "SettingsDialog.h"
 #include "ShellIntegration.h"
 #include "win32/Win32Util.h"
@@ -179,12 +180,15 @@ MainWindow::~MainWindow() {
     if (editFont_) DeleteObject(editFont_);
 }
 
-bool MainWindow::Create(int showCmd, std::vector<Path> openPaths, bool freshWindow, std::optional<RECT> placeAt) {
+bool MainWindow::Create(int showCmd, std::vector<Path> openPaths, bool freshWindow, std::optional<RECT> placeAt,
+                        std::optional<uint64_t> workspace) {
     showCmd_ = showCmd;
     initialPaths_ = std::move(openPaths);
     freshWindow_ = freshWindow;
     placeAt_ = placeAt;
+    startWorkspace_ = workspace;
     session_ = LoadSession(env_.UserDataDirectory().Join("session.txt"));
+    workspaces_ = LoadWorkspaces(env_.UserDataDirectory().Join("workspaces.txt"));
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
@@ -272,10 +276,23 @@ void MainWindow::OnCreated() {
     if (session_.previewWidth > 0) previewWidth_ = session_.previewWidth;
     if (session_.sidebarCollapsed) sidebarCollapsed_ = *session_.sidebarCollapsed & ((1u << kSectionCount) - 1);
     pinned_ = session_.pinned;
+    workspacesEnabled_ = session_.workspacesEnabled;
+    workspaceMaxTabs_ = std::clamp(session_.workspaceMaxTabs, 1, kWorkspaceTabsLimit);
+    jumpListSources_ = session_.jumpListSources;
+    jumpShortcuts_ = session_.jumpShortcuts;
 
     if (freshWindow_) dualPane_ = false;   // cửa sổ tách ra: một panel, chỉ các tab được truyền vào
+    std::vector<SessionTab> startTabs = freshWindow_ ? std::vector<SessionTab>{} : session_.tabs;
+    if (startWorkspace_) {   // --workspace=<id>: chỉ các tab của workspace (hai panel nếu nó có tab bên phải)
+        if (const Workspace* w = workspaces_.Find(*startWorkspace_)) {
+            startTabs = w->tabs;
+            dualPane_ = std::any_of(startTabs.begin(), startTabs.end(),
+                                    [](const SessionTab& t) { return t.side == PaneSide::Right; });
+            currentWorkspace_ = w->id;
+        }
+    }
     std::optional<TabId> active[2];
-    for (const SessionTab& t : freshWindow_ ? std::vector<SessionTab>{} : session_.tabs) {
+    for (const SessionTab& t : startTabs) {
         const TabId id = tabs_->NewTab(t.side, t.path);
         if (showHidden_) {
             FilterSpec f;
@@ -312,6 +329,7 @@ void MainWindow::OnCreated() {
         dropTarget_->Release();
         dropTarget_ = nullptr;
     }
+    UpdateJumpListNow();   // Quick access về sau (ReloadPlaces) thì dựng lại lần nữa
 }
 
 bool MainWindow::OnClose() {
@@ -488,6 +506,38 @@ void MainWindow::ApplySettings(const SettingsValues& v) {
     recentShow_ = v.recentShow;
     recentCount_ = v.recentCount;
     ApplyRecentFilter();
+    workspacesEnabled_ = v.workspacesEnabled;
+    workspaceMaxTabs_ = std::clamp(v.workspaceMaxTabs, 1, kWorkspaceTabsLimit);
+    jumpListSources_ = v.jumpListSources;
+    jumpShortcuts_.clear();
+    for (const std::wstring& s : v.jumpShortcuts) {
+        const Path p = ParseUserPath(s);
+        if (!p.Empty() && !IsJumpShortcut(p)) jumpShortcuts_.push_back(p);
+    }
+    // Workspaces: thứ tự mới, bật / tắt, mục đã xoá (tab không đổi trong Cài đặt).
+    ReloadWorkspaces();   // bản mới nhất trên đĩa (cửa sổ khác có thể vừa lưu)
+    std::vector<Workspace> reordered;
+    for (const SettingsWorkspace& sw : v.workspaces) {
+        if (Workspace* w = workspaces_.Find(sw.id)) {
+            w->enabled = sw.enabled;
+            reordered.push_back(*w);
+        }
+    }
+    // Workspace được lưu ở cửa sổ khác trong lúc hộp thoại đang mở: giữ lại, xếp cuối.
+    for (const Workspace& w : workspaces_.items)
+        if (std::none_of(v.workspaces.begin(), v.workspaces.end(), [&](const SettingsWorkspace& sw) { return sw.id == w.id; }) &&
+            w.id >= v.nextWorkspaceId)
+            reordered.push_back(w);
+    bool changed = reordered.size() != workspaces_.items.size();
+    for (size_t i = 0; !changed && i < reordered.size(); ++i)
+        changed = reordered[i].id != workspaces_.items[i].id || reordered[i].enabled != workspaces_.items[i].enabled;
+    if (changed) {
+        workspaces_.items = std::move(reordered);
+        if (currentWorkspace_ && !workspaces_.Find(*currentWorkspace_)) currentWorkspace_.reset();
+        StoreWorkspaces();
+    }
+    UpdateJumpListNow();
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 // Instance khác đổi Cài đặt (đã ghi file phiên): đọc lại phần cài đặt dùng chung, giữ nguyên bố cục cửa sổ này.
@@ -501,6 +551,11 @@ void MainWindow::ApplySettingsFromSession() {
     recentCount_ = s.recentCount;
     useCompactMenu_ = s.compactMenu;
     ApplyRecentFilter();
+    workspacesEnabled_ = s.workspacesEnabled;
+    workspaceMaxTabs_ = std::clamp(s.workspaceMaxTabs, 1, kWorkspaceTabsLimit);
+    jumpListSources_ = s.jumpListSources;
+    jumpShortcuts_ = s.jumpShortcuts;
+    UpdateJumpListNow();
 }
 
 bool MainWindow::IsThisPcTab(const TabState& tab) const {
@@ -581,6 +636,10 @@ void MainWindow::SaveSessionNow() {
     s.previewWidth = previewWidth_;
     s.sidebarCollapsed = sidebarCollapsed_;
     s.pinned = pinned_;
+    s.workspacesEnabled = workspacesEnabled_;
+    s.workspaceMaxTabs = workspaceMaxTabs_;
+    s.jumpListSources = jumpListSources_;
+    s.jumpShortcuts = jumpShortcuts_;
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     if (GetWindowPlacement(hwnd_, &wp)) s.placement = wp;
@@ -761,6 +820,12 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
 
     if (msg == kSettingsChangedMessage && msg != 0) {
         ApplySettingsFromSession();
+        return 0;
+    }
+    if (msg == kWorkspacesChangedMessage && msg != 0) {
+        ReloadWorkspaces();
+        UpdateJumpListNow();
+        InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     }
     switch (msg) {
@@ -1094,6 +1159,9 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     case HitKind::DualToggle:
         ToggleDualPane();
         break;
+    case HitKind::WorkspaceSave:
+        ShowWorkspaceSaveMenu();
+        break;
     case HitKind::Toolbar:
         for (const ToolButton& b : tools_)
             if (static_cast<size_t>(b.command) == hit.index && b.enabled) RunTool(b.command, b.rect);
@@ -1101,6 +1169,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     case HitKind::Sidebar: {
         const SidebarItem& item = sidebarItems_[hit.index];
         if (item.kind == SidebarItem::Kind::Recent) OpenRecent(item);
+        else if (item.kind == SidebarItem::Kind::Workspace) OpenWorkspace(item.workspaceId, false);
         else NavigateActive(item.path);
         break;
     }
@@ -1399,6 +1468,11 @@ void MainWindow::OnMButtonUp(float x, float y) {
     else if (hit.kind == HitKind::Item) OpenRow(hit.pane, hit.index, true);   // chuột giữa: mở thư mục ở tab mới
     else if (hit.kind == HitKind::Sidebar) {
         const SidebarItem& item = sidebarItems_[hit.index];
+        if (item.kind == SidebarItem::Kind::Workspace) {   // chuột giữa: mở workspace ở cửa sổ mới
+            OpenWorkspace(item.workspaceId, true);
+            return;
+        }
+        if (item.path.Empty()) return;
         const std::optional<Path> dir = item.directory ? std::optional<Path>(item.path) : item.path.Parent();
         if (dir) NewTab(ActiveSide(), *dir, false);
     } else if (hit.kind == HitKind::Crumb) {
@@ -2441,6 +2515,12 @@ void MainWindow::CloseTransferredTab(TabId id) {
 }
 
 bool MainWindow::SpawnWindow(const Path& path, const RECT& rect) {
+    return SpawnProcess(L"--new-window --rect=" + std::to_wstring(rect.left) + L"," + std::to_wstring(rect.top) + L"," +
+                        std::to_wstring(rect.right) + L"," + std::to_wstring(rect.bottom) + L" " +
+                        QuoteArgument(win32::ToShellPath(path)));
+}
+
+bool MainWindow::SpawnProcess(const std::wstring& arguments) {
     std::wstring exe(MAX_PATH, L'\0');
     for (;;) {
         const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
@@ -2451,11 +2531,7 @@ bool MainWindow::SpawnWindow(const Path& path, const RECT& rect) {
         }
         exe.resize(exe.size() * 2);
     }
-    std::wstring target = win32::ToShellPath(path);
-    if (!target.empty() && target.back() == L'\\') target.push_back(L'\\');   // "C:\\" để không thoát dấu "
-    std::wstring cmd = L"\"" + exe + L"\" --new-window --rect=" + std::to_wstring(rect.left) + L"," +
-                       std::to_wstring(rect.top) + L"," + std::to_wstring(rect.right) + L"," +
-                       std::to_wstring(rect.bottom) + L" \"" + target + L"\"";
+    std::wstring cmd = L"\"" + exe + L"\" " + arguments;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -2582,7 +2658,7 @@ void MainWindow::ShowSearch() {
     search_.Show(hwnd_, tab && !tab->currentPath.Empty() ? tab->currentPath : env_.HomeDirectory());
 }
 
-void MainWindow::ShowSettings() {
+void MainWindow::ShowSettings(int page) {
     edit_.Cancel();
     SettingsValues values;
     values.confirmTrash = confirmTrash_;
@@ -2596,11 +2672,23 @@ void MainWindow::ShowSettings() {
     values.recentShow = recentShow_;
     values.recentCount = recentCount_;
     values.compactMenu = useCompactMenu_;
-    ShowSettingsDialog(hwnd_, values);
+    values.workspacesEnabled = workspacesEnabled_;
+    values.workspaceMaxTabs = workspaceMaxTabs_;
+    ReloadWorkspaces();
+    for (const Workspace& w : workspaces_.items)
+        values.workspaces.push_back({w.id, win32::Widen(w.name), w.tabs.size(), w.enabled});
+    values.nextWorkspaceId = workspaces_.nextId;
+    values.jumpListSources = jumpListSources_;
+    for (const Path& p : jumpShortcuts_) values.jumpShortcuts.push_back(DisplayPath(p));
+    ShowSettingsDialog(hwnd_, values, page);
     ApplySettings(values);
     SaveSessionNow();
-    // Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác
-    // (chúng đọc lại phần cài đặt từ file phiên vừa ghi).
+    BroadcastSettingsChanged();
+}
+
+// Mỗi instance giữ cài đặt trong bộ nhớ và ghi đè file phiên khi đóng: báo các instance khác
+// (chúng đọc lại phần cài đặt từ file phiên vừa ghi).
+void MainWindow::BroadcastSettingsChanged() {
     struct Ctx {
         HWND   self;
         WPARAM bits;
@@ -2741,11 +2829,13 @@ void MainWindow::ToggleSidebar() {
 void MainWindow::PinFolder(const Path& path) {
     if (path.Empty() || std::find(pinned_.begin(), pinned_.end(), path) != pinned_.end()) return;
     pinned_.push_back(path);
+    UpdateJumpListNow();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::UnpinFolder(const Path& path) {
     pinned_.erase(std::remove(pinned_.begin(), pinned_.end(), path), pinned_.end());
+    UpdateJumpListNow();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -2826,6 +2916,7 @@ void MainWindow::ReloadPlaces() {
             drives_ = std::move(drives);
             recentAll_ = std::move(recent);
             ApplyRecentFilter();
+            UpdateJumpListNow();   // Quick access có thể đã đổi (chỉ dựng lại khi nội dung khác)
         });
     });
 }
@@ -2886,6 +2977,10 @@ void MainWindow::ShowItemMenu(POINT screen) {
 
 void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
     if (index >= sidebarItems_.size()) return;
+    if (sidebarItems_[index].kind == SidebarItem::Kind::Workspace) {
+        ShowWorkspaceMenu(sidebarItems_[index].workspaceId, screen);
+        return;
+    }
     if (!useCompactMenu_ || KeyDown(VK_SHIFT)) {
         ShowClassicSidebarMenu(index, screen);
         return;
@@ -2908,8 +3003,8 @@ void MainWindow::ShowSidebarMenu(size_t index, POINT screen) {
 bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     enum : UINT {
         kCut = 1, kCopy, kRename, kShare, kDelete,
-        kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kCopyPath, kTerminal, kEject,
-        kRemoveRecent, kProperties, kMore
+        kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kJumpList, kCopyPath, kTerminal,
+        kEject, kRemoveRecent, kProperties, kMore
     };
     const bool inList = !s.sidebarIndex;
     const Path first = s.paths[0];
@@ -2954,6 +3049,8 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         add(kPinQuick, inQuick ? L"Unpin from Quick access" : L"Pin to Quick access", inQuick ? Glyph::Unpin : Glyph::Star,
             {}, true);
         if (!s.drive) add(kPinSidebar, pinned ? L"Unpin from sidebar" : L"Pin to sidebar", pinned ? Glyph::Unpin : Glyph::Pin);
+        add(kJumpList, IsJumpShortcut(first) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list",
+            Glyph::JumpList);
     }
     if (!s.thisPc) add(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C", !(s.singleDir && !s.thisPc));
     if (s.singleDir && !s.thisPc) add(kTerminal, L"Open in Terminal", Glyph::Terminal);
@@ -3020,6 +3117,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(first.FileName()), *first.Parent());
         break;
     case kPinSidebar: pinned ? UnpinFolder(first) : PinFolder(first); break;
+    case kJumpList: ToggleJumpShortcut(first); break;
     case kPinQuick:
         shellVerb(inQuick ? L"unpinfromhome" : L"pintohome", inQuick ? L"Unpinning" : L"Pinning to Quick access");
         ReloadPlaces();
@@ -3071,13 +3169,14 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
         singleDir = entry && *entry < tab->view.snapshot->entries.size() &&
                     tab->view.snapshot->entries[*entry].IsDirectory();
     }
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin };
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin, kJump };
     std::vector<AppMenuItem> top;
     const bool pinned = singleDir && std::find(pinned_.begin(), pinned_.end(), paths[0]) != pinned_.end();
     if (singleDir) {
         top.push_back({kNewTab, L"Open in new tab"});
         top.push_back({kOtherPane, L"Open in other pane"});
         if (!IsThisPcTab(*tab)) top.push_back({kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar"});
+        top.push_back({kJump, IsJumpShortcut(paths[0]) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
     }
     const Path first = paths[0];
     const UINT cmd = ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [&](const std::wstring& verb) {
@@ -3100,6 +3199,7 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
         break;
     }
     case kPin: pinned ? UnpinFolder(first) : PinFolder(first); break;
+    case kJump: ToggleJumpShortcut(first); break;
     default: break;
     }
     ReloadPlaces();   // lệnh Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ...
@@ -3124,7 +3224,9 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
         ReloadPlaces();
         return;
     }
-    enum : UINT { kNewFolder = 1, kPaste, kRefresh, kPin, kCopyPath, kHidden, kDual, kExplorer, kProperties, kViewBase = 100 };
+    enum : UINT {
+        kNewFolder = 1, kPaste, kRefresh, kPin, kJump, kCopyPath, kHidden, kDual, kExplorer, kProperties, kViewBase = 100
+    };
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), tab->currentPath) != pinned_.end();
     HMENU view = CreatePopupMenu();
     const wchar_t* viewNames[4] = {L"Details", L"List", L"Small icons", L"Large icons"};
@@ -3139,6 +3241,8 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
     AppendMenuW(menu, MF_STRING, kRefresh, L"Refresh\tF5");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar");
+    AppendMenuW(menu, MF_STRING, kJump,
+                IsJumpShortcut(tab->currentPath) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list");
     AppendMenuW(menu, MF_STRING, kCopyPath, L"Copy address");
     AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : 0), kHidden, L"Show hidden files\tCtrl+H");
     AppendMenuW(menu, MF_STRING | (dualPane_ ? MF_CHECKED : 0), kDual, L"Two panes\tCtrl+\\");
@@ -3158,6 +3262,7 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
     case kPaste: ClipboardPaste(); break;
     case kRefresh: tabs_->Refresh(tab->id); break;
     case kPin: pinned ? UnpinFolder(dir) : PinFolder(dir); break;
+    case kJump: ToggleJumpShortcut(dir); break;
     case kCopyPath: SetClipboardText(hwnd_, DisplayPath(dir)); break;
     case kHidden: ToggleHidden(); break;
     case kDual: ToggleDualPane(); break;
@@ -3272,7 +3377,7 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     const SidebarItem item = sidebarItems_[index];
     if (item.path.Empty()) return;
     using Kind = SidebarItem::Kind;
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent };
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent, kJump };
     const bool dir = item.directory;
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), item.path) != pinned_.end();
     std::vector<AppMenuItem> top;
@@ -3280,6 +3385,8 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
         top.push_back({kNewTab, L"Open in new tab"});
         top.push_back({kOtherPane, L"Open in other pane"});
     }
+    if (dir && item.kind != Kind::ThisPc)
+        top.push_back({kJump, IsJumpShortcut(item.path) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
     if (item.kind == Kind::Recent && item.path.Parent()) top.push_back({kParent, L"Open containing folder"});
     if (item.kind == Kind::Pinned) top.push_back({kUnpin, L"Unpin from sidebar"});
     else if (dir && item.kind != Kind::ThisPc && item.kind != Kind::Drive && !pinned)
@@ -3312,6 +3419,7 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     case kPin: PinFolder(item.path); break;
     case kUnpin: UnpinFolder(item.path); break;
     case kRemoveRecent: HideRecent(item.path); break;
+    case kJump: ToggleJumpShortcut(item.path); break;
     default: break;
     }
     ReloadPlaces();   // Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ, đẩy USB ra...
@@ -3530,4 +3638,332 @@ bool MainWindow::Confirm(const std::wstring& title, const std::wstring& text, co
 void MainWindow::ShowError(const std::wstring& title, const std::wstring& text) {
     TaskDialog(hwnd_, nullptr, L"Dual File Manager", title.c_str(), text.c_str(), TDCBF_OK_BUTTON, TD_ERROR_ICON,
                nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Workspaces
+// ---------------------------------------------------------------------------
+
+void MainWindow::ReloadWorkspaces() {
+    workspaces_ = LoadWorkspaces(env_.UserDataDirectory().Join("workspaces.txt"));
+    if (currentWorkspace_ && !workspaces_.Find(*currentWorkspace_)) currentWorkspace_.reset();
+}
+
+void MainWindow::StoreWorkspaces() {
+    const Path dir = env_.UserDataDirectory();
+    if (!dir.Empty()) {
+        (void)fs_.MakeDirectory(dir);
+        SaveWorkspaces(dir.Join("workspaces.txt"), workspaces_);
+    }
+    BroadcastWorkspacesChanged(hwnd_);
+    UpdateJumpListNow();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+std::vector<SessionTab> MainWindow::TabsForWorkspace(bool& truncated) const {
+    std::vector<SessionTab> out;
+    for (int s = 0; s < (dualPane_ ? 2 : 1); ++s) {
+        const PaneState& pane = tabs_->State().Pane(static_cast<PaneSide>(s));
+        for (size_t i = 0; i < pane.tabs.size(); ++i) {
+            const TabState& t = pane.tabs[i];
+            const Path& p = t.currentPath.Empty() && t.pendingNav ? t.pendingNav->path : t.currentPath;
+            if (!p.Empty()) out.push_back(SessionTab{static_cast<PaneSide>(s), p, i == pane.activeTab});
+        }
+    }
+    const size_t limit = static_cast<size_t>(std::clamp(workspaceMaxTabs_, 1, kWorkspaceTabsLimit));
+    truncated = out.size() > limit;
+    if (truncated) out.resize(limit);
+    return out;
+}
+
+std::wstring MainWindow::WorkspaceSummary(const Workspace& w) const {
+    std::wstring s = CountText(w.tabs.size(), L"tab");
+    for (size_t i = 0; i < w.tabs.size() && i < 6; ++i) s += (i ? L", " : L": ") + FolderLabel(w.tabs[i].path);
+    if (w.tabs.size() > 6) s += L", …";
+    return s;
+}
+
+// Mở các tab của workspace. Cửa sổ này: thêm vào sau các tab đang có (tab trùng thư mục thì dùng lại), bật
+// hai panel nếu workspace có tab bên phải. Cửa sổ mới: một instance khác với --workspace=<id>.
+void MainWindow::OpenWorkspace(uint64_t id, bool newWindow) {
+    edit_.Cancel();
+    ReloadWorkspaces();
+    const Workspace* w = workspaces_.Find(id);
+    if (!w) return;
+    if (newWindow) {
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        GetWindowPlacement(hwnd_, &wp);
+        RECT cur;
+        GetWindowRect(hwnd_, &cur);
+        const LONG width = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+        const LONG height = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+        const LONG left = IsZoomed(hwnd_) ? wp.rcNormalPosition.left + 40 : cur.left + 40;
+        const LONG top = IsZoomed(hwnd_) ? wp.rcNormalPosition.top + 40 : cur.top + 40;
+        const std::wstring args = L"--new-window --workspace=" + std::to_wstring(id) + L" --rect=" +
+                                  std::to_wstring(left) + L"," + std::to_wstring(top) + L"," +
+                                  std::to_wstring(left + width) + L"," + std::to_wstring(top + height);
+        if (!SpawnProcess(args)) ShowError(L"Couldn't open a new window", L"Windows couldn't start another copy of the app.");
+        return;
+    }
+    const std::vector<SessionTab> tabs = w->tabs;
+    if (tabs.empty()) return;
+    std::optional<TabId> autoTab;   // tab ToggleDualPane tự mở cho panel phải đang rỗng
+    if (!dualPane_ && std::any_of(tabs.begin(), tabs.end(), [](const SessionTab& t) { return t.side == PaneSide::Right; })) {
+        const bool empty = tabs_->State().Pane(PaneSide::Right).tabs.empty();
+        ToggleDualPane();
+        if (empty && !tabs_->State().Pane(PaneSide::Right).tabs.empty())
+            autoTab = tabs_->State().Pane(PaneSide::Right).tabs.front().id;
+    }
+    std::optional<TabId> activate[2], first[2];
+    for (const SessionTab& t : tabs) {
+        const PaneSide side = t.side == PaneSide::Right && dualPane_ ? PaneSide::Right : PaneSide::Left;
+        std::optional<TabId> tabId;
+        for (const TabState& existing : tabs_->State().Pane(side).tabs) {
+            if (autoTab && existing.id == *autoTab) continue;
+            const Path& p = existing.currentPath.Empty() && existing.pendingNav ? existing.pendingNav->path
+                                                                                 : existing.currentPath;
+            if (SamePathCI(p.Str(), t.path.Str())) {
+                tabId = existing.id;
+                break;
+            }
+        }
+        if (!tabId) {
+            NewTab(side, t.path, false);
+            tabId = tabs_->State().Pane(side).tabs.back().id;
+        }
+        const int s = static_cast<int>(side);
+        if (!first[s]) first[s] = tabId;
+        if (t.active) activate[s] = tabId;
+    }
+    if (autoTab) tabs_->CloseTab(*autoTab);
+    for (int s = 0; s < 2; ++s)
+        if (const auto& target = activate[s] ? activate[s] : first[s]) tabs_->ActivateTab(*target);
+    tabs_->SetActivePane(PaneSide::Left);
+    currentWorkspace_ = id;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::SaveNewWorkspace() {
+    edit_.Cancel();
+    bool truncated = false;
+    std::vector<SessionTab> tabs = TabsForWorkspace(truncated);
+    if (tabs.empty()) return;
+    ReloadWorkspaces();
+    auto exists = [&](const std::wstring& name) -> Workspace* {
+        for (Workspace& w : workspaces_.items)
+            if (SamePathCI(w.name, win32::Narrow(name))) return &w;
+        return nullptr;
+    };
+    std::wstring suggestion;
+    for (size_t n = workspaces_.items.size() + 1;; ++n) {
+        suggestion = L"Workspace " + std::to_wstring(n);
+        if (!exists(suggestion)) break;
+    }
+    const auto name = PromptText(hwnd_, L"Save as workspace", L"Name of the new workspace:", suggestion, L"Save");
+    if (!name) return;
+    ReloadWorkspaces();   // hộp thoại có thể mở lâu
+    if (Workspace* same = exists(*name)) {
+        if (!Confirm(L"Replace workspace", L"A workspace named \"" + *name + L"\" already exists. Replace its tabs?",
+                     L"Replace"))
+            return;
+        same->tabs = std::move(tabs);
+        currentWorkspace_ = same->id;
+    } else {
+        currentWorkspace_ = workspaces_.Add(win32::Narrow(*name), std::move(tabs));
+    }
+    StoreWorkspaces();
+    if (truncated)
+        MessageBoxW(hwnd_,
+                    (L"Only the first " + std::to_wstring(workspaceMaxTabs_) +
+                     L" tabs were saved. You can raise the limit in Settings → Workspaces.")
+                        .c_str(),
+                    L"Dual File Manager", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::UpdateWorkspace(uint64_t id) {
+    edit_.Cancel();
+    bool truncated = false;
+    std::vector<SessionTab> tabs = TabsForWorkspace(truncated);
+    if (tabs.empty()) return;
+    ReloadWorkspaces();
+    Workspace* w = workspaces_.Find(id);
+    if (!w) return;
+    w->tabs = std::move(tabs);
+    currentWorkspace_ = id;
+    StoreWorkspaces();
+    if (truncated)
+        MessageBoxW(hwnd_,
+                    (L"Only the first " + std::to_wstring(workspaceMaxTabs_) +
+                     L" tabs were saved. You can raise the limit in Settings → Workspaces.")
+                        .c_str(),
+                    L"Dual File Manager", MB_OK | MB_ICONINFORMATION);
+}
+
+// Nút lưu trên thanh tab: chưa có workspace → hỏi tên ngay; có rồi → menu lưu mới / cập nhật.
+void MainWindow::ShowWorkspaceSaveMenu() {
+    edit_.Cancel();
+    ReloadWorkspaces();
+    if (workspaces_.items.empty()) {
+        SaveNewWorkspace();
+        return;
+    }
+    enum : UINT { kNew = 1, kManage, kUpdateBase = 100 };
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kNew, L"Save tabs as a new workspace…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const size_t count = std::min<size_t>(workspaces_.items.size(), 200);
+    std::vector<uint64_t> ids;
+    for (size_t i = 0; i < count; ++i) {
+        const Workspace& w = workspaces_.items[i];
+        std::wstring text = L"Update \"" + MenuText(win32::Widen(w.name)) + L"\"";
+        if (!w.enabled) text += L"  (hidden)";
+        const bool current = currentWorkspace_ && *currentWorkspace_ == w.id;
+        AppendMenuW(menu, MF_STRING | (current ? MF_CHECKED : 0), kUpdateBase + i, text.c_str());
+        ids.push_back(w.id);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kManage, L"Manage workspaces…");
+    const POINT pt = ToScreen(workspaceButton_.left, workspaceButton_.bottom + 2);
+    const UINT cmd = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTBUTTON, pt.x, pt.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    if (cmd == kNew) SaveNewWorkspace();
+    else if (cmd == kManage) ShowSettings(4);
+    else if (cmd >= kUpdateBase && cmd < kUpdateBase + ids.size()) UpdateWorkspace(ids[cmd - kUpdateBase]);
+}
+
+// Chuột phải một workspace ở sidebar.
+void MainWindow::ShowWorkspaceMenu(uint64_t id, POINT screen) {
+    edit_.Cancel();
+    ReloadWorkspaces();
+    const Workspace* found = workspaces_.Find(id);
+    if (!found) return;
+    const std::wstring name = win32::Widen(found->name);
+    enum : UINT { kOpen = 1, kNewWindow, kUpdate, kRename, kHide, kDelete, kManage };
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | MF_DEFAULT, kOpen, L"Open in this window");
+    AppendMenuW(menu, MF_STRING, kNewWindow, L"Open in new window");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kUpdate, L"Update with the open tabs");
+    AppendMenuW(menu, MF_STRING, kRename, L"Rename…");
+    AppendMenuW(menu, MF_STRING, kHide, L"Hide from sidebar");
+    AppendMenuW(menu, MF_STRING, kDelete, L"Delete…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kManage, L"Manage workspaces…");
+    const UINT cmd = static_cast<UINT>(
+        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, hwnd_, nullptr));
+    DestroyMenu(menu);
+    switch (cmd) {
+    case kOpen: OpenWorkspace(id, false); break;
+    case kNewWindow: OpenWorkspace(id, true); break;
+    case kUpdate: UpdateWorkspace(id); break;
+    case kRename: {
+        const auto newName = PromptText(hwnd_, L"Rename workspace", L"New name:", name, L"Rename");
+        if (!newName || *newName == name) break;
+        ReloadWorkspaces();
+        if (Workspace* w = workspaces_.Find(id)) {
+            w->name = win32::Narrow(*newName);
+            StoreWorkspaces();
+        }
+        break;
+    }
+    case kHide:
+        ReloadWorkspaces();
+        if (Workspace* w = workspaces_.Find(id)) {
+            w->enabled = false;   // bật lại trong Cài đặt → Workspaces
+            StoreWorkspaces();
+        }
+        break;
+    case kDelete:
+        if (!Confirm(L"Delete workspace", L"Delete the workspace \"" + name +
+                                              L"\"? Only the saved list of tabs is deleted, not the folders.",
+                     L"Delete"))
+            break;
+        ReloadWorkspaces();
+        workspaces_.items.erase(std::remove_if(workspaces_.items.begin(), workspaces_.items.end(),
+                                               [&](const Workspace& w) { return w.id == id; }),
+                                workspaces_.items.end());
+        if (currentWorkspace_ == id) currentWorkspace_.reset();
+        StoreWorkspaces();
+        break;
+    case kManage: ShowSettings(4); break;
+    default: break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// Jump list của taskbar
+// ---------------------------------------------------------------------------
+
+void MainWindow::UpdateJumpListNow() {
+    std::vector<JumpCategory> categories;
+    auto folder = [&](const Path& p, std::wstring title) {
+        return JumpItem{std::move(title), QuoteArgument(win32::ToShellPath(p)), DisplayPath(p), true};
+    };
+    if (jumpListSources_ & kJumpPinned) {
+        JumpCategory c{L"Pinned", {}};
+        for (const Path& p : pinned_) c.items.push_back(folder(p, FolderLabel(p)));
+        categories.push_back(std::move(c));
+    }
+    if ((jumpListSources_ & kJumpWorkspaces) && workspacesEnabled_) {
+        JumpCategory c{L"Workspaces", {}};
+        for (const Workspace& w : workspaces_.items)
+            if (w.enabled && !w.tabs.empty())
+                c.items.push_back({win32::Widen(w.name), L"--new-window --workspace=" + std::to_wstring(w.id),
+                                   WorkspaceSummary(w), false});
+        categories.push_back(std::move(c));
+    }
+    if (jumpListSources_ & kJumpQuickAccess) {
+        JumpCategory c{L"Quick access", {}};
+        for (const KnownPlace& p : places_)
+            if (!p.path.Empty() && !win32::IsThisPc(p.path)) c.items.push_back(folder(p.path, win32::Widen(p.name)));
+        categories.push_back(std::move(c));
+    }
+    if (jumpListSources_ & kJumpShortcuts) {
+        JumpCategory c{L"My shortcuts", {}};
+        for (const Path& p : jumpShortcuts_) c.items.push_back(folder(p, FolderLabel(p)));
+        categories.push_back(std::move(c));
+    }
+    std::wstring signature;
+    for (const JumpCategory& c : categories) {
+        signature += L"\x1e" + c.name;
+        for (const JumpItem& it : c.items) signature += L"\x1f" + it.title + L"\x1d" + it.arguments + L"\x1d" + it.tooltip;
+    }
+    if (signature == jumpSignature_) return;
+    std::vector<std::wstring> removed;
+    if (!UpdateJumpList(categories, removed)) return;   // lần sau thử lại
+    jumpSignature_ = signature;
+    // Người dùng gỡ một mục "My shortcuts" khỏi jump list (Remove from this list): bỏ khỏi danh sách riêng luôn.
+    const size_t before = jumpShortcuts_.size();
+    jumpShortcuts_.erase(std::remove_if(jumpShortcuts_.begin(), jumpShortcuts_.end(),
+                                        [&](const Path& p) {
+                                            return std::find(removed.begin(), removed.end(),
+                                                             QuoteArgument(win32::ToShellPath(p))) != removed.end();
+                                        }),
+                         jumpShortcuts_.end());
+    if (jumpShortcuts_.size() != before) {
+        SaveSessionNow();
+        BroadcastSettingsChanged();
+    }
+}
+
+bool MainWindow::IsJumpShortcut(const Path& path) const {
+    return std::any_of(jumpShortcuts_.begin(), jumpShortcuts_.end(),
+                       [&](const Path& p) { return SamePathCI(p.Str(), path.Str()); });
+}
+
+void MainWindow::ToggleJumpShortcut(const Path& path) {
+    if (path.Empty() || win32::IsThisPc(path)) return;
+    if (IsJumpShortcut(path)) {
+        jumpShortcuts_.erase(std::remove_if(jumpShortcuts_.begin(), jumpShortcuts_.end(),
+                                            [&](const Path& p) { return SamePathCI(p.Str(), path.Str()); }),
+                             jumpShortcuts_.end());
+    } else {
+        jumpShortcuts_.push_back(path);
+        jumpListSources_ |= kJumpShortcuts;   // vừa thêm thì phải thấy được
+    }
+    SaveSessionNow();
+    BroadcastSettingsChanged();
+    UpdateJumpListNow();
 }

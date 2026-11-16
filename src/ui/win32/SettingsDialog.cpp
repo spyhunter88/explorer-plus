@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -53,12 +54,29 @@ enum : WORD {
     kIdMenuCompact,
     kIdMenuClassic,
     kIdTabs,
+    kIdWsEnabled,
+    kIdWsMaxTabs,
+    kIdWsMaxTabsSpin,
+    kIdWsList,
+    kIdWsUp,
+    kIdWsDown,
+    kIdWsDelete,
+    kIdJumpPinned,
+    kIdJumpWorkspaces,
+    kIdJumpQuick,
+    kIdJumpShortcuts,
+    kIdJumpList,
+    kIdJumpAdd,
+    kIdJumpRemove,
+    kIdJumpUp,
+    kIdJumpDown,
     kIdFirstLabel = 1000,   // nhãn / ghi chú: mỗi cái một id để ẩn / hiện theo trang
 };
 
 // Các trang (tab) của hộp thoại.
-constexpr const wchar_t* kPageNames[] = {L"General", L"Windows integration", L"View", L"Recent"};
-constexpr int kPageCount = 4;
+constexpr const wchar_t* kPageNames[] = {L"General", L"Windows integration", L"View", L"Recent", L"Workspaces",
+                                         L"Taskbar"};
+constexpr int kPageCount = 6;
 int g_lastPage = 0;   // mở lại đúng trang lần trước (trong phiên)
 
 // Khoá chứa verb mặc định khi mở thư mục / ổ đĩa.
@@ -148,6 +166,76 @@ struct DialogContext {
     std::vector<std::pair<WORD, int>>  pages;   // id điều khiển → trang
 };
 
+// --- Workspaces: danh sách có ô tick (bật / tắt) ---
+
+// Ô tick của ListView → enabled trong values (trước khi đổi thứ tự / xoá / đóng hộp thoại).
+void ReadWorkspaceChecks(HWND dlg, SettingsValues& v) {
+    HWND list = GetDlgItem(dlg, kIdWsList);
+    for (size_t i = 0; i < v.workspaces.size(); ++i)
+        v.workspaces[i].enabled = ListView_GetCheckState(list, static_cast<int>(i)) != FALSE;
+}
+
+void FillWorkspaces(HWND dlg, const SettingsValues& v, int select) {
+    HWND list = GetDlgItem(dlg, kIdWsList);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(list);
+    for (size_t i = 0; i < v.workspaces.size(); ++i) {
+        const SettingsWorkspace& w = v.workspaces[i];
+        LVITEMW item{};
+        item.mask = LVIF_TEXT;
+        item.iItem = static_cast<int>(i);
+        item.pszText = const_cast<wchar_t*>(w.name.c_str());
+        ListView_InsertItem(list, &item);
+        std::wstring tabs = std::to_wstring(w.tabCount);
+        ListView_SetItemText(list, static_cast<int>(i), 1, tabs.data());
+        ListView_SetCheckState(list, static_cast<int>(i), w.enabled ? TRUE : FALSE);
+    }
+    if (select >= 0 && select < static_cast<int>(v.workspaces.size())) {
+        ListView_SetItemState(list, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(list, select, FALSE);
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+int SelectedWorkspace(HWND dlg) {
+    return ListView_GetNextItem(GetDlgItem(dlg, kIdWsList), -1, LVNI_SELECTED);
+}
+
+// --- Taskbar: danh sách thư mục riêng ---
+
+void FillShortcuts(HWND dlg, const SettingsValues& v, int select) {
+    HWND list = GetDlgItem(dlg, kIdJumpList);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (const std::wstring& p : v.jumpShortcuts)
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(p.c_str()));
+    if (select >= 0 && select < static_cast<int>(v.jumpShortcuts.size())) SendMessageW(list, LB_SETCURSEL, select, 0);
+}
+
+// Hộp thoại chọn thư mục của Windows. Rỗng nếu huỷ.
+std::wstring PickFolder(HWND owner) {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+    std::wstring result;
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"Add a folder to the taskbar jump list");
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                result = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return result;
+}
+
 void ShowPage(HWND dlg, const DialogContext& ctx, int page) {
     for (const auto& [id, p] : ctx.pages)
         if (HWND h = GetDlgItem(dlg, id)) ShowWindow(h, p == page ? SW_SHOW : SW_HIDE);
@@ -230,6 +318,36 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         SendDlgItemMessageW(dlg, kIdRecentCountSpin, UDM_SETPOS32, 0,
                             std::clamp(ctx->values->recentCount, 1, kRecentCountMax));
         CheckRadioButton(dlg, kIdMenuCompact, kIdMenuClassic, ctx->values->compactMenu ? kIdMenuCompact : kIdMenuClassic);
+        // Workspaces.
+        CheckDlgButton(dlg, kIdWsEnabled, ctx->values->workspacesEnabled ? BST_CHECKED : BST_UNCHECKED);
+        SendDlgItemMessageW(dlg, kIdWsMaxTabsSpin, UDM_SETRANGE32, 1, kWorkspaceTabsLimit);
+        SendDlgItemMessageW(dlg, kIdWsMaxTabsSpin, UDM_SETPOS32, 0,
+                            std::clamp(ctx->values->workspaceMaxTabs, 1, kWorkspaceTabsLimit));
+        if (HWND list = GetDlgItem(dlg, kIdWsList)) {
+            ListView_SetExtendedListViewStyle(list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+            RECT rc;
+            GetClientRect(list, &rc);
+            const UINT dpi = GetDpiForWindow(dlg);
+            const int tabsW = MulDiv(56, static_cast<int>(dpi), 96);
+            LVCOLUMNW col{};
+            col.mask = LVCF_TEXT | LVCF_WIDTH;
+            col.pszText = const_cast<wchar_t*>(L"Name");
+            col.cx = rc.right - tabsW - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
+            ListView_InsertColumn(list, 0, &col);
+            col.pszText = const_cast<wchar_t*>(L"Tabs");
+            col.cx = tabsW;
+            ListView_InsertColumn(list, 1, &col);
+            FillWorkspaces(dlg, *ctx->values, ctx->values->workspaces.empty() ? -1 : 0);
+        }
+        // Taskbar.
+        CheckDlgButton(dlg, kIdJumpPinned, (ctx->values->jumpListSources & kJumpPinned) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, kIdJumpWorkspaces,
+                       (ctx->values->jumpListSources & kJumpWorkspaces) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, kIdJumpQuick,
+                       (ctx->values->jumpListSources & kJumpQuickAccess) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, kIdJumpShortcuts,
+                       (ctx->values->jumpListSources & kJumpShortcuts) ? BST_CHECKED : BST_UNCHECKED);
+        FillShortcuts(dlg, *ctx->values, -1);
         SyncIntegration(dlg);
         return TRUE;
     case WM_NOTIFY: {
@@ -261,6 +379,58 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 ReportError(dlg, error);
             SyncIntegration(dlg);
             return TRUE;
+        case kIdWsUp:
+        case kIdWsDown: {
+            auto& ws = ctx->values->workspaces;
+            ReadWorkspaceChecks(dlg, *ctx->values);
+            const int i = SelectedWorkspace(dlg);
+            const int j = id == kIdWsUp ? i - 1 : i + 1;
+            if (i < 0 || j < 0 || j >= static_cast<int>(ws.size())) return TRUE;
+            std::swap(ws[static_cast<size_t>(i)], ws[static_cast<size_t>(j)]);
+            FillWorkspaces(dlg, *ctx->values, j);
+            SetFocus(GetDlgItem(dlg, kIdWsList));
+            return TRUE;
+        }
+        case kIdWsDelete: {
+            auto& ws = ctx->values->workspaces;
+            ReadWorkspaceChecks(dlg, *ctx->values);
+            const int i = SelectedWorkspace(dlg);
+            if (i < 0 || i >= static_cast<int>(ws.size())) return TRUE;
+            const std::wstring text = L"Delete the workspace \"" + ws[static_cast<size_t>(i)].name +
+                                      L"\"?\n\nOnly the saved list of tabs is deleted, not the folders.";
+            if (MessageBoxW(dlg, text.c_str(), L"Delete workspace", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
+                return TRUE;
+            ws.erase(ws.begin() + i);
+            FillWorkspaces(dlg, *ctx->values, std::min(i, static_cast<int>(ws.size()) - 1));
+            return TRUE;
+        }
+        case kIdJumpAdd: {
+            const std::wstring folder = PickFolder(dlg);
+            if (folder.empty()) return TRUE;
+            auto& list = ctx->values->jumpShortcuts;
+            const auto same = [&](const std::wstring& p) { return _wcsicmp(p.c_str(), folder.c_str()) == 0; };
+            if (std::none_of(list.begin(), list.end(), same)) list.push_back(folder);
+            FillShortcuts(dlg, *ctx->values,
+                          static_cast<int>(std::find_if(list.begin(), list.end(), same) - list.begin()));
+            return TRUE;
+        }
+        case kIdJumpRemove:
+        case kIdJumpUp:
+        case kIdJumpDown: {
+            auto& list = ctx->values->jumpShortcuts;
+            const int i = static_cast<int>(SendDlgItemMessageW(dlg, kIdJumpList, LB_GETCURSEL, 0, 0));
+            if (i < 0 || i >= static_cast<int>(list.size())) return TRUE;
+            if (id == kIdJumpRemove) {
+                list.erase(list.begin() + i);
+                FillShortcuts(dlg, *ctx->values, std::min(i, static_cast<int>(list.size()) - 1));
+                return TRUE;
+            }
+            const int j = id == kIdJumpUp ? i - 1 : i + 1;
+            if (j < 0 || j >= static_cast<int>(list.size())) return TRUE;
+            std::swap(list[static_cast<size_t>(i)], list[static_cast<size_t>(j)]);
+            FillShortcuts(dlg, *ctx->values, j);
+            return TRUE;
+        }
         case IDOK:
         case IDCANCEL:
             ctx->values->confirmTrash = IsDlgButtonChecked(dlg, kIdConfirmTrash) == BST_CHECKED;
@@ -279,6 +449,18 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ok) ctx->values->recentCount = std::clamp(static_cast<int>(n), 1, kRecentCountMax);
             }
             ctx->values->compactMenu = IsDlgButtonChecked(dlg, kIdMenuCompact) == BST_CHECKED;
+            ctx->values->workspacesEnabled = IsDlgButtonChecked(dlg, kIdWsEnabled) == BST_CHECKED;
+            {
+                BOOL ok = FALSE;
+                const UINT n = GetDlgItemInt(dlg, kIdWsMaxTabs, &ok, FALSE);
+                if (ok) ctx->values->workspaceMaxTabs = std::clamp(static_cast<int>(n), 1, kWorkspaceTabsLimit);
+            }
+            ReadWorkspaceChecks(dlg, *ctx->values);
+            ctx->values->jumpListSources =
+                (IsDlgButtonChecked(dlg, kIdJumpPinned) == BST_CHECKED ? kJumpPinned : 0u) |
+                (IsDlgButtonChecked(dlg, kIdJumpWorkspaces) == BST_CHECKED ? kJumpWorkspaces : 0u) |
+                (IsDlgButtonChecked(dlg, kIdJumpQuick) == BST_CHECKED ? kJumpQuickAccess : 0u) |
+                (IsDlgButtonChecked(dlg, kIdJumpShortcuts) == BST_CHECKED ? kJumpShortcuts : 0u);
             EndDialog(dlg, IDOK);
             return TRUE;
         default:
@@ -404,8 +586,9 @@ bool SetDefaultFileManager(bool on, std::wstring& error) {
 // Hộp thoại
 // ---------------------------------------------------------------------------
 
-void ShowSettingsDialog(HWND owner, SettingsValues& values) {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES | ICC_UPDOWN_CLASS};
+void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
+    if (startPage >= 0 && startPage < kPageCount) g_lastPage = startPage;
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_TAB_CLASSES | ICC_UPDOWN_CLASS | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&icc);
     constexpr DWORD kCheck = BS_AUTOCHECKBOX | WS_TABSTOP;
     constexpr DWORD kNote = SS_LEFT | SS_NOPREFIX;
@@ -417,7 +600,7 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values) {
     t.Add(WC_TABCONTROLW, WS_TABSTOP | WS_CLIPSIBLINGS, 7, 7, kW - 14, kH - 36, kIdTabs, L"");
     int page = 0;
     // Thêm điều khiển vào trang hiện tại; id 0xFFFF → id riêng cho nhãn.
-    auto add = [&](WORD cls, DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* text) {
+    auto add = [&](auto cls, DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* text) {
         if (id == 0xFFFF) id = nextLabel++;
         t.Add(cls, style, x, y, cx, cy, id, text);
         ctx.pages.emplace_back(id, page);
@@ -497,6 +680,46 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values) {
     add(DialogTemplate::kStatic, kNote, L, 188, W, 34, 0xFFFF,
         L"Hover a Recent item and click × to hide just that item. Recent comes from Windows' own list "
         L"(the same as File Explorer); hiding only affects this app.");
+
+    // --- Workspaces ---
+    page = 4;
+    add(DialogTemplate::kButton, kCheck, L, 30, W, 10, kIdWsEnabled,
+        L"Enable workspaces (sidebar list and the Save button on the tab bar)");
+    add(DialogTemplate::kStatic, kNote | WS_GROUP, L, 47, 124, 10, 0xFFFF, L"Maximum tabs in a workspace (1–50):");
+    add(DialogTemplate::kEdit, ES_NUMBER | WS_BORDER | WS_TABSTOP | WS_GROUP, L + 126, 45, 30, 13, kIdWsMaxTabs, L"");
+    t.Add(UPDOWN_CLASSW, UDS_AUTOBUDDY | UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0,
+          0, kIdWsMaxTabsSpin, L"");
+    ctx.pages.emplace_back(kIdWsMaxTabsSpin, page);
+    add(DialogTemplate::kStatic, kNote, L, 66, W, 10, 0xFFFF,
+        L"Workspaces (untick to hide one from the sidebar and the jump list):");
+    constexpr short kBtnW = 60;
+    add(WC_LISTVIEWW, LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, L, 78,
+        W - kBtnW - 6, 108, kIdWsList, L"");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 78, kBtnW, 14, kIdWsUp, L"Move up");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 95, kBtnW, 14, kIdWsDown, L"Move down");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 118, kBtnW, 14, kIdWsDelete, L"Delete…");
+    add(DialogTemplate::kStatic, kNote, L, 191, W, 26, 0xFFFF,
+        L"Save the open tabs with the button on the tab bar. Click a workspace in the sidebar to open its tabs; "
+        L"right-click it to open it in a new window, update, rename or delete it.");
+
+    // --- Taskbar ---
+    page = 5;
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF,
+        L"Show in the jump list (right-click the app's button on the taskbar):");
+    add(DialogTemplate::kButton, kCheck | WS_GROUP, L, 43, 140, 10, kIdJumpPinned, L"Pinned folders");
+    add(DialogTemplate::kButton, kCheck, L + 150, 43, 140, 10, kIdJumpWorkspaces, L"Workspaces");
+    add(DialogTemplate::kButton, kCheck, L, 56, 140, 10, kIdJumpQuick, L"Quick access");
+    add(DialogTemplate::kButton, kCheck, L + 150, 56, 140, 10, kIdJumpShortcuts, L"My shortcuts (the list below)");
+    add(DialogTemplate::kStatic, kNote, L, 74, W, 10, 0xFFFF, L"My shortcuts:");
+    add(L"LISTBOX", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP | WS_GROUP, L, 86,
+        W - kBtnW - 6, 98, kIdJumpList, L"");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 86, kBtnW, 14, kIdJumpAdd, L"Add folder…");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 103, kBtnW, 14, kIdJumpRemove, L"Remove");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 126, kBtnW, 14, kIdJumpUp, L"Move up");
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L + W - kBtnW, 143, kBtnW, 14, kIdJumpDown, L"Move down");
+    add(DialogTemplate::kStatic, kNote, L, 189, W, 26, 0xFFFF,
+        L"Right-click a folder → \"Add to taskbar jump list\" also adds it here. Windows shows only as many items "
+        L"as its own jump list setting allows.");
 
     // Ngoài thẻ: nút đóng (không thuộc trang nào).
     t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, kW - 67, kH - 21, 60, 14, IDOK, L"Close");

@@ -2,7 +2,7 @@
 // Cửa sổ chính. Xem docs/ARCHITECTURE.md §11.1.
 //
 //   ┌──────────────────────── thanh tiêu đề tự vẽ ─────────────────────────────────┐
-//   │ [icon] [tab][tab][+]                  (kéo cửa sổ)   [◫]  [–][□][✕]          │
+//   │ [icon] [tab][tab][+]              (kéo cửa sổ)  [💾] [◫]  [–][□][✕]          │
 //   ├──────────────────────────────────────────────────────────────────────────────┤
 //   │ toolbar (chỉ icon): [Mới] | [✂][⧉][📋][✎][🗑] | [Xem ▾][Đuôi][Ẩn][Xem trước] │
 //   ├──────────┬─────────────────────────────┬──────────────────────┬┬─────────────┤
@@ -44,6 +44,7 @@
 #include "Theme.h"
 #include "VirtualFS.h"
 #include "Win32AppHost.h"
+#include "Workspaces.h"
 #include "win32/Win32Environment.h"
 #include "win32/Win32FileSystem.h"
 #include "win32/Win32IconProvider.h"
@@ -67,6 +68,7 @@ enum class HitKind {
     CaptionMax,
     CaptionClose,
     DualToggle,
+    WorkspaceSave, // nút "lưu tab vào workspace" trên thanh tab
     Toolbar,       // index = ToolCommand
     Sidebar,       // index = mục trong sidebar
     SidebarRemove, // index = mục "Gần đây": nút × (ẩn khỏi danh sách)
@@ -117,8 +119,9 @@ public:
     MainWindow& operator=(const MainWindow&) = delete;
 
     // freshWindow: cửa sổ mới tách ra từ một tab (không khôi phục tab của phiên); placeAt: vị trí, kích thước.
+    // workspace: mở các tab của workspace này thay cho tab của phiên (--workspace=<id>: sidebar, jump list).
     bool Create(int showCmd, std::vector<Path> openPaths, bool freshWindow = false,
-                std::optional<RECT> placeAt = std::nullopt);
+                std::optional<RECT> placeAt = std::nullopt, std::optional<uint64_t> workspace = std::nullopt);
 
 private:
     // Bố cục một panel. Danh sách được chia thành "dòng" (line):
@@ -172,11 +175,15 @@ private:
         bool         enabled = true;
     };
     // Các mục lớn của sidebar; bit (1 << section) trong sidebarCollapsed_ = đang thu gọn.
-    enum SidebarSection : int { kSectionQuick = 0, kSectionPinned, kSectionRecent, kSectionComputer, kSectionCount };
+    // Bitmask được lưu trong phiên, nên mục mới luôn thêm vào cuối enum (thứ tự hiển thị do BuildSidebar quyết định).
+    enum SidebarSection : int {
+        kSectionQuick = 0, kSectionPinned, kSectionRecent, kSectionComputer, kSectionWorkspaces, kSectionCount
+    };
     struct SidebarItem {
         // Header: tiêu đề mục lớn. Hint: dòng chữ mờ, không bấm được.
         // ThisPc / Drive / TreeFolder: các nút của cây This PC (mục kSectionComputer).
-        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, TreeFolder, Hint };
+        // Workspace: một workspace (path rỗng, xem workspaceId).
+        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, TreeFolder, Hint, Workspace };
         Kind         kind;
         int          section;
         std::wstring label;
@@ -186,6 +193,7 @@ private:
         int          depth = 0;          // cây This PC: 0 = This PC, 1 = ổ đĩa, 2+ = thư mục
         bool         expandable = false; // có (hoặc có thể có) thư mục con → vẽ nút ›
         bool         expanded = false;
+        uint64_t     workspaceId = 0;    // chỉ dùng khi kind == Workspace
     };
     struct SidebarRow {
         size_t      item;
@@ -343,6 +351,7 @@ private:
     void  MoveTabToNewWindow(TabId id, std::optional<POINT> screenAt);
     void  CloseTransferredTab(TabId id);   // tab đã sang cửa sổ khác: đóng mà không làm mất panel phải
     bool  SpawnWindow(const Path& path, const RECT& rect);
+    bool  SpawnProcess(const std::wstring& arguments);   // chạy thêm một instance của app với tham số này
     HBITMAP MakeTabDragImage(const std::wstring& title, SIZE& size) const;
     void  ShowTabMenu(TabId id, PaneSide side, POINT screen);
 
@@ -374,7 +383,8 @@ private:
     void NewTab(PaneSide side, const Path& path, bool activate);
     void CloseActiveTab();
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
-    void ShowSettings();
+    void ShowSettings(int page = -1);   // page: thẻ mở sẵn (-1: thẻ lần trước)
+    void BroadcastSettingsChanged();    // cài đặt dùng chung vừa ghi vào file phiên: báo các instance khác
     void ShowSearch();   // cửa sổ Tìm kiếm (Ctrl+F / F3), gốc = thư mục của tab đang hoạt động
     void OpenWithShell(const Path& file);   // mở file bằng ứng dụng mặc định (luồng nền)
     void NextTab(int direction);
@@ -408,6 +418,22 @@ private:
     void ShowBackgroundMenu(POINT screen);
     void ShowSidebarMenu(size_t item, POINT screen);
     void ShowClassicSidebarMenu(size_t item, POINT screen);
+
+    // --- Workspaces (Workspaces.h) ---
+    void ReloadWorkspaces();   // đọc lại workspaces.txt (cửa sổ khác vừa đổi)
+    void StoreWorkspaces();    // ghi workspaces.txt, báo các cửa sổ khác, cập nhật jump list
+    std::vector<SessionTab> TabsForWorkspace(bool& truncated) const;   // tab đang mở, tối đa workspaceMaxTabs_
+    void OpenWorkspace(uint64_t id, bool newWindow);
+    void ShowWorkspaceSaveMenu();   // nút trên thanh tab: lưu thành workspace mới / cập nhật workspace có sẵn
+    void SaveNewWorkspace();
+    void UpdateWorkspace(uint64_t id);
+    void ShowWorkspaceMenu(uint64_t id, POINT screen);   // chuột phải một workspace ở sidebar
+    std::wstring WorkspaceSummary(const Workspace& w) const;   // "3 tabs: A, B, C"
+
+    // --- Jump list của taskbar (JumpList.h) ---
+    void UpdateJumpListNow();   // dựng lại nếu nội dung đổi
+    bool IsJumpShortcut(const Path& path) const;
+    void ToggleJumpShortcut(const Path& path);   // thêm vào / bỏ khỏi danh sách riêng (My shortcuts)
     void OpenInTerminal(const Path& dir);
     void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
     void ShowViewMenu(POINT screen);
@@ -472,6 +498,7 @@ private:
 
     // Bố cục (tính lại mỗi frame và trước mỗi lần hit-test).
     D2D1_RECT_F titleBar_{}, captionMin_{}, captionMax_{}, captionClose_{}, dualToggle_{}, appIcon_{};
+    D2D1_RECT_F workspaceButton_{};   // rỗng khi tắt Workspaces
     D2D1_RECT_F commandBar_{}, sidebarArea_{}, previewArea_{};
     std::vector<ToolButton>  tools_;
     std::vector<float>       toolSeparators_;   // x của vạch ngăn nhóm nút
@@ -498,6 +525,15 @@ private:
     float    previewWidth_ = 300;             // DIP; bị kẹp theo cỡ cửa sổ khi tính bố cục
     uint32_t sidebarCollapsed_ = 1u << kSectionRecent;
     std::vector<Path>       pinned_;
+    // Workspaces (danh sách dùng chung ở workspaces.txt) và jump list của taskbar.
+    WorkspaceStore          workspaces_;
+    bool                    workspacesEnabled_ = true;
+    int                     workspaceMaxTabs_ = 20;
+    std::optional<uint64_t> currentWorkspace_;   // vừa mở / lưu trong cửa sổ này (mục mặc định của nút lưu)
+    std::optional<uint64_t> startWorkspace_;     // --workspace=<id>
+    uint32_t                jumpListSources_ = kJumpDefault;
+    std::vector<Path>       jumpShortcuts_;
+    std::wstring            jumpSignature_;      // nội dung jump list đã dựng lần trước
 
     std::vector<KnownPlace> places_;
     std::vector<KnownPlace> recentAll_;   // danh sách của Windows (chưa lọc)

@@ -200,6 +200,8 @@ if(WIN32)
         src/ui/win32/AnimatedProgress.cpp
         src/ui/win32/CompactMenu.cpp
         src/ui/win32/SearchWindow.cpp
+        src/ui/win32/Workspaces.cpp
+        src/ui/win32/JumpList.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )

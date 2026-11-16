@@ -8,10 +8,15 @@
 //     Windows 11 mới bỏ qua khoá này, nên bật Win+E còn đăng ký tiến trình nền bắt phím (WinEAgent.h,
 //     HKCU\...\Run\DualFileManager.WinE).
 //   - Menu chuột phải "Mở bằng Dual File Manager" cho thư mục, ổ đĩa, nền thư mục.
+//
+// Thẻ Workspaces (bật/tắt tính năng, số tab tối đa, sắp xếp / bật / tắt / xoá từng workspace) và Taskbar
+// (nhóm nào hiện trong jump list, danh sách thư mục riêng) chỉ sửa SettingsValues; MainWindow áp dụng khi đóng.
 
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 struct WinEStatus {
     enum class Kind { Explorer, ThisApp, OtherApp };
@@ -34,6 +39,19 @@ bool SetDefaultFileManager(bool on, std::wstring& error);
 // Mục "Recent" ở sidebar: hiện gì và bao nhiêu mục.
 inline constexpr int kRecentShowAll = 0, kRecentShowFiles = 1, kRecentShowFolders = 2;
 inline constexpr int kRecentCountDefault = 7, kRecentCountMax = 20;
+inline constexpr int kWorkspaceTabsLimit = 50;   // số tab tối đa của một workspace (Cài đặt: 1..50)
+
+// Nhóm trong jump list của taskbar (bitmask, lưu ở session.txt).
+inline constexpr uint32_t kJumpPinned = 1, kJumpWorkspaces = 2, kJumpQuickAccess = 4, kJumpShortcuts = 8;
+inline constexpr uint32_t kJumpDefault = kJumpPinned | kJumpWorkspaces | kJumpShortcuts;
+
+// Một workspace trong trang Cài đặt (sửa thứ tự, bật/tắt, xoá; tab không đổi ở đây).
+struct SettingsWorkspace {
+    uint64_t     id = 0;
+    std::wstring name;
+    size_t       tabCount = 0;
+    bool         enabled = true;
+};
 
 struct SettingsValues {
     bool confirmTrash = true;
@@ -49,7 +67,16 @@ struct SettingsValues {
     int          recentCount = kRecentCountDefault;
     // Menu chuột phải: true = gọn kiểu Windows 11 (có "Show more options"); false = menu Explorer đầy đủ.
     bool         compactMenu = true;
+    // Workspaces.
+    bool                           workspacesEnabled = true;
+    int                            workspaceMaxTabs = 20;
+    std::vector<SettingsWorkspace> workspaces;   // thứ tự hiển thị; mục bị xoá không còn trong danh sách
+    uint64_t                       nextWorkspaceId = 0;   // id >= giá trị này: tạo sau khi mở hộp thoại (giữ lại)
+    // Jump list của taskbar.
+    uint32_t                  jumpListSources = kJumpDefault;
+    std::vector<std::wstring> jumpShortcuts;     // đường dẫn hiển thị ("D:\Projects")
 };
 
 // Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.
-void ShowSettingsDialog(HWND owner, SettingsValues& values);
+// page: thẻ mở sẵn (0..5), -1: thẻ lần trước.
+void ShowSettingsDialog(HWND owner, SettingsValues& values, int page = -1);

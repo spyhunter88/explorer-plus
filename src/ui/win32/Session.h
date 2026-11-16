@@ -36,6 +36,10 @@ struct Session {
     int                             recentShow = 0;           // Cài đặt: 0 = tất cả, 1 = chỉ file, 2 = chỉ thư mục
     int                             recentCount = 7;          // Cài đặt: số mục "Gần đây" (1..20)
     bool                            compactMenu = true;          // Cài đặt: menu chuột phải kiểu Windows 11 (false: menu Explorer đầy đủ)
+    bool                            workspacesEnabled = true;    // Cài đặt: mục Workspaces ở sidebar + nút lưu trên thanh tab
+    int                             workspaceMaxTabs = 20;       // Cài đặt: số tab tối đa của một workspace (1..50)
+    uint32_t                        jumpListSources = 0xB;       // Cài đặt: bitmask kJump* (SettingsDialog.h)
+    std::vector<Path>               jumpShortcuts;               // danh sách riêng trong jump list của taskbar
     float                           previewWidth = 0;         // DIP; 0 = mặc định
     std::optional<uint32_t>         sidebarCollapsed;         // bitmask theo mục sidebar; nullopt = mặc định
     std::optional<WINDOWPLACEMENT>  placement;

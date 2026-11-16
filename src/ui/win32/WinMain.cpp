@@ -24,6 +24,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     std::vector<std::wstring> args;
     bool freshWindow = false;          // --new-window: cửa sổ tách ra từ tab (không mở lại tab của phiên)
     std::optional<RECT> placeAt;       // --rect=l,t,r,b
+    std::optional<uint64_t> workspace; // --workspace=<id>: mở các tab của workspace (sidebar, jump list)
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         for (int i = 1; i < argc; ++i) {
@@ -32,6 +33,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
             const std::wstring_view arg(argv[i]);
             if (arg == L"--new-window") {
                 freshWindow = true;
+                continue;
+            }
+            if (arg.starts_with(L"--workspace=")) {
+                const uint64_t id = wcstoull(argv[i] + 12, nullptr, 10);
+                if (id != 0) workspace = id;
                 continue;
             }
             if (arg.starts_with(L"--rect=")) {
@@ -70,7 +76,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
         for (const auto& a : args) paths.push_back(ParseUserPath(a));
 
         MainWindow window;
-        if (!window.Create(showCmd, std::move(paths), freshWindow, placeAt)) {
+        if (!window.Create(showCmd, std::move(paths), freshWindow, placeAt, workspace)) {
             result = 1;
         } else {
             MSG msg;

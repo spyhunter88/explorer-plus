@@ -108,6 +108,18 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
     for (const auto& p : pinned_) add(Kind::Pinned, kSectionPinned, FolderLabel(p), p);
     if (pinned_.empty()) add(Kind::Hint, kSectionPinned, L"Right-click empty space → Pin");
 
+    if (workspacesEnabled_) {
+        add(Kind::Header, kSectionWorkspaces, L"Workspaces");
+        size_t shown = 0;
+        for (const Workspace& w : workspaces_.items) {
+            if (!w.enabled) continue;
+            add(Kind::Workspace, kSectionWorkspaces, win32::Widen(w.name));
+            items.back().workspaceId = w.id;
+            ++shown;
+        }
+        if (shown == 0) add(Kind::Hint, kSectionWorkspaces, L"Save tabs with the button on the tab bar");
+    }
+
     add(Kind::Header, kSectionRecent, L"Recent");
     for (const auto& r : recent_) add(Kind::Recent, kSectionRecent, win32::Widen(r.name), r.path, r.directory);
     if (recent_.empty()) add(Kind::Hint, kSectionRecent, L"Nothing yet");
@@ -450,7 +462,8 @@ void MainWindow::ComputeLayout() {
     captionMin_ = D2D1::RectF(w - 3 * kCaptionW, 0, w - 2 * kCaptionW, kTitleH);
     dualToggle_ = D2D1::RectF(captionMin_.left - 44, 6, captionMin_.left - 8, kTitleH - 6);
     appIcon_ = D2D1::RectF(12, 10, 32, 30);
-    const float tabsRightLimit = dualToggle_.left - 40;   // chừa chỗ để kéo cửa sổ
+    workspaceButton_ = workspacesEnabled_ ? D2D1::RectF(dualToggle_.left - 40, 6, dualToggle_.left - 4, kTitleH - 6) : kEmpty;
+    const float tabsRightLimit = (workspacesEnabled_ ? workspaceButton_.left : dualToggle_.left) - 40;   // chỗ kéo cửa sổ
 
     // --- Toolbar ---
     commandBar_ = D2D1::RectF(0, kTitleH, w, kTitleH + kToolbarH);
@@ -729,6 +742,12 @@ void MainWindow::PaintTitleBar() {
     if (dualPane_) renderer_.FillRounded(Inset(dualToggle_, 2, 2), 4, theme_.hover);
     renderer_.Text(dualPane_ ? Glyph::ClosePane : Glyph::OpenPane, dualToggle_, glyph, TextStyle::Icon);
 
+    // Nút lưu tab vào workspace.
+    if (workspacesEnabled_) {
+        if (hover_.kind == HitKind::WorkspaceSave) renderer_.FillRounded(workspaceButton_, 4, theme_.hover);
+        renderer_.Text(Glyph::Save, workspaceButton_, glyph, TextStyle::Icon);
+    }
+
     // Nút thu nhỏ / phóng to / đóng (giống Windows 11).
     auto caption = [&](const D2D1_RECT_F& r, const wchar_t* g, HitKind kind, bool isClose) {
         const bool hovered = hover_.kind == kind;
@@ -846,6 +865,12 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
     case HitKind::DualToggle:
         return std::pair{dualToggle_, std::wstring(dualPane_ ? L"Close second pane (Ctrl+\\)" : L"Open second pane (Ctrl+\\)")};
     case HitKind::NewTab: return std::pair{L.newTab, std::wstring(L"New tab (Ctrl+T)")};
+    case HitKind::WorkspaceSave: {
+        std::wstring text = L"Save tabs to a workspace";
+        if (currentWorkspace_)
+            if (const Workspace* w = workspaces_.Find(*currentWorkspace_)) text += L" (current: " + win32::Widen(w->name) + L")";
+        return std::pair{workspaceButton_, text};
+    }
     case HitKind::NavBack: return std::pair{L.navBack, std::wstring(L"Back (Alt+←) · right-click: history")};
     case HitKind::NavForward: return std::pair{L.navForward, std::wstring(L"Forward (Alt+→) · right-click: history")};
     case HitKind::NavUp: return std::pair{L.navUp, std::wstring(L"Up one level (Alt+↑)")};
@@ -872,6 +897,9 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
         case SidebarItem::Kind::Recent:
         case SidebarItem::Kind::TreeFolder:
             if (!item.path.Empty() && !win32::IsThisPc(item.path)) text = DisplayPath(item.path);
+            break;
+        case SidebarItem::Kind::Workspace:
+            if (const Workspace* w = workspaces_.Find(item.workspaceId)) text = WorkspaceSummary(*w);
             break;
         default: break;
         }
@@ -948,6 +976,17 @@ void MainWindow::PaintSidebar() {
         const float iconLeft = textLeft - 8 - kIcon;
         const float iconTop = item.kind == SidebarItem::Kind::Drive ? r.top + 6 : r.top + (r.bottom - r.top - kIcon) / 2;
         const D2D1_RECT_F iconRect = D2D1::RectF(iconLeft, iconTop, iconLeft + kIcon, iconTop + kIcon);
+        if (item.kind == SidebarItem::Kind::Workspace) {
+            // Workspace: glyph (màu nhấn nếu là workspace đang mở trong cửa sổ này), số tab ở mép phải.
+            const bool isCurrent = currentWorkspace_ && *currentWorkspace_ == item.workspaceId;
+            renderer_.Text(Glyph::Workspace, D2D1::RectF(iconRect.left - 4, r.top, iconRect.right + 4, r.bottom),
+                           isCurrent ? theme_.accent : theme_.textDim, TextStyle::Icon);
+            const Workspace* w = workspaces_.Find(item.workspaceId);
+            const std::wstring count = w ? std::to_wstring(w->tabs.size()) : std::wstring();
+            renderer_.Text(item.label, D2D1::RectF(textLeft, r.top, r.right - 30, r.bottom), theme_.text);
+            renderer_.Text(count, D2D1::RectF(r.right - 28, r.top, r.right - 8, r.bottom), theme_.textDim, TextStyle::Small);
+            continue;
+        }
         if (ID2D1Bitmap* icon = icons_->Icon(0, item.path, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
 
         if (item.kind != SidebarItem::Kind::Drive) {
@@ -1422,6 +1461,7 @@ Hit MainWindow::HitTest(float x, float y) const {
         else if (Contains(captionMax_, x, y)) hit.kind = HitKind::CaptionMax;
         else if (Contains(captionMin_, x, y)) hit.kind = HitKind::CaptionMin;
         else if (Contains(dualToggle_, x, y)) hit.kind = HitKind::DualToggle;
+        else if (workspacesEnabled_ && Contains(workspaceButton_, x, y)) hit.kind = HitKind::WorkspaceSave;
         else if (Contains(appIcon_, x, y)) hit.kind = HitKind::AppIcon;
         else hit.kind = HitKind::Caption;
         if (hit.kind != HitKind::Caption) return hit;

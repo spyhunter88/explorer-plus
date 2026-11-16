@@ -15,6 +15,9 @@
 //   dualPane=0
 //   sidebar=1
 //   pin=D:/Dự án          (lặp lại, mỗi dòng một thư mục)
+//   workspaces=1          (bật Workspaces; danh sách workspace nằm ở workspaces.txt — Workspaces.h)
+//   jumpList=11           (bitmask nhóm trong jump list của taskbar: kJump* trong SettingsDialog.h)
+//   jumpShortcut=D:/a     (lặp lại: danh sách riêng của jump list)
 //   previewWidth=300      (DIP)
 //   sidebarCollapsed=4    (bitmask: bit 0 Truy cập nhanh, 1 Đã ghim, 2 Gần đây, 3 Máy tính)
 //   window=<flags>,<showCmd>,<left>,<top>,<right>,<bottom>
@@ -76,6 +79,15 @@ Session LoadSession(const Path& file) {
             s.recentIgnoreTypes = value;
         } else if (key == "menuStyle") {
             s.compactMenu = value != "classic";
+        } else if (key == "workspaces") {
+            s.workspacesEnabled = value != "0";
+        } else if (key == "workspaceMaxTabs") {
+            const int v = std::atoi(value.c_str());
+            if (v >= 1) s.workspaceMaxTabs = std::min(v, 50);
+        } else if (key == "jumpList" && !value.empty()) {
+            s.jumpListSources = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+        } else if (key == "jumpShortcut" && !value.empty()) {
+            s.jumpShortcuts.emplace_back(value);
         } else if (key == "recentHideFolders") {   // khoá cũ: "không hiện thư mục" = chỉ file
             if (value == "1") s.recentShow = 1;
         } else if (key == "recentShow") {
@@ -135,6 +147,10 @@ void SaveSession(const Path& file, const Session& s) {
     out << "recentShow=" << s.recentShow << "\n";
     out << "recentCount=" << s.recentCount << "\n";
     out << "menuStyle=" << (s.compactMenu ? "compact" : "classic") << "\n";
+    out << "workspaces=" << (s.workspacesEnabled ? "1" : "0") << "\n";
+    out << "workspaceMaxTabs=" << s.workspaceMaxTabs << "\n";
+    out << "jumpList=" << s.jumpListSources << "\n";
+    for (const Path& p : s.jumpShortcuts) out << "jumpShortcut=" << p.Str() << "\n";
     if (s.previewWidth > 0) out << "previewWidth=" << s.previewWidth << "\n";
     if (s.sidebarCollapsed) out << "sidebarCollapsed=" << *s.sidebarCollapsed << "\n";
     if (s.placement) {
