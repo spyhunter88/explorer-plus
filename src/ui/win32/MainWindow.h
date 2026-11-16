@@ -250,6 +250,8 @@ private:
         std::vector<uint32_t> base;      // Ctrl / Shift: vùng chọn có sẵn (tăng dần)
         bool                  toggle = false;   // Ctrl: đảo trạng thái các mục trong khung
         bool                  active = false;   // đã kéo quá ngưỡng
+        bool                  ctrl = false, shift = false;
+        std::optional<size_t> pressRow;         // bấm vào phần trống của hàng này: nhả mà không kéo = chọn hàng
     };
     // Nơi thả khi kéo-thả.
     struct DropDest {
@@ -386,8 +388,10 @@ private:
     // --- Chọn / cuộn ---
     D2D1_POINT_2F ToContent(const PaneLayout& L, float x, float y) const;   // client → nội dung danh sách
     D2D1_POINT_2F FromContent(const PaneLayout& L, D2D1_POINT_2F c) const;
+    void StartMarquee(PaneSide pane, float x, float y, bool ctrl, bool shift, std::optional<size_t> pressRow);
     void UpdateMarquee();   // chọn các mục giao với khung đang kéo
     void EndMarquee();
+    bool OnItemLabel(PaneSide side, size_t index, float x);   // điểm bấm trên icon + tên của mục
     void ActivatePane(PaneSide side);
     void SelectRow(PaneSide side, size_t row, bool ctrl, bool shift);
     void SetFocusRow(PaneSide side, size_t row, bool extend);

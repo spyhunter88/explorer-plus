@@ -1287,6 +1287,12 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     }
     case HitKind::Item: {
         ActivatePane(hit.pane);
+        // Bấm vào phần trống của hàng (ngoài icon + tên, như Explorer): chưa đổi vùng chọn. Nhả chuột mà không
+        // kéo → chọn hàng đó (OnLButtonUp); kéo quá ngưỡng → khung chọn bắt đầu từ đây.
+        if (paneTab && !OnItemLabel(hit.pane, hit.index, x)) {
+            StartMarquee(hit.pane, x, y, ctrl, shift, hit.index);
+            break;
+        }
         // Bấm vào mục đã chọn (không Ctrl/Shift): giữ nguyên vùng chọn để còn kéo cả nhóm;
         // nếu nhả chuột mà không kéo thì mới chọn riêng mục này (OnLButtonUp).
         bool deferSelect = false;
@@ -1301,16 +1307,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     case HitKind::ListEmpty: {
         ActivatePane(hit.pane);
         if (!ctrl && !shift) ClearSelection();
-        // Kéo từ chỗ trống: khung chọn nhiều mục (Ctrl: đảo trạng thái, Shift: thêm vào vùng chọn).
-        if (!paneTab) break;
-        Marquee m;
-        m.pane = hit.pane;
-        m.start = ToContent(layout_[static_cast<int>(hit.pane)], x, y);
-        m.mouse = m.down = D2D1::Point2F(x, y);
-        if (ctrl || shift) m.base = paneTab->selection.entries;
-        m.toggle = ctrl;
-        marquee_ = std::move(m);
-        SetCapture(hwnd_);
+        if (paneTab) StartMarquee(hit.pane, x, y, ctrl, shift, std::nullopt);
         break;
     }
     case HitKind::ScrollBar: {
@@ -1356,7 +1353,14 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
 
 void MainWindow::OnLButtonUp() {
     tabDragCandidate_.reset();
-    if (marquee_) EndMarquee();
+    if (marquee_) {
+        const bool clicked = !marquee_->active && marquee_->pressRow.has_value();
+        const PaneSide pane = marquee_->pane;
+        const size_t row = marquee_->pressRow.value_or(0);
+        const bool ctrl = marquee_->ctrl, shift = marquee_->shift;
+        EndMarquee();
+        if (clicked && tabs_) SelectRow(pane, row, ctrl, shift);   // bấm phần trống của hàng mà không kéo
+    }
     if (previewSelecting_) {
         previewSelecting_ = false;
         ReleaseCapture();
@@ -1865,6 +1869,52 @@ void MainWindow::UpdateMarquee() {
     if (sel.entries != tab->selection.entries || sel.focus != tab->selection.focus)
         tabs_->SetSelection(tab->id, std::move(sel));
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Kéo từ chỗ trống: khung chọn nhiều mục (Ctrl: đảo trạng thái, Shift: thêm vào vùng chọn).
+// pressRow: bấm vào phần trống của một hàng — nhả chuột mà không kéo thì chọn hàng đó.
+void MainWindow::StartMarquee(PaneSide pane, float x, float y, bool ctrl, bool shift, std::optional<size_t> pressRow) {
+    const TabState* tab = ActiveTab(pane);
+    if (!tab) return;
+    Marquee m;
+    m.pane = pane;
+    m.start = ToContent(layout_[static_cast<int>(pane)], x, y);
+    m.mouse = m.down = D2D1::Point2F(x, y);
+    if (ctrl || shift) m.base = tab->selection.entries;
+    m.toggle = ctrl;
+    m.ctrl = ctrl;
+    m.shift = shift;
+    m.pressRow = pressRow;
+    marquee_ = std::move(m);
+    SetCapture(hwnd_);
+}
+
+// Điểm bấm có nằm trên "phần cầm được" của mục (icon + tên) không — như Explorer: ở đó bấm là chọn ngay và kéo
+// là kéo-thả file; phần còn lại của hàng / ô là chỗ trống để kéo khung chọn.
+bool MainWindow::OnItemLabel(PaneSide side, size_t index, float x) {
+    const TabState* tab = ActiveTab(side);
+    const PaneLayout& L = layout_[static_cast<int>(side)];
+    if (!tab || L.drives || index >= tab->view.RowCount()) return true;
+    float left, textLeft, right;
+    switch (L.mode) {
+    case ViewMode::Details:
+        left = L.colLeft[kColName];
+        textLeft = left + 26;
+        right = L.colRight[kColName] - 6;
+        break;
+    case ViewMode::List:
+    case ViewMode::SmallIcons: {
+        const D2D1_RECT_F r = ItemRect(side, index);
+        left = r.left;
+        textLeft = r.left + 28;
+        right = r.right - 6;
+        break;
+    }
+    default:
+        return true;   // biểu tượng lớn: cả ô là icon + tên
+    }
+    const float textW = renderer_.MeasureText(ItemLabel(*tab, tab->view.Row(index)), TextStyle::Normal);
+    return x >= left && x < std::min(right, textLeft + textW + 6);
 }
 
 void MainWindow::EndMarquee() {

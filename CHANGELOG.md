@@ -10,6 +10,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Xem trước văn bản: chọn bằng chuột (kéo, Shift+bấm, nháy đúp chọn từ), Ctrl+C / Ctrl+A, menu chuột phải (Copy, Select all, Copy all text), cuộn bằng con lăn. File lớn: chỉ đọc phần đầu (32 KB / 400 dòng) và ghi rõ "Showing the beginning of the file".
 - Xem trước SVG bằng Direct2D khi Windows không có thumbnail cho SVG.
 - Chọn nhiều mục bằng cách kéo khung từ chỗ trống của danh sách (Ctrl: đảo trạng thái, Shift: thêm vào); kéo ra ngoài thì tự cuộn. Ở chế độ Chi tiết, phần trống bên phải các cột cũng là chỗ trống.
+- Như Explorer: bấm vào phần trống của một hàng (ngoài icon + tên — ví dụ cột ngày, loại, kích thước) thì nhả chuột = chọn hàng đó, còn kéo = khung chọn; bấm vào icon / tên thì vẫn chọn ngay và kéo là kéo-thả file (Chi tiết, Danh sách, Biểu tượng nhỏ).
 
 ### Đổi
 - Mở thư mục "ở tab mới" (chuột giữa, menu, tìm kiếm, dòng lệnh) mà đã có tab mở đúng thư mục đó → chuyển sang tab đó thay vì tạo tab trùng. Nút +, Ctrl+T, *Duplicate tab* vẫn luôn tạo tab mới.
