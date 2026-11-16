@@ -13,12 +13,23 @@
 #include <vector>
 
 #include "Format.h"
+#include "JumpList.h"
 #include "MainWindow.h"
+#include "SettingsDialog.h"
 #include "WinEAgent.h"
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     // Tiến trình nền bắt Win+E (không có cửa sổ). Xem WinEAgent.h.
     if (wcsstr(GetCommandLineW(), wine_agent::kArgument)) return wine_agent::Run();
+    // Bộ gỡ cài đặt gọi: xoá tích hợp Windows và jump list rồi thoát (không mở cửa sổ).
+    if (wcsstr(GetCommandLineW(), L"--unregister")) {
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+            RemoveShellIntegration();
+            ClearJumpList();
+            CoUninitialize();
+        }
+        return 0;
+    }
 
     // Tham số dòng lệnh: các thư mục cần mở (đường dẫn tương đối → tuyệt đối).
     std::vector<std::wstring> args;

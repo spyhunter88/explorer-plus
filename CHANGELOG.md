@@ -6,6 +6,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- Đóng gói: `tools/package.ps1` build Release và tạo bản zip portable, cùng bộ cài Inno Setup (`tools/installer/ExplorerPlus.iss`) nếu có ISCC. Exe link CRT tĩnh (không cần VC++ Redistributable), có VERSIONINFO. Tham số `--unregister` gỡ mọi tích hợp Windows (dùng khi gỡ cài đặt).
 - Nút **"N ⌄"** cuối thanh tab: danh sách mọi tab của panel (tab đang mở có vạch nhấn, chữ mờ là thư mục cha), mỗi tab có nút ✕ (cũng: chuột giữa, Delete) — đóng mà menu vẫn mở; *Close all except current tab*, *Close all tabs*. Số màu nhấn = có tab đang bị ẩn vì thiếu chỗ.
 - Xem trước văn bản: chọn bằng chuột (kéo, Shift+bấm, nháy đúp chọn từ), Ctrl+C / Ctrl+A, menu chuột phải (Copy, Select all, Copy all text), cuộn bằng con lăn. File lớn: chỉ đọc phần đầu (32 KB / 400 dòng) và ghi rõ "Showing the beginning of the file".
 - Xem trước SVG bằng Direct2D khi Windows không có thumbnail cho SVG.
@@ -15,7 +16,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ### Đổi
 - Mở thư mục "ở tab mới" (chuột giữa, menu, tìm kiếm, dòng lệnh) mà đã có tab mở đúng thư mục đó → chuyển sang tab đó thay vì tạo tab trùng. Nút +, Ctrl+T, *Duplicate tab* vẫn luôn tạo tab mới.
 - Tiêu đề tab của ổ đĩa có cả nhãn ổ ("DATA (D:)"); tab mở lần đầu thất bại vẫn hiện tên thư mục thay vì "…".
-- Tab co lại tới ~112 DIP; hết chỗ thì chỉ hiện một đoạn tab liên tiếp chứa tab đang mở.
+- Tab co lại tới ~112 DIP; hết chỗ thì chỉ hiện một đoạn tab liên tiếp chứa tab đang mở. Nút "N ⌄" nằm sát cụm nút 💾 / ◫ bên phải (panel trái khi có hai panel: cuối thanh tab của nó).
 - Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
 
 ## [0.8.0] — 2026-11-16

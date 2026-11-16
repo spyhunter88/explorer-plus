@@ -37,6 +37,9 @@ bool IsDefaultFileManager();
 // Gọi khi khởi động: chuyển dữ liệu (%APPDATA%) và tích hợp Windows (menu, mặc định, Win+E) của bản cũ tên
 // "Dual File Manager" sang tên ExplorerPlus. Không làm gì nếu không còn dấu vết của bản cũ.
 void MigrateLegacyInstall();
+// Gỡ mọi tích hợp Windows mà app đã ghi (menu chuột phải, "Replace default", Win+E — chỉ khi Win+E đang trỏ
+// tới app này — và tiến trình nền bắt Win+E). Dùng khi gỡ cài đặt: `ExplorerPlus.exe --unregister`.
+void RemoveShellIntegration();
 bool SetDefaultFileManager(bool on, std::wstring& error);
 
 // Mục "Recent" ở sidebar: hiện gì và bao nhiêu mục.

@@ -467,7 +467,11 @@ void MainWindow::ComputeLayout() {
     dualToggle_ = D2D1::RectF(captionMin_.left - 44, 6, captionMin_.left - 8, kTitleH - 6);
     appIcon_ = D2D1::RectF(12, 10, 32, 30);
     workspaceButton_ = workspacesEnabled_ ? D2D1::RectF(dualToggle_.left - 40, 6, dualToggle_.left - 4, kTitleH - 6) : kEmpty;
-    const float tabsRightLimit = (workspacesEnabled_ ? workspaceButton_.left : dualToggle_.left) - 40;   // chỗ kéo cửa sổ
+    // Nút "N ⌄" (danh sách tab của panel chạm cụm nút bên phải) nằm sát cụm nút 💾 / ◫; chừa 40 DIP trước nó
+    // làm chỗ kéo cửa sổ.
+    const float buttonsLeft = workspacesEnabled_ ? workspaceButton_.left : dualToggle_.left;
+    const float tabListLeft = buttonsLeft - kTabListW;
+    const float tabsRightLimit = tabListLeft - 40;
 
     // --- Toolbar ---
     commandBar_ = D2D1::RectF(0, kTitleH, w, kTitleH + kToolbarH);
@@ -597,7 +601,9 @@ void MainWindow::ComputeLayout() {
             const auto& tabs = pane.tabs;
             const size_t n = tabs.size();
             L.tabCount = n;
-            const float listW = n >= 2 ? kTabListW : 0;
+            // Panel trái khi có hai panel: nút nằm cuối thanh tab của nó; còn lại: sát cụm nút bên phải.
+            const bool listInStrip = s == 0 && dualPane_;
+            const float listW = n >= 2 && listInStrip ? kTabListW : 0;
             const float avail = std::max(0.0f, L.tabStrip.right - L.tabStrip.left - kNewTabW - listW);
             size_t fit = std::max<size_t>(1, static_cast<size_t>(avail / kTabMinW));
             size_t first = 0, count = n;
@@ -624,7 +630,8 @@ void MainWindow::ComputeLayout() {
             }
             L.newTab = D2D1::RectF(x + 2, 8, x + 32, kTitleH - 4);
             if (n >= 2) {
-                const float lx = std::max(L.newTab.right + 4, L.tabStrip.right - kTabListW + 4);
+                const float lx = listInStrip ? std::max(L.newTab.right + 4, L.tabStrip.right - kTabListW + 4)
+                                             : std::max(L.newTab.right + 4, tabListLeft + 2);
                 L.tabList = D2D1::RectF(lx, 8, lx + kTabListW - 6, kTitleH - 4);
             }
         }
@@ -846,17 +853,6 @@ void MainWindow::PaintTabs(PaneSide side) {
     }
     if (hover_.kind == HitKind::NewTab && hover_.pane == side) renderer_.FillRounded(L.newTab, 4, theme_.hover);
     renderer_.Text(Glyph::Add, L.newTab, theme_.textDim, TextStyle::Icon);
-    // Nút danh sách tab: "N ⌄"; có tab không vẽ được (thiếu chỗ) thì số màu nhấn.
-    if (L.tabCount >= 2) {
-        const bool hot = hover_.kind == HitKind::TabList && hover_.pane == side;
-        if (hot) renderer_.FillRounded(L.tabList, 4, theme_.hover);
-        const bool hidden = L.tabRects.size() < L.tabCount;
-        const D2D1_RECT_F r = L.tabList;
-        renderer_.Text(std::to_wstring(L.tabCount), D2D1::RectF(r.left + 4, r.top, r.right - 18, r.bottom),
-                       hidden ? theme_.accent : theme_.textDim, TextStyle::Right);
-        renderer_.Text(Glyph::ChevronDown, D2D1::RectF(r.right - 20, r.top, r.right - 2, r.bottom), theme_.textDim,
-                       TextStyle::Icon);
-    }
     // Đang kéo tab: vạch chèn ở khe sẽ thả (khe tính theo PaneState::tabs).
     if (tabDropMark_ && tabDropMark_->pane == side) {
         const size_t slot = tabDropMark_->slot;
@@ -870,6 +866,18 @@ void MainWindow::PaintTabs(PaneSide side) {
                               theme_.accent);
     }
     renderer_.PopClip();
+    // Nút danh sách tab: "N ⌄" (có thể nằm ngoài thanh tab, sát cụm nút bên phải);
+    // có tab không vẽ được (thiếu chỗ) thì số màu nhấn.
+    if (L.tabCount >= 2) {
+        const bool hot = hover_.kind == HitKind::TabList && hover_.pane == side;
+        if (hot) renderer_.FillRounded(L.tabList, 4, theme_.hover);
+        const bool hidden = L.tabRects.size() < L.tabCount;
+        const D2D1_RECT_F r = L.tabList;
+        renderer_.Text(std::to_wstring(L.tabCount), D2D1::RectF(r.left + 4, r.top, r.right - 18, r.bottom),
+                       hidden ? theme_.accent : theme_.textDim, TextStyle::Right);
+        renderer_.Text(Glyph::ChevronDown, D2D1::RectF(r.right - 20, r.top, r.right - 2, r.bottom), theme_.textDim,
+                       TextStyle::Icon);
+    }
 }
 
 void MainWindow::PaintToolbar() {
@@ -1604,6 +1612,14 @@ Hit MainWindow::HitTest(float x, float y) const {
 
         for (int s = 0; s < 2; ++s) {
             const PaneLayout& L = layout_[s];
+            if (L.visible && L.tabCount >= 2 && Contains(L.tabList, x, y)) {
+                hit.pane = static_cast<PaneSide>(s);
+                hit.kind = HitKind::TabList;
+                return hit;
+            }
+        }
+        for (int s = 0; s < 2; ++s) {
+            const PaneLayout& L = layout_[s];
             if (!L.visible || !Contains(L.tabStrip, x, y)) continue;
             hit.pane = static_cast<PaneSide>(s);
             for (const auto& tr : L.tabRects) {
@@ -1613,7 +1629,6 @@ Hit MainWindow::HitTest(float x, float y) const {
                 return hit;
             }
             if (Contains(L.newTab, x, y)) hit.kind = HitKind::NewTab;
-            else if (L.tabCount >= 2 && Contains(L.tabList, x, y)) hit.kind = HitKind::TabList;
         }
         return hit;
     }

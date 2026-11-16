@@ -7,7 +7,13 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     message(STATUS "Vcpkg toolchain auto-loaded from VCPKG_ROOT.")
 endif()
 
-project(ExplorerPlus LANGUAGES CXX)
+# Phiên bản: dùng cho VERSIONINFO của exe và tên gói (tools/package.ps1). Khớp CHANGELOG.md.
+project(ExplorerPlus VERSION 0.8.0 LANGUAGES CXX)
+
+# Exe tự chứa: CRT tĩnh (/MT, /MTd) — chạy được trên máy không cài VC++ Redistributable / Visual Studio.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -205,7 +211,7 @@ if(WIN32)
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )
-    enable_language(RC)   # app.rc: icon ứng dụng (app.ico)
+    enable_language(RC)   # app.rc: icon ứng dụng (app.ico), VERSIONINFO
 elseif(APPLE)
     set(UI_SOURCES
         src/ui/macos/main.mm
@@ -232,6 +238,12 @@ endif()
 
 if(WIN32)
     add_executable(${PROJECT_NAME} WIN32 ${UI_SOURCES})
+    # VERSIONINFO trong app.rc (Properties → Details của exe; bộ cài / updater đọc để so phiên bản).
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        EXPLORERPLUS_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        EXPLORERPLUS_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        EXPLORERPLUS_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+        EXPLORERPLUS_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32 uxtheme)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()

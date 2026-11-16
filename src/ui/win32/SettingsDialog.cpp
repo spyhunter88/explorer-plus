@@ -634,6 +634,15 @@ void MigrateLegacyInstall() {
     if (menu || replaceDefault || winE) NotifyShell();
 }
 
+void RemoveShellIntegration() {
+    std::wstring error;   // gỡ cài đặt: cố gỡ hết, lỗi từng phần không chặn phần còn lại
+    if (IsFolderMenuInstalled()) SetFolderMenu(false, error);   // gỡ luôn "Replace default"
+    if (IsDefaultFileManager()) SetDefaultFileManager(false, error);
+    if (QueryWinE().kind == WinEStatus::Kind::ThisApp) SetWinE(false, error);
+    else wine_agent::SetRegistered(false, error);   // chỉ gỡ khoá Run + dừng agent của app này
+    NotifyShell();
+}
+
 // ---------------------------------------------------------------------------
 // Hộp thoại
 // ---------------------------------------------------------------------------

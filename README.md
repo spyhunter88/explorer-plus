@@ -52,6 +52,19 @@ ctest --test-dir build
 
 Chạy trong *Developer PowerShell / Command Prompt for VS 2022* (hoặc sau `vcvars64.bat`). Trên OS khác chỉ build Core và test: `-DDNFM_BUILD_APP=OFF`.
 
+## Đóng gói
+
+```bash
+powershell -ExecutionPolicy Bypass -File tools/package.ps1
+```
+
+Build Release (thư mục `build-release`) rồi tạo trong `dist/`:
+
+- `ExplorerPlus-<phiên bản>-win-x64.zip` — bản portable: giải nén là chạy.
+- `ExplorerPlus-<phiên bản>-setup.exe` — bộ cài, chỉ khi máy có Inno Setup 6 (`winget install JRSoftware.InnoSetup`). Cài cho người dùng hiện tại (không cần admin) vào `%LOCALAPPDATA%\Programs\ExplorerPlus`; gỡ cài đặt sẽ chạy `ExplorerPlus.exe --unregister` (xoá menu chuột phải, "Replace default", Win+E, jump list), giữ lại dữ liệu ở `%APPDATA%\ExplorerPlus`.
+
+Exe link CRT tĩnh nên chỉ cần Windows 10 1703+ / Windows 11 x64, không cần VC++ Redistributable. Phiên bản lấy từ `project(VERSION …)` trong `CMakeLists.txt`.
+
 ## Tài liệu
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — kiến trúc chi tiết (tầng, luồng, dữ liệu, UI Windows, Workspaces và jump list §11.2).

@@ -1,3 +1,40 @@
 // Tài nguyên Win32. ID 1 khớp kAppIconId trong MainWindow.cpp.
 // app.ico sinh bằng tools/make-app-icon.ps1 (ô vuông xanh, khung trắng chia đôi = "hai panel").
+#include <winver.h>
+
 1 ICON "app.ico"
+
+// Phiên bản lấy từ project(VERSION) trong CMakeLists.txt (định nghĩa EXPLORERPLUS_VERSION_*).
+#ifndef EXPLORERPLUS_VERSION_MAJOR
+#define EXPLORERPLUS_VERSION_MAJOR 0
+#define EXPLORERPLUS_VERSION_MINOR 0
+#define EXPLORERPLUS_VERSION_PATCH 0
+#define EXPLORERPLUS_VERSION_STRING "0.0.0"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    EXPLORERPLUS_VERSION_MAJOR, EXPLORERPLUS_VERSION_MINOR, EXPLORERPLUS_VERSION_PATCH, 0
+ PRODUCTVERSION EXPLORERPLUS_VERSION_MAJOR, EXPLORERPLUS_VERSION_MINOR, EXPLORERPLUS_VERSION_PATCH, 0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "ExplorerPlus"
+            VALUE "ProductName", "ExplorerPlus"
+            VALUE "InternalName", "ExplorerPlus"
+            VALUE "OriginalFilename", "ExplorerPlus.exe"
+            VALUE "FileVersion", EXPLORERPLUS_VERSION_STRING
+            VALUE "ProductVersion", EXPLORERPLUS_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
