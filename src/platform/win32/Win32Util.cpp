@@ -131,6 +131,34 @@ int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept {
     return static_cast<int64_t>(t) - 116444736000000000LL;
 }
 
+bool ReadWholeFile(const Path& file, std::string& out) {
+    UniqueHandle h(CreateFileW(ToNativePath(file).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!h.Valid()) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(h.Get(), &size) || size.QuadPart > (64ll << 20)) return false;
+    out.assign(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    if (!out.empty() && !ReadFile(h.Get(), out.data(), static_cast<DWORD>(out.size()), &read, nullptr)) return false;
+    out.resize(read);
+    return true;
+}
+
+bool WriteFileAtomic(const Path& file, std::string_view content) {
+    const std::wstring target = ToNativePath(file);
+    const std::wstring temp = target + L".tmp";
+    {
+        UniqueHandle h(CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!h.Valid()) return false;
+        DWORD written = 0;
+        if (!content.empty() &&
+            (!WriteFile(h.Get(), content.data(), static_cast<DWORD>(content.size()), &written, nullptr) ||
+             written != content.size()))
+            return false;
+    }
+    return MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+
 Utf8 PathKeyOf(const Path& path) {
     std::wstring w = Widen(DefaultPathKey(path));
     if (w.empty()) return {};

@@ -14,95 +14,13 @@
 
 const UINT kWorkspacesChangedMessage = RegisterWindowMessageW(L"ExplorerPlus.WorkspacesChanged");
 
-Workspace* WorkspaceStore::Find(uint64_t id) {
-    for (Workspace& w : items)
-        if (w.id == id) return &w;
-    return nullptr;
-}
-
-const Workspace* WorkspaceStore::Find(uint64_t id) const {
-    for (const Workspace& w : items)
-        if (w.id == id) return &w;
-    return nullptr;
-}
-
-uint64_t WorkspaceStore::Add(Utf8 name, std::vector<SessionTab> tabs) {
-    Workspace w;
-    w.id = nextId++;
-    w.name = std::move(name);
-    w.tabs = std::move(tabs);
-    items.push_back(std::move(w));
-    return items.back().id;
-}
-
-// Định dạng (mỗi dòng một khoá):
-//   nextId=4
-//   workspace=<id>,<bật 0/1>,<tên>     (bắt đầu một workspace; tên có thể chứa dấu phẩy)
-//   tab=L,1,C:/Users/me               (tab của workspace ngay trên, giống session.txt)
 WorkspaceStore LoadWorkspaces(const Path& file) {
-    WorkspaceStore s;
-    std::ifstream in(win32::ToNativePath(file));
-    if (!in) return s;
-    std::string line;
-    Workspace* current = nullptr;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = line.substr(0, eq);
-        const std::string value = line.substr(eq + 1);
-        if (key == "nextId") {
-            s.nextId = std::max<uint64_t>(s.nextId, std::strtoull(value.c_str(), nullptr, 10));
-        } else if (key == "workspace") {
-            const size_t c1 = value.find(',');
-            const size_t c2 = c1 == std::string::npos ? std::string::npos : value.find(',', c1 + 1);
-            if (c2 == std::string::npos) {
-                current = nullptr;
-                continue;
-            }
-            Workspace w;
-            w.id = std::strtoull(value.substr(0, c1).c_str(), nullptr, 10);
-            w.enabled = value.substr(c1 + 1, c2 - c1 - 1) != "0";
-            w.name = value.substr(c2 + 1);
-            if (w.id == 0 || s.Find(w.id)) {
-                current = nullptr;
-                continue;
-            }
-            s.nextId = std::max(s.nextId, w.id + 1);
-            s.items.push_back(std::move(w));
-            current = &s.items.back();
-        } else if (key == "tab" && current && value.size() > 4 && value[1] == ',' && value[3] == ',') {
-            SessionTab tab;
-            tab.side = value[0] == 'R' ? PaneSide::Right : PaneSide::Left;
-            tab.active = value[2] == '1';
-            tab.path = Path(value.substr(4));
-            if (!tab.path.Empty()) current->tabs.push_back(std::move(tab));
-        }
-    }
-    return s;
+    std::string text;
+    if (!win32::ReadWholeFile(file, text)) return {};
+    return ParseWorkspaces(text);
 }
 
-void SaveWorkspaces(const Path& file, const WorkspaceStore& s) {
-    std::ostringstream out;
-    out << "nextId=" << s.nextId << "\n";
-    for (const Workspace& w : s.items) {
-        Utf8 name = w.name;
-        for (char& c : name)
-            if (c == '\r' || c == '\n') c = ' ';
-        out << "workspace=" << w.id << "," << (w.enabled ? "1" : "0") << "," << name << "\n";
-        for (const SessionTab& t : w.tabs)
-            out << "tab=" << (t.side == PaneSide::Right ? "R" : "L") << "," << (t.active ? "1" : "0") << ","
-                << t.path.Str() << "\n";
-    }
-    const std::wstring target = win32::ToNativePath(file);
-    const std::wstring temp = target + L".tmp";
-    {
-        std::ofstream f(temp, std::ios::binary | std::ios::trunc);
-        if (!f) return;
-        f << out.str();
-    }
-    MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
-}
+void SaveWorkspaces(const Path& file, const WorkspaceStore& s) { (void)win32::WriteFileAtomic(file, SerializeWorkspaces(s)); }
 
 namespace {
 

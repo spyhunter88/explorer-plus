@@ -37,6 +37,11 @@ Utf8 PathKeyOf(const Path& path);
 // Ngược lại của hai hàm trên.
 Path FromNativePath(std::wstring_view native);
 
+// Đọc cả file (nhỏ: session.txt, settings.txt...). false nếu không mở được.
+bool ReadWholeFile(const Path& file, std::string& out);
+// Ghi file tạm rồi thay thế (MoveFileEx): không bao giờ để lại file ghi dở khi mất điện / tiến trình bị giết.
+bool WriteFileAtomic(const Path& file, std::string_view content);
+
 FsErrorCode MapError(DWORD error) noexcept;
 FsError     MakeError(DWORD error, const Path& path);
 

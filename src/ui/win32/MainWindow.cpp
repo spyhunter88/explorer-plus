@@ -19,6 +19,7 @@
 #include "DropPolicy.h"
 #include "FileNames.h"
 #include "JumpList.h"
+#include "RecentFilter.h"
 #include "Selection.h"
 #include "SettingsDialog.h"
 #include "ShellIntegration.h"
@@ -238,8 +239,7 @@ bool MainWindow::Create(int showCmd, std::vector<Path> openPaths, bool freshWind
         ShowWindow(hwnd_, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd_);
     } else if (session_.placement) {
-        WINDOWPLACEMENT wp = *session_.placement;
-        wp.length = sizeof(wp);
+        WINDOWPLACEMENT wp = ToWin32(*session_.placement);
         if (showCmd_ == SW_SHOWMINIMIZED || showCmd_ == SW_MINIMIZE) wp.showCmd = static_cast<UINT>(showCmd_);
         else if (wp.showCmd != SW_SHOWMAXIMIZED) wp.showCmd = SW_SHOWNORMAL;
         SetWindowPlacement(hwnd_, &wp);
@@ -637,44 +637,16 @@ bool MainWindow::IsThisPcTab(const TabState& tab) const {
 
 // Lọc danh sách "Gần đây" của Windows theo Cài đặt (file / thư mục, số mục) và các mục người dùng đã bấm ×.
 void MainWindow::ApplyRecentFilter() {
-    std::vector<std::wstring> types;
-    {
-        std::wstring all = win32::Widen(recentIgnoreTypes_), cur;
-        for (size_t i = 0; i <= all.size(); ++i) {
-            const wchar_t c = i < all.size() ? static_cast<wchar_t>(std::towlower(all[i])) : L';';
-            if (c == L';' || c == L',' || c == L' ' || c == L'\t' || c == L'\n' || c == L'\r') {
-                if (!cur.empty()) types.push_back(cur[0] == L'.' ? cur : L"." + cur);
-                cur.clear();
-            } else if (c != L'*') {
-                cur.push_back(c);
-            }
-        }
-    }
-    std::vector<Path> ignorePaths;
-    for (const Utf8& p : recentIgnorePaths_) {
+    RecentRules rules;
+    rules.show = static_cast<RecentShow>(std::clamp(recentShow_, 0, 2));
+    rules.maxCount = static_cast<size_t>(std::clamp(recentCount_, 1, kRecentCountMax));
+    rules.ignoreTypes = recentIgnoreTypes_;
+    rules.hidden = recentHidden_;
+    for (const Utf8& p : recentIgnorePaths_) {   // mở rộng %USERPROFILE%... (Windows) trước khi đưa cho Core
         const Path parsed = ParseUserPath(win32::Widen(p));
-        if (!parsed.Empty()) ignorePaths.push_back(parsed);
+        if (!parsed.Empty()) rules.ignorePaths.push_back(parsed);
     }
-    recent_.clear();
-    for (const KnownPlace& r : recentAll_) {
-        if (static_cast<int>(recent_.size()) >= std::clamp(recentCount_, 1, kRecentCountMax)) break;
-        if (recentShow_ == kRecentShowFiles && r.directory) continue;
-        if (recentShow_ == kRecentShowFolders && !r.directory) continue;
-        if (std::any_of(recentHidden_.begin(), recentHidden_.end(),
-                        [&](const Path& h) { return SamePathCI(h.Str(), r.path.Str()); }))
-            continue;
-        if (std::any_of(ignorePaths.begin(), ignorePaths.end(), [&](const Path& p) { return IsSameOrInside(r.path, p); }))
-            continue;
-        if (!r.directory && !types.empty()) {
-            std::wstring name = win32::Widen(r.path.FileName());
-            for (auto& c : name) c = static_cast<wchar_t>(std::towlower(c));
-            const bool match = std::any_of(types.begin(), types.end(), [&](const std::wstring& t) {
-                return name.size() > t.size() && name.compare(name.size() - t.size(), t.size(), t) == 0;
-            });
-            if (match) continue;
-        }
-        recent_.push_back(r);
-    }
+    recent_ = FilterRecent(recentAll_, rules, fs_);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -702,7 +674,7 @@ void MainWindow::SaveSessionNow() {
     s.sidebarCollapsed = sidebarCollapsed_;
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
-    if (GetWindowPlacement(hwnd_, &wp)) s.placement = wp;
+    if (GetWindowPlacement(hwnd_, &wp)) s.placement = FromWin32(wp);
     for (int side = 0; side < 2; ++side) {
         const PaneState& pane = tabs_->State().Pane(static_cast<PaneSide>(side));
         for (size_t i = 0; i < pane.tabs.size(); ++i) {
