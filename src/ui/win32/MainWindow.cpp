@@ -2480,16 +2480,12 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
 
 // Giống Explorer: Ctrl → copy, Shift → di chuyển, Alt → copy (chưa hỗ trợ tạo shortcut);
 // không giữ phím: cùng ổ → di chuyển, khác ổ → copy.
-// `dir` rỗng = thả vào "Đã ghim": chỉ nhận khi có thư mục; hiệu ứng "liên kết" (không bao giờ MOVE —
-// nguồn kéo như Explorer sẽ xoá file gốc nếu nhận MOVE).
+// `dir` rỗng = thả vào "Đã ghim": hiệu ứng "liên kết" (không bao giờ MOVE — nguồn kéo như Explorer sẽ xoá
+// file gốc nếu nhận MOVE). Không kiểm tra "có thư mục không" ở đây: hàm này chạy mỗi lần chuột di chuyển trên
+// UI thread, hỏi đĩa (ổ mạng) có thể treo; OnDrop lọc thư mục trên luồng nền, file bị bỏ qua.
 DWORD MainWindow::ChooseDropEffect(const Path& dir, DWORD keys, DWORD allowed, const std::vector<Path>& paths) const {
     if (paths.empty()) return DROPEFFECT_NONE;
     if (dir.Empty()) {
-        const bool anyFolder = std::any_of(paths.begin(), paths.end(), [](const Path& p) {
-            const DWORD a = GetFileAttributesW(win32::ToNativePath(p).c_str());
-            return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-        });
-        if (!anyFolder) return DROPEFFECT_NONE;
         return (allowed & DROPEFFECT_LINK) ? DROPEFFECT_LINK : (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     }
     for (const Path& p : paths)
@@ -2618,11 +2614,20 @@ DWORD MainWindow::OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector
     const DWORD effect = ChooseDropEffect(dest->dir, keys, allowed, paths);
     if (dest->pin) {
         if (effect == DROPEFFECT_NONE) return effect;
-        for (const Path& src : paths) {
-            const DWORD a = GetFileAttributesW(win32::ToNativePath(src).c_str());
-            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) PinFolder(src);
-        }
-        sidebarCollapsed_ &= ~(1u << kSectionPinned);
+        // Chỉ ghim thư mục; kiểm tra trên luồng nền (đường dẫn có thể ở ổ mạng).
+        runner_->Post([this, paths] {
+            std::vector<Path> folders;
+            for (const Path& src : paths) {
+                const DWORD a = GetFileAttributesW(win32::ToNativePath(src).c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) folders.push_back(src);
+            }
+            if (folders.empty()) return;
+            host_.PostToUI([this, folders = std::move(folders)] {
+                for (const Path& f : folders) PinFolder(f);
+                sidebarCollapsed_ &= ~(1u << kSectionPinned);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            });
+        });
         return effect;
     }
     // Xung đột tên đi qua hộp thoại xung đột của JobQueue.
@@ -3626,12 +3631,17 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
             });
         } else {
             // Nhiều mục: file mở bằng ứng dụng mặc định, thư mục mở thành tab mới (tối đa 15 mục, như Explorer hỏi).
+            // Loại mục lấy từ snapshot đang hiển thị — không hỏi đĩa trên UI thread (ổ mạng có thể treo).
             const TabState* tab = ActiveTab();
+            if (!tab || !tab->view.snapshot) break;
+            std::vector<uint32_t> ids = tab->selection.entries;   // như SelectedPaths: không chọn gì → mục focus
+            if (ids.empty() && tab->selection.focus) ids.push_back(*tab->selection.focus);
             size_t opened = 0;
-            for (const Path& p : s.paths) {
+            for (uint32_t entry : ids) {
+                if (entry >= tab->view.snapshot->entries.size()) continue;
                 if (++opened > 15) break;
-                const DWORD a = GetFileAttributesW(win32::ToNativePath(p).c_str());
-                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+                const Path p = EntryPath(*tab, entry);
+                if (tab->view.snapshot->entries[entry].IsDirectory()) {
                     OpenTab(ActiveSide(), p, false);
                     continue;
                 }
@@ -3640,7 +3650,6 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
                     ShellExecuteW(owner, nullptr, win32::ToShellPath(p).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 });
             }
-            (void)tab;
         }
         break;
     case kNewTab: OpenTab(ActiveSide(), first, true); break;

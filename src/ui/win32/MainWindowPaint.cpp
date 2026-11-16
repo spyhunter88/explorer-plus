@@ -219,6 +219,7 @@ std::wstring MainWindow::TypeName(const TabState& tab, const FileEntry& e) const
     std::wstring ext = w.substr(dot);
     for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
     if (auto it = typeNames_.find(ext); it != typeNames_.end()) return it->second;
+    // Gọi trong lúc vẽ nhưng không chạm đĩa: SHGFI_USEFILEATTRIBUTES chỉ tra registry theo đuôi file, có cache.
     SHFILEINFOW info{};
     std::wstring type;
     if (SHGetFileInfoW(ext.c_str(), FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES))
