@@ -31,6 +31,13 @@ public:
         nodes_[path] = Node{false, size, mtime, flags};
     }
 
+    // File có nội dung (cho ReadContent). Kích thước = độ dài nội dung.
+    void AddTextFile(const Utf8& path, std::string content, uint16_t flags = 0) {
+        std::lock_guard lock(mutex_);
+        nodes_[path] = Node{false, content.size(), 0, flags};
+        contents_[path] = std::move(content);
+    }
+
     void Remove(const Utf8& path) {
         std::lock_guard lock(mutex_);
         RemoveLocked(path);
@@ -97,6 +104,23 @@ public:
     }
 
     // ----- IFileSystem -----
+
+    // Trả nội dung theo khối 7 byte (để thử chỗ khớp vắt qua hai khối).
+    Result<void> ReadContent(const Path& path, uint64_t maxBytes, const std::function<bool(std::string_view)>& sink,
+                             const CancellationToken& cancel) override {
+        std::string content;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = contents_.find(path.Str());
+            if (it == contents_.end()) return MakeFsError(FsErrorCode::NotFound, path);
+            content = it->second.substr(0, static_cast<size_t>(std::min<uint64_t>(maxBytes, it->second.size())));
+        }
+        for (size_t i = 0; i < content.size(); i += 7) {
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, path);
+            if (!sink(std::string_view(content).substr(i, 7))) break;
+        }
+        return {};
+    }
 
     Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) override {
         ++enumerateCalls;
@@ -253,6 +277,8 @@ public:
     }
 
 private:
+    std::map<Utf8, std::string> contents_;
+
     struct Node {
         bool     isDir = false;
         uint64_t size = 0;

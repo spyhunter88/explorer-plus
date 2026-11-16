@@ -6,6 +6,8 @@
 // Hiện thực phải an toàn khi được gọi đồng thời từ nhiều luồng.
 
 #include <cstdint>
+#include <functional>
+#include <string_view>
 #include <vector>
 
 #include "model/FileEntry.h"
@@ -72,6 +74,15 @@ public:
     // Lỗi một phần (vài mục không đọc được) → vẫn trả snapshot, kèm partialError.
     // TODO: hỗ trợ trả snapshot từng phần cho thư mục rất lớn / ổ mạng (§8.1).
     virtual Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) = 0;
+
+    // Đọc tuần tự nội dung một file (tối đa maxBytes byte đầu) theo từng khối, gọi sink cho mỗi khối.
+    // sink trả false → dừng sớm (không phải lỗi). Bị huỷ → Cancelled. Mặc định: NotSupported.
+    virtual Result<void> ReadContent(const Path& path, uint64_t maxBytes,
+                                     const std::function<bool(std::string_view)>& sink,
+                                     const CancellationToken& cancel) {
+        (void)maxBytes; (void)sink; (void)cancel;
+        return MakeFsError(FsErrorCode::NotSupported, path);
+    }
 
     virtual Result<FileEntryDetails> Stat(const Path& path) = 0;
     virtual Result<VolumeInfo>       GetVolume(const Path& path) = 0;

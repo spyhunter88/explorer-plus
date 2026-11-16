@@ -8,6 +8,8 @@ class Win32FileSystem final : public IFileSystem {
 public:
     Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) override;
     Result<FileEntryDetails>  Stat(const Path& path) override;
+    Result<void> ReadContent(const Path& path, uint64_t maxBytes, const std::function<bool(std::string_view)>& sink,
+                             const CancellationToken& cancel) override;
     Result<VolumeInfo>        GetVolume(const Path& path) override;
 
     Result<void> Copy(const Path& src, const Path& dst, const CopyOptions& options, IProgressSink& progress,

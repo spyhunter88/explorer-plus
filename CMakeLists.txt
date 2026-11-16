@@ -37,6 +37,7 @@ endfunction()
 # ---------------------------------------------------------
 set(CORE_HEADERS
     src/core/IPlatform.h
+    src/core/FileSearch.h
     src/core/JobQueue.h
     src/core/TabManager.h
     src/core/VirtualFS.h
@@ -57,6 +58,7 @@ set(CORE_SOURCES
     src/core/VirtualFS.cpp
     src/core/TabManager.cpp
     src/core/JobQueue.cpp
+    src/core/FileSearch.cpp
 )
 
 find_package(Threads REQUIRED)
@@ -87,6 +89,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/BuildOrderTest.cpp
         tests/core/TabManagerTest.cpp
         tests/core/JobQueueTest.cpp
+        tests/core/FileSearchTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/common
@@ -196,6 +199,7 @@ if(WIN32)
         src/ui/win32/ProgressDialog.cpp
         src/ui/win32/AnimatedProgress.cpp
         src/ui/win32/CompactMenu.cpp
+        src/ui/win32/SearchWindow.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )

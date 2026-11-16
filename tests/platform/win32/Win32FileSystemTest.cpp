@@ -290,3 +290,41 @@ TEST(Win32Fs_TrashManyCancelOptIn) {
     CHECK(sink.reported == 20);
     CHECK(remaining >= 170);
 }
+
+// Tìm kiếm trên ổ thật: tên (có dấu), độ sâu, nội dung (ReadContent theo khối 256 KB, chỗ khớp vắt qua khối).
+#include "FileSearch.h"
+
+TEST(Win32Fs_FileSearch) {
+    TempDir t;
+    t.MakeDir("a");
+    t.MakeDir("a/b");
+    t.WriteFile("Báo cáo.txt", 3);
+    t.WriteFile("a/b/báo cáo cũ.md", 3);
+    {
+        // Nội dung: "needle" bắt đầu 3 byte trước mốc 256 KB (khối đọc đầu tiên).
+        std::ofstream out(win32::ToNativePath(t / "a/big.log"), std::ios::binary);
+        std::string data(256 * 1024 - 3, 'x');
+        data += "needle\nTail";
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    Win32FileSystem fs;
+    auto run = [&](SearchOptions o) {
+        o.roots = {t.path()};
+        std::vector<SearchHit> all;
+        RunFileSearch(fs, o, CancellationToken{}, [&](std::vector<SearchHit>&& hits, const SearchProgress&) {
+            for (auto& h : hits) all.push_back(std::move(h));
+        });
+        return all;
+    };
+    SearchOptions byName;
+    byName.namePattern = "BÁO CÁO";
+    CHECK(run(byName).size() == 2);
+    byName.maxDepth = 1;
+    CHECK(run(byName).size() == 1);
+
+    SearchOptions byContent;
+    byContent.contentText = "NEEDLE";
+    const auto hits = run(byContent);
+    CHECK(hits.size() == 1);
+    CHECK(!hits.empty() && hits[0].path.FileName() == "big.log" && hits[0].line == 1);
+}

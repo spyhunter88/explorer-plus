@@ -75,6 +75,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
         } else {
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                if (SearchWindow::PreTranslate(msg)) continue;   // Tab / Enter / Esc trong cửa sổ tìm kiếm
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

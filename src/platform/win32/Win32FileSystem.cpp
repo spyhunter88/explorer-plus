@@ -239,6 +239,28 @@ Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const Canc
     return snap;
 }
 
+Result<void> Win32FileSystem::ReadContent(const Path& path, uint64_t maxBytes,
+                                          const std::function<bool(std::string_view)>& sink,
+                                          const CancellationToken& cancel) {
+    // FILE_FLAG_SEQUENTIAL_SCAN: gợi ý cache đọc trước. Chia sẻ cả ghi/xoá để không cản ứng dụng khác.
+    UniqueHandle file(CreateFileW(ToNativePath(path).c_str(), GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file.Valid()) return Fail(GetLastError(), path);
+    std::string buffer(256 * 1024, char{});
+    uint64_t total = 0;
+    while (total < maxBytes) {
+        if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, path);
+        const DWORD want = static_cast<DWORD>(std::min<uint64_t>(buffer.size(), maxBytes - total));
+        DWORD got = 0;
+        if (!ReadFile(file.Get(), buffer.data(), want, &got, nullptr)) return Fail(GetLastError(), path);
+        if (got == 0) break;
+        total += got;
+        if (!sink(std::string_view(buffer.data(), got))) break;
+    }
+    return {};
+}
+
 Result<FileEntryDetails> Win32FileSystem::Stat(const Path& path) {
     WIN32_FILE_ATTRIBUTE_DATA data;
     if (!GetFileAttributesExW(ToNativePath(path).c_str(), GetFileExInfoStandard, &data))

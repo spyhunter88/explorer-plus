@@ -269,11 +269,14 @@ void MainWindow::LayoutToolbar() {
         tools_.push_back({s.cmd, D2D1::RectF(x, top, x + w, bottom), s.glyph, L"", s.tooltip, s.toggled, s.enabled});
         x += w + 2;
     }
-    // Cài đặt: góc phải toolbar.
+    // Tìm kiếm, Cài đặt: góc phải toolbar.
     const float right = commandBar_.right - 8;
     if (right - 36 > x + 8)
         tools_.push_back({ToolCommand::Settings, D2D1::RectF(right - 36, top, right, bottom), Glyph::Settings, L"",
                           L"Settings (Ctrl+,)", false, true});
+    if (right - 74 > x + 8)
+        tools_.push_back({ToolCommand::Search, D2D1::RectF(right - 74, top, right - 38, bottom), Glyph::Search, L"",
+                          L"Search files and contents (Ctrl+F)", false, true});
 }
 
 void MainWindow::LayoutItems(PaneLayout& L, const TabState* tab) {
@@ -852,16 +855,31 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
         for (const SidebarRow& row : sidebarRows_)
             if (row.item == hit.index) return std::pair{SidebarRemoveRect(row.rect), std::wstring(L"Remove from Recent")};
         return std::nullopt;
-    case HitKind::Sidebar:   // ổ đĩa trong cây: dung lượng
-        if (hit.index < sidebarItems_.size() && sidebarItems_[hit.index].kind == SidebarItem::Kind::Drive) {
-            const DriveInfo& d = sidebarItems_[hit.index].drive;
-            const std::wstring text = d.ready && d.totalBytes > 0
-                                          ? FormatSize(d.freeBytes) + L" free of " + FormatSize(d.totalBytes)
-                                          : std::wstring(L"Not ready");
-            for (const SidebarRow& row : sidebarRows_)
-                if (row.item == hit.index) return std::pair{row.rect, text};
+    case HitKind::Sidebar: {
+        if (hit.index >= sidebarItems_.size()) return std::nullopt;
+        const SidebarItem& item = sidebarItems_[hit.index];
+        std::wstring text;
+        switch (item.kind) {
+        case SidebarItem::Kind::Drive: {   // ổ đĩa trong cây: dung lượng
+            const DriveInfo& d = item.drive;
+            text = d.ready && d.totalBytes > 0 ? FormatSize(d.freeBytes) + L" free of " + FormatSize(d.totalBytes)
+                                               : std::wstring(L"Not ready");
+            break;
         }
+        // Truy cập nhanh, Đã ghim, Gần đây, thư mục trong cây: đường dẫn đầy đủ.
+        case SidebarItem::Kind::Place:
+        case SidebarItem::Kind::Pinned:
+        case SidebarItem::Kind::Recent:
+        case SidebarItem::Kind::TreeFolder:
+            if (!item.path.Empty() && !win32::IsThisPc(item.path)) text = DisplayPath(item.path);
+            break;
+        default: break;
+        }
+        if (text.empty()) return std::nullopt;
+        for (const SidebarRow& row : sidebarRows_)
+            if (row.item == hit.index) return std::pair{row.rect, text};
         return std::nullopt;
+    }
     default: return std::nullopt;
     }
 }
@@ -870,8 +888,9 @@ void MainWindow::PaintTooltip() {
     const auto tip = TooltipFor(hover_);
     if (!tip) return;
     const auto& [anchor, text] = *tip;
-    const float w = renderer_.MeasureText(text, TextStyle::Small) + 16;
     const float windowRight = titleBar_.right;
+    // Đường dẫn dài: không rộng quá cửa sổ (phần thừa bị cắt).
+    const float w = std::min(renderer_.MeasureText(text, TextStyle::Small) + 16, std::max(windowRight - 8, 40.0f));
     float left = std::min(anchor.left, windowRight - w - 4);
     left = std::max(left, 4.0f);
     const D2D1_RECT_F r = D2D1::RectF(left, anchor.bottom + 6, left + w, anchor.bottom + 30);

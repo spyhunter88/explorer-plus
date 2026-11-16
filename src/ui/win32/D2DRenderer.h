@@ -53,6 +53,7 @@ inline constexpr wchar_t ViewList[] = L"\uEA37";
 inline constexpr wchar_t ViewSmallIcons[] = L"\uE80A";
 inline constexpr wchar_t ViewLargeIcons[] = L"\uE8B9";
 inline constexpr wchar_t Settings[] = L"\uE713";
+inline constexpr wchar_t Search[] = L"\uE721";
 // Menu g\u1ECDn (ki\u1EC3u Windows 11).
 inline constexpr wchar_t Share[] = L"\uE72D";
 inline constexpr wchar_t OpenFile[] = L"\uE8E5";

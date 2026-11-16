@@ -1513,6 +1513,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         return true;
     case VK_ESCAPE: typeAhead_.clear(); ClearSelection(); return true;
     case VK_F2: BeginRename(); return true;
+    case VK_F3: ShowSearch(); return true;
     case VK_F4: BeginEditPath(ActiveSide()); return true;
     // Như Explorer: F5 làm mới. Copy sang panel kia chuyển sang Shift+F5.
     case VK_F5: if (shift && !ctrl) CopyOrMoveToOtherPane(false); else RefreshActive(); return true;
@@ -1541,6 +1542,8 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         case 'W': CloseActiveTab(); return true;
         case 'R': RefreshActive(); return true;
         case 'H': ToggleHidden(); return true;
+        case 'F':
+        case 'E': ShowSearch(); return true;
         case 'L': BeginEditPath(ActiveSide()); return true;
         case 'N': if (shift) BeginNewFolder(); return true;
         case VK_OEM_5: ToggleDualPane(); return true;   // Ctrl + phím gạch chéo ngược
@@ -1716,6 +1719,10 @@ void MainWindow::OpenRow(PaneSide side, size_t row, bool inNewTab) {
         return;
     }
     if (inNewTab) return;
+    OpenWithShell(path);
+}
+
+void MainWindow::OpenWithShell(const Path& path) {
     // Mở bằng ứng dụng mặc định trên luồng nền (Shell có thể chậm với file trên mạng).
     HWND owner = hwnd_;
     runner_->Post([path, owner] {
@@ -2548,6 +2555,28 @@ void MainWindow::CloseTab(TabId id) {
     else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
 }
 
+void MainWindow::ShowSearch() {
+    edit_.Cancel();
+    SearchWindow::Callbacks cb;
+    cb.openFile = [this](const Path& p) { OpenWithShell(p); };
+    cb.openFolderInNewTab = [this](const Path& p) { NewTab(ActiveSide(), p, true); };
+    cb.revealInNewTab = [this](const Path& p) {
+        const auto parent = p.Parent();
+        if (!parent) return;
+        NewTab(ActiveSide(), *parent, true);
+        if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(p.FileName()), *parent);
+    };
+    cb.thisPcRoots = [this] {   // This PC: các ổ sẵn sàng, bỏ ổ mạng (chậm)
+        std::vector<Path> roots;
+        for (const DriveInfo& d : drives_)
+            if (d.ready && d.kind != VolumeKind::Network) roots.push_back(d.root);
+        return roots;
+    };
+    search_.SetCallbacks(std::move(cb));
+    const TabState* tab = ActiveTab();
+    search_.Show(hwnd_, tab && !tab->currentPath.Empty() ? tab->currentPath : env_.HomeDirectory());
+}
+
 void MainWindow::ShowSettings() {
     edit_.Cancel();
     SettingsValues values;
@@ -2677,6 +2706,7 @@ void MainWindow::RunTool(ToolCommand command, const D2D1_RECT_F& buttonRect) {
     case ToolCommand::Hidden: ToggleHidden(); break;
     case ToolCommand::Preview: TogglePreview(); break;
     case ToolCommand::Settings: ShowSettings(); break;
+    case ToolCommand::Search: ShowSearch(); break;
     }
 }
 

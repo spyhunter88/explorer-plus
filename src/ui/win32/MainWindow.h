@@ -36,6 +36,7 @@
 #include "InlineEdit.h"
 #include "JobQueue.h"
 #include "ProgressDialog.h"
+#include "SearchWindow.h"
 #include "Session.h"
 #include "SettingsDialog.h"
 #include "ShellFileOperation.h"
@@ -56,7 +57,7 @@ enum class ViewMode : int { Details = 0, List = 1, SmallIcons = 2, LargeIcons = 
 // Cột ở chế độ Chi tiết (id cố định; thứ tự hiển thị nằm trong MainWindow::columns_).
 enum Column : int { kColName = 0, kColType, kColSize, kColModified, kColumnCount };
 
-enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview, Settings };
+enum class ToolCommand : size_t { NewFolder, Cut, Copy, Paste, Rename, Delete, View, Extensions, Hidden, Preview, Settings, Search };
 
 enum class HitKind {
     None,
@@ -374,6 +375,8 @@ private:
     void CloseActiveTab();
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
     void ShowSettings();
+    void ShowSearch();   // cửa sổ Tìm kiếm (Ctrl+F / F3), gốc = thư mục của tab đang hoạt động
+    void OpenWithShell(const Path& file);   // mở file bằng ứng dụng mặc định (luồng nền)
     void NextTab(int direction);
     void ToggleHidden();
     void ToggleExtensions();
@@ -543,6 +546,7 @@ private:
     // progress_ chuyển sang chế độ nền; xong hết thì DestroyWindow.
     bool               backgroundMode_ = false;
     ProgressDialog     progress_;
+    SearchWindow       search_;
     std::map<JobId, std::wstring> jobTitles_;   // "Moving 3 items from A to B"
     std::map<JobId, ULONGLONG>    jobSeen_;     // lúc thấy job chưa xong lần đầu (độ trễ hiện hộp thoại)
     bool               shutdownBlocked_ = false;
