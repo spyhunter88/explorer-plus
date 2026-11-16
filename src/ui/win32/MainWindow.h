@@ -465,6 +465,7 @@ private:
         std::optional<size_t> sidebarIndex;   // nullopt: mục trong danh sách của panel đang hoạt động
     };
     bool ShowCompactMenu(const MenuSubject& subject, POINT screen);   // true: người dùng chọn "Show more options"
+    bool MenuOn(uint32_t item) const { return (contextMenuItems_ & item) != 0; }   // kMenu*: Cài đặt → Menu
     void ShowItemMenu(POINT screen);
     void ShowClassicItemMenu(POINT screen);
     void ShowBackgroundMenu(POINT screen);

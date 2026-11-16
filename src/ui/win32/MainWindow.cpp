@@ -515,6 +515,7 @@ void MainWindow::ApplySettings(const SettingsValues& v) {
     confirmTrash_ = v.confirmTrash;
     windowsFileDialogs_ = v.windowsFileDialogs;
     useCompactMenu_ = v.compactMenu;
+    contextMenuItems_ = v.contextMenuItems;
     SetColumnVisible(kColType, v.showTypeColumn);
     SetColumnVisible(kColSize, v.showSizeColumn);
     SetColumnVisible(kColModified, v.showModifiedColumn);
@@ -3114,6 +3115,7 @@ void MainWindow::ShowSettings(int page) {
     values.recentShow = recentShow_;
     values.recentCount = recentCount_;
     values.compactMenu = useCompactMenu_;
+    values.contextMenuItems = contextMenuItems_;
     values.workspacesEnabled = workspacesEnabled_;
     values.workspaceMaxTabs = workspaceMaxTabs_;
     ReloadWorkspaces();
@@ -3582,23 +3584,31 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     add(kOpen, L"Open", Glyph::OpenFile, L"Enter");
     items.back().bold = true;
     if (s.singleDir) {
-        add(kNewTab, L"Open in new tab", Glyph::NewTab);
-        add(kOtherPane, L"Open in other pane", Glyph::OpenPane);
+        if (MenuOn(kMenuNewTab)) add(kNewTab, L"Open in new tab", Glyph::NewTab);
+        if (MenuOn(kMenuOtherPane)) add(kOtherPane, L"Open in other pane", Glyph::OpenPane);
     }
     if (s.allFiles && s.paths.size() == 1) add(kOpenWith, L"Open with…", Glyph::OpenWith);
     if (s.recent && first.Parent()) add(kParent, L"Open file location", Glyph::FolderOpen);
-    if (s.singleDir && !s.thisPc) {
-        add(kPinQuick, inQuick ? L"Unpin from Quick access" : L"Pin to Quick access", inQuick ? Glyph::Unpin : Glyph::Star,
-            {}, true);
-        if (!s.drive) add(kPinSidebar, pinned ? L"Unpin from sidebar" : L"Pin to sidebar", pinned ? Glyph::Unpin : Glyph::Pin);
-        add(kJumpList, IsJumpShortcut(first) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list",
-            Glyph::JumpList);
-    }
-    if (!s.thisPc) add(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C", !(s.singleDir && !s.thisPc));
-    if (s.singleDir && !s.thisPc) add(kTerminal, L"Open in Terminal", Glyph::Terminal);
-    if (fileItems) add(kCompress, L"Compress to ZIP file", Glyph::Zip);
-    if (removable) add(kEject, L"Eject", nullptr);
-    if (s.recent) add(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
+    // Nhóm lệnh phụ: một vạch ngăn trước mục đầu tiên còn hiện (các mục bật / tắt được trong Cài đặt → Menu).
+    bool groupStart = true;
+    auto addExtra = [&](UINT id, std::wstring text, const wchar_t* glyph, std::wstring shortcut = {}) {
+        add(id, std::move(text), glyph, std::move(shortcut), groupStart);
+        groupStart = false;
+    };
+    const bool folder = s.singleDir && !s.thisPc;
+    if (folder && MenuOn(kMenuPinQuick))
+        addExtra(kPinQuick, inQuick ? L"Unpin from Quick access" : L"Pin to Quick access",
+                 inQuick ? Glyph::Unpin : Glyph::Star);
+    if (folder && !s.drive && MenuOn(kMenuPinSidebar))
+        addExtra(kPinSidebar, pinned ? L"Unpin from sidebar" : L"Pin to sidebar", pinned ? Glyph::Unpin : Glyph::Pin);
+    if (folder && MenuOn(kMenuJumpList))
+        addExtra(kJumpList, IsJumpShortcut(first) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list",
+                 Glyph::JumpList);
+    if (!s.thisPc && MenuOn(kMenuCopyPath)) addExtra(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C");
+    if (folder && MenuOn(kMenuTerminal)) addExtra(kTerminal, L"Open in Terminal", Glyph::Terminal);
+    if (fileItems && MenuOn(kMenuCompress)) addExtra(kCompress, L"Compress to ZIP file", Glyph::Zip);
+    if (removable) addExtra(kEject, L"Eject", nullptr);
+    if (s.recent) addExtra(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
     add(kProperties, L"Properties", Glyph::Info, L"Alt+Enter", true);
     add(kMore, L"Show more options", Glyph::More, L"Shift+F10", true);
 
@@ -3720,14 +3730,17 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
         singleDir = entry && *entry < tab->view.snapshot->entries.size() &&
                     tab->view.snapshot->entries[*entry].IsDirectory();
     }
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin, kJump };
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin, kJump, kTerminal };
     std::vector<AppMenuItem> top;
     const bool pinned = singleDir && std::find(pinned_.begin(), pinned_.end(), paths[0]) != pinned_.end();
     if (singleDir) {
-        top.push_back({kNewTab, L"Open in new tab"});
-        top.push_back({kOtherPane, L"Open in other pane"});
-        if (!IsThisPcTab(*tab)) top.push_back({kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar"});
-        top.push_back({kJump, IsJumpShortcut(paths[0]) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
+        if (MenuOn(kMenuNewTab)) top.push_back({kNewTab, L"Open in new tab"});
+        if (MenuOn(kMenuOtherPane)) top.push_back({kOtherPane, L"Open in other pane"});
+        if (!IsThisPcTab(*tab) && MenuOn(kMenuPinSidebar))
+            top.push_back({kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar"});
+        if (MenuOn(kMenuJumpList))
+            top.push_back({kJump, IsJumpShortcut(paths[0]) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
+        if (MenuOn(kMenuTerminal)) top.push_back({kTerminal, L"Open in Terminal"});
     }
     const Path first = paths[0];
     const UINT cmd = ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [&](const std::wstring& verb) {
@@ -3751,6 +3764,7 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
     }
     case kPin: pinned ? UnpinFolder(first) : PinFolder(first); break;
     case kJump: ToggleJumpShortcut(first); break;
+    case kTerminal: OpenInTerminal(first); break;
     default: break;
     }
     ReloadPlaces();   // lệnh Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ...
@@ -3776,7 +3790,8 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
         return;
     }
     enum : UINT {
-        kNewFolder = 1, kPaste, kRefresh, kPin, kJump, kCopyPath, kHidden, kDual, kExplorer, kProperties, kViewBase = 100
+        kNewFolder = 1, kPaste, kRefresh, kPin, kJump, kCopyPath, kTerminal, kHidden, kDual, kExplorer, kProperties,
+        kViewBase = 100
     };
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), tab->currentPath) != pinned_.end();
     HMENU view = CreatePopupMenu();
@@ -3791,10 +3806,12 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
     AppendMenuW(menu, MF_STRING | (IsClipboardFormatAvailable(CF_HDROP) ? 0 : MF_GRAYED), kPaste, L"Paste\tCtrl+V");
     AppendMenuW(menu, MF_STRING, kRefresh, L"Refresh\tF5");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar");
-    AppendMenuW(menu, MF_STRING, kJump,
-                IsJumpShortcut(tab->currentPath) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list");
-    AppendMenuW(menu, MF_STRING, kCopyPath, L"Copy address");
+    if (MenuOn(kMenuPinSidebar)) AppendMenuW(menu, MF_STRING, kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar");
+    if (MenuOn(kMenuJumpList))
+        AppendMenuW(menu, MF_STRING, kJump,
+                    IsJumpShortcut(tab->currentPath) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list");
+    if (MenuOn(kMenuCopyPath)) AppendMenuW(menu, MF_STRING, kCopyPath, L"Copy address");
+    if (MenuOn(kMenuTerminal)) AppendMenuW(menu, MF_STRING, kTerminal, L"Open in Terminal");
     AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : 0), kHidden, L"Show hidden files\tCtrl+H");
     AppendMenuW(menu, MF_STRING | (dualPane_ ? MF_CHECKED : 0), kDual, L"Two panes\tCtrl+\\");
     AppendMenuW(menu, MF_STRING, kExplorer, L"Open in Explorer");
@@ -3815,6 +3832,7 @@ void MainWindow::ShowBackgroundMenu(POINT screen) {
     case kPin: pinned ? UnpinFolder(dir) : PinFolder(dir); break;
     case kJump: ToggleJumpShortcut(dir); break;
     case kCopyPath: SetClipboardText(hwnd_, DisplayPath(dir)); break;
+    case kTerminal: OpenInTerminal(dir); break;
     case kHidden: ToggleHidden(); break;
     case kDual: ToggleDualPane(); break;
     case kExplorer: OpenInExplorer(*runner_, dir, false); break;
@@ -3928,19 +3946,20 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     const SidebarItem item = sidebarItems_[index];
     if (item.path.Empty()) return;
     using Kind = SidebarItem::Kind;
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent, kJump };
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent, kJump, kTerminal };
     const bool dir = item.directory;
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), item.path) != pinned_.end();
     std::vector<AppMenuItem> top;
     if (dir) {
-        top.push_back({kNewTab, L"Open in new tab"});
-        top.push_back({kOtherPane, L"Open in other pane"});
+        if (MenuOn(kMenuNewTab)) top.push_back({kNewTab, L"Open in new tab"});
+        if (MenuOn(kMenuOtherPane)) top.push_back({kOtherPane, L"Open in other pane"});
     }
-    if (dir && item.kind != Kind::ThisPc)
+    if (dir && item.kind != Kind::ThisPc && MenuOn(kMenuJumpList))
         top.push_back({kJump, IsJumpShortcut(item.path) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
+    if (dir && item.kind != Kind::ThisPc && MenuOn(kMenuTerminal)) top.push_back({kTerminal, L"Open in Terminal"});
     if (item.kind == Kind::Recent && item.path.Parent()) top.push_back({kParent, L"Open containing folder"});
-    if (item.kind == Kind::Pinned) top.push_back({kUnpin, L"Unpin from sidebar"});
-    else if (dir && item.kind != Kind::ThisPc && item.kind != Kind::Drive && !pinned)
+    if (item.kind == Kind::Pinned) top.push_back({kUnpin, L"Unpin from sidebar"});   // mục đã ghim: luôn gỡ được
+    else if (dir && item.kind != Kind::ThisPc && item.kind != Kind::Drive && !pinned && MenuOn(kMenuPinSidebar))
         top.push_back({kPin, L"Pin to sidebar"});
     if (item.kind == Kind::Recent) top.push_back({kRemoveRecent, L"Remove from Recent"});
 
@@ -3971,6 +3990,7 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     case kUnpin: UnpinFolder(item.path); break;
     case kRemoveRecent: HideRecent(item.path); break;
     case kJump: ToggleJumpShortcut(item.path); break;
+    case kTerminal: OpenInTerminal(item.path); break;
     default: break;
     }
     ReloadPlaces();   // Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ, đẩy USB ra...

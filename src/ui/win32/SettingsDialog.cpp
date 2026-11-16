@@ -70,13 +70,19 @@ enum : WORD {
     kIdJumpRemove,
     kIdJumpUp,
     kIdJumpDown,
+    kIdMenuItemFirst,   // kMenuItemCount ô chọn liền nhau, theo thứ tự bit kMenu*
     kIdFirstLabel = 1000,   // nhãn / ghi chú: mỗi cái một id để ẩn / hiện theo trang
 };
 
 // Các trang (tab) của hộp thoại.
 constexpr const wchar_t* kPageNames[] = {L"General", L"Windows integration", L"View", L"Recent", L"Workspaces",
-                                         L"Taskbar"};
-constexpr int kPageCount = 6;
+                                         L"Taskbar", L"Menu"};
+constexpr int kPageCount = 7;
+
+// Nhãn các ô chọn của trang Menu, theo thứ tự bit kMenu* (SettingsDialog.h).
+constexpr const wchar_t* kMenuItemNames[kMenuItemCount] = {
+    L"Open in new tab", L"Open in other pane", L"Pin to Quick access", L"Pin to sidebar",
+    L"Add to taskbar jump list", L"Copy as path", L"Open in Terminal", L"Compress to ZIP file"};
 int g_lastPage = 0;   // mở lại đúng trang lần trước (trong phiên)
 
 // Khoá chứa verb mặc định khi mở thư mục / ổ đĩa.
@@ -318,6 +324,9 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         SendDlgItemMessageW(dlg, kIdRecentCountSpin, UDM_SETPOS32, 0,
                             std::clamp(ctx->values->recentCount, 1, kRecentCountMax));
         CheckRadioButton(dlg, kIdMenuCompact, kIdMenuClassic, ctx->values->compactMenu ? kIdMenuCompact : kIdMenuClassic);
+        for (int i = 0; i < kMenuItemCount; ++i)
+            CheckDlgButton(dlg, kIdMenuItemFirst + i,
+                           (ctx->values->contextMenuItems & (1u << i)) ? BST_CHECKED : BST_UNCHECKED);
         // Workspaces.
         CheckDlgButton(dlg, kIdWsEnabled, ctx->values->workspacesEnabled ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(dlg, kIdWsMaxTabsSpin, UDM_SETRANGE32, 1, kWorkspaceTabsLimit);
@@ -449,6 +458,11 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ok) ctx->values->recentCount = std::clamp(static_cast<int>(n), 1, kRecentCountMax);
             }
             ctx->values->compactMenu = IsDlgButtonChecked(dlg, kIdMenuCompact) == BST_CHECKED;
+            for (int i = 0; i < kMenuItemCount; ++i) {   // giữ nguyên các bit không có ô chọn
+                const uint32_t bit = 1u << i;
+                if (IsDlgButtonChecked(dlg, kIdMenuItemFirst + i) == BST_CHECKED) ctx->values->contextMenuItems |= bit;
+                else ctx->values->contextMenuItems &= ~bit;
+            }
             ctx->values->workspacesEnabled = IsDlgButtonChecked(dlg, kIdWsEnabled) == BST_CHECKED;
             {
                 BOOL ok = FALSE;
@@ -781,6 +795,21 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
     add(DialogTemplate::kStatic, kNote, L, 189, W, 26, 0xFFFF,
         L"Right-click a folder → \"Add to taskbar jump list\" also adds it here. Windows shows only as many items "
         L"as its own jump list setting allows.");
+
+    // --- Menu ---
+    page = 6;
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 18, 0xFFFF,
+        L"ExplorerPlus commands to show when you right-click a file, folder, drive or an empty part of a folder:");
+    for (int i = 0; i < kMenuItemCount; ++i) {
+        const short x = static_cast<short>(i % 2 == 0 ? L : L + 150);
+        const short y = static_cast<short>(52 + (i / 2) * 14);
+        add(DialogTemplate::kButton, kCheck | (i == 0 ? WS_GROUP : 0), x, y, 140, 10,
+            static_cast<WORD>(kIdMenuItemFirst + i), kMenuItemNames[i]);
+    }
+    add(DialogTemplate::kStatic, kNote, L, 116, W, 34, 0xFFFF,
+        L"Open, Cut, Copy, Rename, Delete, Properties and \"Show more options\" are always shown. "
+        L"Unticking a command only hides it from the menu; its keyboard shortcut, if any, still works. "
+        L"The menu style (compact or classic) is on the General tab.");
 
     // Ngoài thẻ: nút đóng (không thuộc trang nào).
     t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, kW - 67, kH - 21, 60, 14, IDOK, L"Close");

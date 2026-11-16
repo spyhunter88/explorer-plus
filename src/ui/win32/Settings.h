@@ -21,7 +21,7 @@ struct SharedSettings {
     bool              confirmTrash = true;          // hỏi trước khi chuyển vào Thùng rác
     bool              windowsFileDialogs = false;   // copy/move/xoá bằng hộp thoại của Windows
     bool              compactMenu = true;           // menu chuột phải kiểu Windows 11
-    uint32_t          contextMenuItems = 0xFFFFFFFFu;   // bitmask kMenu* (ContextMenuItems.h): mục hiện trong menu gọn
+    uint32_t          contextMenuItems = 0xFFFFFFFFu;   // bitmask kMenu* (SettingsDialog.h): lệnh app trong menu chuột phải
     std::vector<Utf8> recentIgnorePaths;            // ẩn mục Gần đây nằm trong các đường dẫn này
     Utf8              recentIgnoreTypes;            // ".tmp; .log"
     int               recentShow = 0;               // 0 = tất cả, 1 = chỉ file, 2 = chỉ thư mục

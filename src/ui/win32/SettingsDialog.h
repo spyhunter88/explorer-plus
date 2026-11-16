@@ -51,6 +51,16 @@ inline constexpr int kWorkspaceTabsLimit = 50;   // số tab tối đa của m�
 inline constexpr uint32_t kJumpPinned = 1, kJumpWorkspaces = 2, kJumpQuickAccess = 4, kJumpShortcuts = 8;
 inline constexpr uint32_t kJumpDefault = kJumpPinned | kJumpWorkspaces | kJumpShortcuts;
 
+// Lệnh riêng của app trong menu chuột phải (bitmask, settings.txt `menuItems=`). Áp dụng cho menu gọn, các lệnh
+// app thêm lên đầu menu Explorer đầy đủ, và menu vùng trống của thư mục. Open / Cut / Copy / Rename / Delete /
+// Properties / "Show more options" luôn hiện. Bit mới thêm vào cuối; giá trị mặc định bật mọi bit (kể cả bit
+// chưa có), nên lệnh mới hiện sẵn với người dùng cũ.
+inline constexpr uint32_t kMenuNewTab = 1u << 0, kMenuOtherPane = 1u << 1, kMenuPinQuick = 1u << 2,
+                          kMenuPinSidebar = 1u << 3, kMenuJumpList = 1u << 4, kMenuCopyPath = 1u << 5,
+                          kMenuTerminal = 1u << 6, kMenuCompress = 1u << 7;
+inline constexpr int      kMenuItemCount = 8;   // số bit có công tắc trong Cài đặt (theo thứ tự trên)
+inline constexpr uint32_t kMenuDefault = 0xFFFFFFFFu;
+
 // Một workspace trong trang Cài đặt (sửa thứ tự, bật/tắt, xoá; tab không đổi ở đây).
 struct SettingsWorkspace {
     uint64_t     id = 0;
@@ -73,6 +83,7 @@ struct SettingsValues {
     int          recentCount = kRecentCountDefault;
     // Menu chuột phải: true = gọn kiểu Windows 11 (có "Show more options"); false = menu Explorer đầy đủ.
     bool         compactMenu = true;
+    uint32_t     contextMenuItems = kMenuDefault;   // kMenu*: lệnh của app hiện trong menu chuột phải
     // Workspaces.
     bool                           workspacesEnabled = true;
     int                            workspaceMaxTabs = 20;
@@ -84,5 +95,5 @@ struct SettingsValues {
 };
 
 // Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.
-// page: thẻ mở sẵn (0..5), -1: thẻ lần trước.
+// page: thẻ mở sẵn (0..6), -1: thẻ lần trước.
 void ShowSettingsDialog(HWND owner, SettingsValues& values, int page = -1);
