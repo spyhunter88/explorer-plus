@@ -131,14 +131,25 @@ int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept {
     return static_cast<int64_t>(t) - 116444736000000000LL;
 }
 
-uint16_t FlagsFromAttributes(DWORD a) noexcept {
+uint16_t FlagsFromAttributes(DWORD a, DWORD reparseTag) noexcept {
     uint16_t f = EntryFlag_None;
     if (a & FILE_ATTRIBUTE_DIRECTORY) f |= EntryFlag_Directory;
     if (a & FILE_ATTRIBUTE_HIDDEN) f |= EntryFlag_Hidden;
     if (a & FILE_ATTRIBUTE_SYSTEM) f |= EntryFlag_System;
     if (a & FILE_ATTRIBUTE_READONLY) f |= EntryFlag_ReadOnly;
-    if (a & FILE_ATTRIBUTE_REPARSE_POINT) f |= EntryFlag_Symlink;
+    if ((a & FILE_ATTRIBUTE_REPARSE_POINT) && (reparseTag == 0 || IsReparseTagNameSurrogate(reparseTag)))
+        f |= EntryFlag_Symlink;
     return f;
+}
+
+std::optional<DWORD> ReparseTagOf(const std::wstring& native) {
+    UniqueHandle h(CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (!h.Valid()) return std::nullopt;
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    if (!GetFileInformationByHandleEx(h.Get(), FileAttributeTagInfo, &info, sizeof(info))) return std::nullopt;
+    return (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? info.ReparseTag : 0;
 }
 
 ComScope::ComScope() noexcept {

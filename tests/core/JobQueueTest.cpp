@@ -241,6 +241,102 @@ TEST(Job_MoveAcrossVolumesCopiesThenDeletes) {
     CHECK(!f.fs.Exists("/src"));
 }
 
+// ----- Liên kết (symlink / junction): luôn là mục lá -----
+
+namespace {
+
+// /src/link: junction (thư mục có cờ Symlink); /src/link/inside.txt là nội dung nhìn qua liên kết.
+// Enumerate("/src/link") lỗi → nếu Core đi vào trong, job sẽ có file lỗi.
+void AddDirLink(JobFixture& f) {
+    f.fs.AddDir("/src/link", EntryFlag_Symlink);
+    f.fs.AddFile("/src/link/inside.txt", 50);
+    f.fs.SetError("/src/link", FsErrorCode::AccessDenied);
+}
+
+bool AnyDeletedUnder(FakeFileSystem& fs, const Utf8& dir) {
+    for (const Utf8& d : fs.Deleted())
+        if (d.rfind(dir + "/", 0) == 0) return true;
+    return false;
+}
+
+} // namespace
+
+TEST(Job_CopyDoesNotDescendIntoDirLink) {
+    JobFixture f;
+    AddDirLink(f);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesFailed == 0);
+    CHECK(p->filesTotal == 3);   // a.txt, sub/b.txt, link
+    CHECK(f.fs.CopiedLinks() == std::vector<Utf8>{"/src/link"});
+    CHECK(f.fs.Exists("/dst/src/link"));
+    CHECK(!f.fs.Exists("/dst/src/link/inside.txt"));
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+}
+
+TEST(Job_MoveAcrossVolumesKeepsLinkTarget) {
+    JobFixture f;
+    AddDirLink(f);
+    f.fs.SetVolume("/dst", "disk1", "vol1");
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Move, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(!AnyDeletedUnder(f.fs, "/src/link"));   // không xoá gì XUYÊN QUA liên kết
+    CHECK(f.fs.Exists("/dst/src/link"));
+    CHECK(!f.fs.Exists("/src"));
+}
+
+TEST(Job_CopyTopLevelLink) {
+    JobFixture f;
+    AddDirLink(f);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/link"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.Exists("/dst/link"));
+    CHECK(f.fs.copyCalls == 0);
+}
+
+TEST(Job_CopyFileSymlinkUsesCopyLink) {
+    JobFixture f;
+    f.fs.AddFile("/src/flink.txt", 10, 0, EntryFlag_Symlink);
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/flink.txt"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    CHECK(f.fs.copyCalls == 0);
+    CHECK(f.fs.CopiedLinks() == std::vector<Utf8>{"/src/flink.txt"});
+}
+
+TEST(Job_CopyLinkConflictOverwriteReplacesLink) {
+    JobFixture f;
+    AddDirLink(f);
+    f.fs.AddFile("/dst/link", 7);
+    f.AnswerWith({{ConflictAction::Overwrite, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/link"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    REQUIRE(f.asked.size() == 1);
+    CHECK(f.asked[0].IsNameConflict());
+    CHECK(!f.fs.SizeOf("/dst/link").has_value());   // giờ là liên kết (thư mục), không còn file cũ
+    CHECK(f.fs.Exists("/dst/link"));
+}
+
+TEST(Job_CopyLinkUnsupportedSkipKeepsMoveSource) {
+    JobFixture f;
+    AddDirLink(f);
+    f.fs.SetVolume("/dst", "disk1", "vol1");
+    f.fs.FailOp("/src/link", FsErrorCode::NotSupported);
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Move, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesSkipped == 1);
+    CHECK(f.fs.Exists("/src/link"));   // không chuyển được liên kết → giữ nguyên thư mục nguồn
+    CHECK(!AnyDeletedUnder(f.fs, "/src/link"));
+}
+
 TEST(Job_MoveKeepsSourceWhenSomethingSkipped) {
     JobFixture f;
     f.fs.SetVolume("/dst", "disk1", "vol1");

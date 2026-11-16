@@ -71,6 +71,7 @@ public:
     }
 
     // Liệt kê một cấp. Snapshot trả về đã có sortKey và iconClass.
+    // EntryFlag_Symlink chỉ dành cho LIÊN KẾT TÊN (symlink, junction): Core coi đó là mục lá, không đi vào trong.
     // Lỗi một phần (vài mục không đọc được) → vẫn trả snapshot, kèm partialError.
     // TODO: hỗ trợ trả snapshot từng phần cho thư mục rất lớn / ổ mạng (§8.1).
     virtual Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) = 0;
@@ -98,6 +99,13 @@ public:
     // overwrite chỉ áp dụng cho file; với thư mục, platform trả AlreadyExists.
     virtual Result<void> Move(const Path& src, const Path& dst, const MoveOptions& options,
                               IProgressSink& progress, const CancellationToken& cancel) = 0;
+
+    // Tạo lại liên kết `src` (symlink file, symlink thư mục, junction — mục có EntryFlag_Symlink) tại `dst`,
+    // KHÔNG copy nội dung nơi nó trỏ tới. Đích đã tồn tại → AlreadyExists. Mặc định: NotSupported.
+    virtual Result<void> CopyLink(const Path& src, const Path& dst) {
+        (void)dst;
+        return MakeFsError(FsErrorCode::NotSupported, src);
+    }
 
     // Vào Thùng rác. Ổ không có Thùng rác (mạng, USB...) → NotSupported; KHÔNG được tự xoá vĩnh viễn.
     virtual Result<void> Trash(const Path& path) = 0;

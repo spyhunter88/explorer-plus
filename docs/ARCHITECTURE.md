@@ -463,7 +463,9 @@ Chi tiết:
 - Kết thúc: `Cancelled` nếu bị huỷ; `Failed` nếu `filesFailed > 0`; còn lại `Completed` (file người dùng chọn bỏ qua đếm ở `filesSkipped`).
 - Thư mục không tạo được → mọi thứ bên trong bị bỏ qua.
 
-**Chưa có:** ghi log thao tác để hoàn tác (Undo); kiểm tra dung lượng trống trước khi copy; giữ thuộc tính/thời gian của thư mục; xử lý symlink (hiện copy như file thường).
+- **Liên kết** (symlink file, symlink thư mục, junction — `EntryFlag_Symlink`, platform chỉ gắn cho liên kết tên): luôn là mục lá, không bao giờ đi vào trong. Copy/move khác volume tạo lại liên kết ở đích (`IFileSystem::CopyLink`) rồi (move) gỡ liên kết nguồn — nội dung nơi nó trỏ tới không bị copy hay xoá. Ghi đè liên kết = xoá đích rồi tạo lại.
+
+**Chưa có:** ghi log thao tác để hoàn tác (Undo); kiểm tra dung lượng trống trước khi copy; giữ thuộc tính/thời gian của thư mục.
 
 ---
 

@@ -211,6 +211,63 @@ TEST(Win32Fs_DeleteDoesNotFollowJunction) {
     CHECK(t.Exists("outside/keep.txt"));   // nội dung đích của junction còn nguyên
 }
 
+namespace {
+
+bool MakeJunction(const TempDir& t, const Utf8& link, const Utf8& target) {
+    const std::wstring cmd = L"cmd /c mklink /J \"" + win32::ToShellPath(t / link) + L"\" \"" +
+                             win32::ToShellPath(t / target) + L"\" >nul 2>&1";
+    return _wsystem(cmd.c_str()) == 0 && t.Exists(link);
+}
+
+} // namespace
+
+TEST(Win32Fs_EnumerateMarksJunctionOnly) {
+    TempDir t;
+    t.MakeDir("outside");
+    t.MakeDir("tree");
+    t.MakeDir("tree/plain");
+    if (!MakeJunction(t, "tree/link", "outside")) {
+        std::printf("    (bỏ qua: không tạo được junction)\n");
+        return;
+    }
+    Win32FileSystem fs;
+    auto snap = fs.Enumerate(t / "tree", CancellationToken{});
+    REQUIRE(snap.HasValue());
+    int links = 0, plain = 0;
+    for (const FileEntry& e : snap->entries) {
+        if (snap->Name(e) == "link") links += (e.flags & EntryFlag_Symlink) ? 1 : 0;
+        if (snap->Name(e) == "plain") plain += (e.flags & EntryFlag_Symlink) ? 1 : 0;
+    }
+    CHECK(links == 1);
+    CHECK(plain == 0);
+    auto st = fs.Stat(t / "tree/link");
+    REQUIRE(st.HasValue());
+    CHECK((st->flags & EntryFlag_Symlink) != 0);
+}
+
+TEST(Win32Fs_CopyLinkJunction) {
+    TempDir t;
+    t.MakeDir("outside");
+    t.WriteFile("outside/keep.txt", 1);
+    t.MakeDir("dst");
+    if (!MakeJunction(t, "link", "outside")) {
+        std::printf("    (bỏ qua: không tạo được junction)\n");
+        return;
+    }
+    Win32FileSystem fs;
+    REQUIRE(fs.CopyLink(t / "link", t / "dst/link").HasValue());
+    CHECK(t.Exists("dst/link/keep.txt"));   // nhìn qua liên kết mới thấy cùng nội dung
+    auto st = fs.Stat(t / "dst/link");
+    REQUIRE(st.HasValue());
+    CHECK((st->flags & EntryFlag_Symlink) != 0);   // là liên kết, không phải bản copy
+
+    auto again = fs.CopyLink(t / "link", t / "dst/link");
+    CHECK(!again && again.Error().code == FsErrorCode::AlreadyExists);
+
+    REQUIRE(fs.Delete(t / "dst/link", CancellationToken{}).HasValue());
+    CHECK(t.Exists("outside/keep.txt"));
+}
+
 TEST(Win32Fs_GetVolume) {
     TempDir t;
     Win32FileSystem fs;

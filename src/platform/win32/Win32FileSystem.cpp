@@ -64,7 +64,8 @@ void AppendEntry(DirectorySnapshot& snap, const WIN32_FIND_DATAW& fd, std::strin
     FileEntry e;
     e.nameOffset = static_cast<uint32_t>(snap.nameArena.size());
     e.nameLength = static_cast<uint16_t>(name.size());
-    e.flags = FlagsFromAttributes(fd.dwFileAttributes);
+    e.flags = FlagsFromAttributes(fd.dwFileAttributes,
+                                  (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? fd.dwReserved0 : 0);
     e.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
     e.modifiedTime = FileTimeToUnix100ns(fd.ftLastWriteTime);
     e.iconClass = IconClassFor(wname, fd.dwFileAttributes);
@@ -124,8 +125,14 @@ Result<void> DeleteTree(const std::wstring& native, const Path& path, const Canc
         return {};
     }
 
-    // Junction / symlink thư mục: chỉ xoá liên kết, TUYỆT ĐỐI không đi vào bên trong.
-    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    // Junction / symlink thư mục: chỉ xoá liên kết, TUYỆT ĐỐI không đi vào bên trong. Reparse point khác
+    // (thư mục đám mây, dedup...) là thư mục thật: xoá nội dung. Không đọc được tag → coi là liên kết.
+    bool descend = !(a & FILE_ATTRIBUTE_REPARSE_POINT);
+    if (!descend) {
+        const auto tag = ReparseTagOf(native);
+        descend = tag && *tag != 0 && !IsReparseTagNameSurrogate(*tag);
+    }
+    if (descend) {
         WIN32_FIND_DATAW fd;
         FindHandle find(FindFirstFileExW((native + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
                                          nullptr, FIND_FIRST_EX_LARGE_FETCH));
@@ -267,7 +274,9 @@ Result<FileEntryDetails> Win32FileSystem::Stat(const Path& path) {
         return Fail(GetLastError(), path);
     FileEntryDetails d;
     d.path = path;
-    d.flags = FlagsFromAttributes(data.dwFileAttributes);
+    const std::optional<DWORD> tag =
+        (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? ReparseTagOf(ToNativePath(path)) : DWORD{0};
+    d.flags = FlagsFromAttributes(data.dwFileAttributes, tag.value_or(0));
     d.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     d.createdTime = FileTimeToUnix100ns(data.ftCreationTime);
     d.modifiedTime = FileTimeToUnix100ns(data.ftLastWriteTime);
@@ -375,6 +384,60 @@ Result<void> Win32FileSystem::Copy(const Path& src, const Path& dst, const CopyO
         const DWORD err = GetLastError();
         if (err == ERROR_REQUEST_ABORTED || cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
         return Fail(err, DestinationRelated(err) ? dst : src);
+    }
+    return {};
+}
+
+// Symlink file: CopyFileExW(COPY_FILE_COPY_SYMLINK). Symlink thư mục / junction: đọc dữ liệu reparse của nguồn
+// (FSCTL_GET_REPARSE_POINT) rồi ghi y nguyên vào một thư mục rỗng mới tạo (FSCTL_SET_REPARSE_POINT).
+Result<void> Win32FileSystem::CopyLink(const Path& src, const Path& dst) {
+    const std::wstring nsrc = ToNativePath(src);
+    const std::wstring ndst = ToNativePath(dst);
+    const DWORD sa = GetFileAttributesW(nsrc.c_str());
+    if (sa == INVALID_FILE_ATTRIBUTES) return Fail(GetLastError(), src);
+    if (!(sa & FILE_ATTRIBUTE_REPARSE_POINT)) return MakeFsError(FsErrorCode::InvalidName, src);
+    if (GetFileAttributesW(ndst.c_str()) != INVALID_FILE_ATTRIBUTES) return MakeFsError(FsErrorCode::AlreadyExists, dst);
+
+    auto linkError = [](DWORD err, const Path& p) {
+        // Tạo symlink cần quyền (Developer Mode / quản trị); junction thì không.
+        return Fail(err == ERROR_PRIVILEGE_NOT_HELD ? ERROR_ACCESS_DENIED : err, p);
+    };
+
+    if (!(sa & FILE_ATTRIBUTE_DIRECTORY)) {
+        BOOL cancel = FALSE;
+        if (!CopyFileExW(nsrc.c_str(), ndst.c_str(), nullptr, nullptr, &cancel,
+                         COPY_FILE_COPY_SYMLINK | COPY_FILE_FAIL_IF_EXISTS))
+            return linkError(GetLastError(), dst);
+        return {};
+    }
+
+    std::vector<BYTE> buffer(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD bytes = 0;
+    {
+        UniqueHandle h(CreateFileW(nsrc.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                   nullptr));
+        if (!h.Valid()) return Fail(GetLastError(), src);
+        if (!DeviceIoControl(h.Get(), FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer.data(),
+                             static_cast<DWORD>(buffer.size()), &bytes, nullptr))
+            return Fail(GetLastError(), src);
+    }
+    const DWORD tag = reinterpret_cast<const REPARSE_GUID_DATA_BUFFER*>(buffer.data())->ReparseTag;
+    if (!IsReparseTagNameSurrogate(tag)) return MakeFsError(FsErrorCode::NotSupported, src);
+
+    if (!CreateDirectoryW(ndst.c_str(), nullptr)) return Fail(GetLastError(), dst);
+    DWORD err = ERROR_SUCCESS;
+    {
+        UniqueHandle h(CreateFileW(ndst.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+        DWORD unused = 0;
+        if (!h.Valid()) err = GetLastError();
+        else if (!DeviceIoControl(h.Get(), FSCTL_SET_REPARSE_POINT, buffer.data(), bytes, nullptr, 0, &unused, nullptr))
+            err = GetLastError();
+    }
+    if (err != ERROR_SUCCESS) {
+        RemoveDirectoryW(ndst.c_str());
+        return linkError(err, dst);
     }
     return {};
 }

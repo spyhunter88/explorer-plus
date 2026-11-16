@@ -16,6 +16,7 @@ public:
                       const CancellationToken& cancel) override;
     Result<void> Move(const Path& src, const Path& dst, const MoveOptions& options, IProgressSink& progress,
                       const CancellationToken& cancel) override;
+    Result<void> CopyLink(const Path& src, const Path& dst) override;
     Result<void> Trash(const Path& path) override;
     Result<void> TrashMany(const std::vector<Path>& paths, ITrashSink& sink,
                            const CancellationToken& cancel) override;

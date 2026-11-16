@@ -52,6 +52,7 @@ struct JobQueue::WorkItem {
     Path     source;
     Path     target;
     bool     isDirectory = false;
+    bool     isLink = false;   // symlink / junction: tạo lại liên kết, không đi vào trong
     uint64_t size = 0;
     size_t   top = 0;   // chỉ số trong request.sources
 };
@@ -438,7 +439,8 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
             topClean[top] = false;
             continue;
         }
-        const bool isDir = (st->flags & EntryFlag_Directory) != 0;
+        const bool isLink = (st->flags & EntryFlag_Symlink) != 0;
+        const bool isDir = (st->flags & EntryFlag_Directory) != 0 && !isLink;
         if (isDir && (req.targetDir == src || IsUnder(req.targetDir, src))) {
             // Không thể copy/move thư mục vào chính nó.
             RecordError(job, FsError{FsErrorCode::InvalidName, req.targetDir, 0, {}});
@@ -459,14 +461,19 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
             dst = *unique;
         }
 
+        if (isLink) {
+            items.push_back(WorkItem{src, dst, false, true, 0, top});
+            ++job.filesTotal;
+            continue;
+        }
         if (!isDir) {
-            items.push_back(WorkItem{src, dst, false, st->size, top});
+            items.push_back(WorkItem{src, dst, false, false, st->size, top});
             job.bytesTotal += st->size;
             ++job.filesTotal;
             continue;
         }
 
-        items.push_back(WorkItem{src, dst, true, 0, top});
+        items.push_back(WorkItem{src, dst, true, false, 0, top});
         std::vector<std::pair<Path, Path>> stack{{src, dst}};
         while (!stack.empty()) {
             auto [dirSrc, dirDst] = std::move(stack.back());
@@ -484,11 +491,16 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
                 const std::string_view name = snap.Name(e);
                 Path childSrc = dirSrc.Join(name);
                 Path childDst = dirDst.Join(name);
-                if (e.IsDirectory()) {
-                    items.push_back(WorkItem{childSrc, childDst, true, 0, top});
+                if (e.flags & EntryFlag_Symlink) {
+                    // Liên kết: không bao giờ đi vào trong (junction trỏ vòng, hay move khác ổ xoá nhầm
+                    // dữ liệu thật phía sau liên kết).
+                    items.push_back(WorkItem{std::move(childSrc), std::move(childDst), false, true, 0, top});
+                    ++job.filesTotal;
+                } else if (e.IsDirectory()) {
+                    items.push_back(WorkItem{childSrc, childDst, true, false, 0, top});
                     stack.emplace_back(std::move(childSrc), std::move(childDst));
                 } else {
-                    items.push_back(WorkItem{std::move(childSrc), std::move(childDst), false, e.size, top});
+                    items.push_back(WorkItem{std::move(childSrc), std::move(childDst), false, false, e.size, top});
                     job.bytesTotal += e.size;
                     ++job.filesTotal;
                 }
@@ -543,6 +555,13 @@ void JobQueue::ExecuteItems(Job& job, const std::vector<WorkItem>& items, std::v
         }
 
         const Outcome o = Attempt(job, item.source, target, true, [&](const Path& t, bool overwrite) {
+            if (item.isLink) {
+                if (overwrite) {   // liên kết không ghi đè được tại chỗ: gỡ đích rồi tạo lại
+                    auto removed = fs_.Delete(t, token);
+                    if (!removed && removed.Error().code != FsErrorCode::NotFound) return removed;
+                }
+                return fs_.CopyLink(item.source, t);
+            }
             CopyOptions options;
             options.overwrite = overwrite;
             return fs_.Copy(item.source, t, options, job, token);

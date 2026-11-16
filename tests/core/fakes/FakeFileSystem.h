@@ -255,12 +255,39 @@ public:
         return {};
     }
 
+    // Xoá một liên kết (EntryFlag_Symlink) chỉ gỡ chính nó; các nút "bên dưới" nó (nội dung nhìn qua liên kết)
+    // cũng biến mất khỏi cây, nhưng Deleted() chỉ ghi đường dẫn được gọi — test dựa vào đó để biết Core có
+    // xoá xuyên qua liên kết hay không.
     Result<void> Delete(const Path& p, const CancellationToken&) override {
         std::lock_guard lock(mutex_);
         if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
         if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
         RemoveLocked(p.Str());
+        deleted_.push_back(p.Str());
         return {};
+    }
+
+    Result<void> CopyLink(const Path& src, const Path& dst) override {
+        std::lock_guard lock(mutex_);
+        if (auto f = TakeFailure(src.Str())) return MakeFsError(*f, src);
+        auto s = nodes_.find(src.Str());
+        if (s == nodes_.end()) return MakeFsError(FsErrorCode::NotFound, src);
+        if (!(s->second.flags & EntryFlag_Symlink)) return MakeFsError(FsErrorCode::InvalidName, src);
+        if (!ParentIsDirLocked(dst)) return MakeFsError(FsErrorCode::NotFound, dst);
+        if (nodes_.count(dst.Str())) return MakeFsError(FsErrorCode::AlreadyExists, dst);
+        nodes_[dst.Str()] = s->second;   // chỉ chính liên kết, không có nút con
+        copiedLinks_.push_back(src.Str());
+        return {};
+    }
+
+    std::vector<Utf8> Deleted() {
+        std::lock_guard lock(mutex_);
+        return deleted_;
+    }
+
+    std::vector<Utf8> CopiedLinks() {
+        std::lock_guard lock(mutex_);
+        return copiedLinks_;
     }
 
     Result<void> MakeDirectory(const Path& p) override {
@@ -349,6 +376,8 @@ private:
     std::map<Utf8, FsErrorCode> trashFailures_;
     std::vector<Volume> volumes_;
     std::vector<Utf8> trashed_;
+    std::vector<Utf8> deleted_;
+    std::vector<Utf8> copiedLinks_;
     uint64_t chunkBytes_ = 1 << 20;
     std::chrono::milliseconds chunkDelay_{0};
 };

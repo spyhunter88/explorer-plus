@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -42,7 +43,14 @@ inline Unexpected<FsError> Fail(DWORD error, const Path& path) {
 // FILETIME (100ns từ 1601) -> Unix time, đơn vị 100ns.
 int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept;
 
-uint16_t FlagsFromAttributes(DWORD attributes) noexcept;
+// reparseTag: tag của reparse point (WIN32_FIND_DATAW::dwReserved0, hoặc ReparseTagOf). EntryFlag_Symlink chỉ
+// được gắn cho liên kết tên (symlink, junction — IsReparseTagNameSurrogate); reparse point khác (file đám mây,
+// dedup...) là file/thư mục bình thường. Không biết tag (0) → coi là liên kết (an toàn: không đi vào trong).
+uint16_t FlagsFromAttributes(DWORD attributes, DWORD reparseTag = 0) noexcept;
+
+// Tag reparse point của đường dẫn native (không theo liên kết). nullopt: không đọc được.
+// Mục không phải reparse point trả 0.
+std::optional<DWORD> ReparseTagOf(const std::wstring& native);
 
 // "This PC" (My Computer) dưới dạng đường dẫn ảo: chính là tên phân tích của Shell nên
 // ToShellPath trả về nguyên văn và SHParseDisplayName / SHGetFileInfo hiểu được (icon, menu, Properties).
