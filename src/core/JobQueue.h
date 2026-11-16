@@ -29,6 +29,7 @@
 
 class IFileSystem;
 class IAppHost;
+class ILaneLock;
 
 using JobId = uint64_t;
 
@@ -100,7 +101,8 @@ struct JobProgress {
 
 class JobQueue {
 public:
-    JobQueue(IFileSystem& fs, IAppHost& host);
+    // laneLock: khoá lane liên tiến trình (QĐ-5 giữa các cửa sổ); nullptr = chỉ tuần tự trong tiến trình này.
+    JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock = nullptr);
     ~JobQueue();   // huỷ mọi job và join các worker
 
     JobQueue(const JobQueue&) = delete;
@@ -129,7 +131,7 @@ private:
     // Luồng
     void RouterLoop();
     void LaneLoop(Lane& lane);
-    std::optional<JobId> TakeRunnable(Lane& lane);   // gọi khi đang giữ mutex_
+    std::optional<JobId> PeekRunnable(Lane& lane);   // job kế tiếp chạy được (không lấy ra); giữ mutex_
     void StartDetached(Job& job);                   // gọi khi đang giữ mutex_
 
     // Thực thi
@@ -157,6 +159,7 @@ private:
 
     IFileSystem& fs_;
     IAppHost&    host_;
+    ILaneLock*   laneLock_ = nullptr;
 
     mutable std::mutex      mutex_;
     std::condition_variable wakeCv_;   // router, lane, pause/resume

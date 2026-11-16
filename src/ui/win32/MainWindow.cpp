@@ -273,7 +273,7 @@ void MainWindow::OnCreated() {
     host_.Attach(hwnd_);
     vfs_ = std::make_unique<VirtualFS>(fs_, watcher_, host_);
     tabs_ = std::make_unique<TabManager>(*vfs_, host_);
-    jobs_ = std::make_unique<JobQueue>(fs_, host_);
+    jobs_ = std::make_unique<JobQueue>(fs_, host_, &laneLock_);
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
     icons_ = std::make_unique<IconCache>(iconProvider_, host_);
     runner_ = std::make_unique<BackgroundRunner>();

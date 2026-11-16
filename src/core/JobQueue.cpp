@@ -6,6 +6,7 @@
 
 #include "ports/IAppHost.h"
 #include "ports/IFileSystem.h"
+#include "ports/ILaneLock.h"
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -68,7 +69,8 @@ bool IsUnder(const Path& child, const Path& parent) { return IsUnderKey(child.St
 // Vòng đời
 // ---------------------------------------------------------------------------
 
-JobQueue::JobQueue(IFileSystem& fs, IAppHost& host) : fs_(fs), host_(host) {
+JobQueue::JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock)
+    : fs_(fs), host_(host), laneLock_(laneLock) {
     routerThread_ = std::thread([this] { RouterLoop(); });
 }
 
@@ -285,7 +287,7 @@ void JobQueue::StartDetached(Job& job) {
     detached_.emplace_back([this, raw] { RunJob(*raw); });
 }
 
-std::optional<JobId> JobQueue::TakeRunnable(Lane& lane) {
+std::optional<JobId> JobQueue::PeekRunnable(Lane& lane) {
     for (auto it = lane.queue.begin(); it != lane.queue.end();) {
         auto job = jobs_.find(*it);
         if (job == jobs_.end() || IsFinished(job->second->state) || job->second->started) {
@@ -296,29 +298,54 @@ std::optional<JobId> JobQueue::TakeRunnable(Lane& lane) {
             ++it;
             continue;
         }
-        const JobId id = *it;
-        lane.queue.erase(it);
-        return id;
+        return *it;
     }
     return std::nullopt;
 }
 
 void JobQueue::LaneLoop(Lane& lane) {
+    using namespace std::chrono_literals;
     for (;;) {
         Job* job = nullptr;
+        Utf8 lockKey;   // khoá liên tiến trình đang giữ (rỗng: không giữ)
+        // Không giữ khoá liên tiến trình khi không có việc: cửa sổ khác đang chờ cùng ổ.
+        auto releaseLaneLock = [&] {
+            if (!lockKey.empty()) laneLock_->Release(lockKey);
+            lockKey.clear();
+        };
         {
             std::unique_lock lock(mutex_);
             for (;;) {
-                if (stopping_) return;
-                if (auto id = TakeRunnable(lane)) {
-                    job = jobs_[*id].get();
-                    job->started = true;
-                    break;
+                if (stopping_) {
+                    releaseLaneLock();
+                    return;
                 }
-                wakeCv_.wait(lock);
+                const auto id = PeekRunnable(lane);
+                if (!id) {
+                    releaseLaneLock();
+                    wakeCv_.wait(lock);
+                    continue;
+                }
+                Job& candidate = *jobs_[*id];
+                const Utf8 key = candidate.laneKey;
+                if (laneLock_ && key != "?" && lockKey.empty()) {
+                    // Chờ lane của các cửa sổ khác (tiến trình khác) ngoài khoá; job vẫn Queued, nên huỷ /
+                    // tạm dừng / RunNow trong lúc chờ hoạt động như với job còn trong hàng đợi.
+                    lock.unlock();
+                    const bool got = laneLock_->TryAcquire(key, 100ms);
+                    lock.lock();
+                    if (got) lockKey = key;
+                    continue;   // kiểm tra lại: job có thể đã bị huỷ / chạy bằng RunNow trong lúc chờ
+                }
+                auto& q = lane.queue;
+                q.erase(std::remove(q.begin(), q.end(), *id), q.end());
+                job = &candidate;
+                job->started = true;
+                break;
             }
         }
         RunJob(*job);
+        releaseLaneLock();
     }
 }
 

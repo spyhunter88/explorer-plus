@@ -50,6 +50,7 @@
 #include "win32/Win32Environment.h"
 #include "win32/Win32FileSystem.h"
 #include "win32/Win32IconProvider.h"
+#include "win32/Win32LaneLock.h"
 #include "win32/Win32Watcher.h"
 
 class DropTarget;   // DragDrop.h
@@ -542,6 +543,7 @@ private:
     Win32IconProvider iconProvider_;
     Win32Environment  env_;
     Win32AppHost      host_;
+    Win32LaneLock     laneLock_;   // lane của JobQueue dùng chung giữa các cửa sổ (QĐ-5); sống lâu hơn jobs_
     std::unique_ptr<VirtualFS>        vfs_;
     std::unique_ptr<TabManager>       tabs_;
     std::unique_ptr<JobQueue>         jobs_;

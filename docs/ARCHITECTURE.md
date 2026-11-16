@@ -444,6 +444,8 @@ Chi tiết:
 
 **Luồng:** một *router thread* gọi `IFileSystem::GetVolume` để xác định lane (I/O không chạy trên UI thread); mỗi `physicalId` có một *lane thread*; `RunNow` chạy job trên một thread riêng. Job tạm dừng khi chưa chạy không chặn lane.
 
+**Lane giữa các cửa sổ:** mỗi cửa sổ là một tiến trình có `JobQueue` riêng, nên lane thread giữ thêm khoá liên tiến trình `ILaneLock` (Win: named mutex `Local\ExplorerPlus.Lane.<hash physicalId>`) trong suốt một job. Hai cửa sổ cùng copy vào một ổ chạy lần lượt; job đang chờ cửa sổ kia vẫn ở `Queued` (huỷ / tạm dừng / `RunNow` như thường). `RunNow` không lấy khoá. Tiến trình giữ khoá chết đột ngột → `WAIT_ABANDONED`, người chờ kế tiếp chạy tiếp.
+
 **Phân chia việc giữa Core và platform:**
 
 | Thao tác | Core (JobQueue) | Platform (`IFileSystem`) |

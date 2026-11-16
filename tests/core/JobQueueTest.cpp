@@ -10,6 +10,7 @@
 
 #include "TestHarness.h"
 #include "fakes/FakeFileSystem.h"
+#include "fakes/FakeLaneLock.h"
 #include "fakes/QueueAppHost.h"
 
 using namespace std::chrono_literals;
@@ -625,4 +626,95 @@ TEST(Job_ClearFinished) {
     CHECK(f.jobs->Snapshot().size() == 1);
     f.jobs->ClearFinished();
     CHECK(f.jobs->Snapshot().empty());
+}
+
+// ----- Khoá lane liên tiến trình (QĐ-5 giữa các cửa sổ) -----
+
+namespace {
+
+// Hai JobQueue dùng chung một FakeLaneLock = hai cửa sổ (tiến trình) ghi vào cùng máy.
+struct TwoQueues {
+    TwoQueues() {
+        fs.AddDir("/src");
+        fs.AddFile("/src/big1", 400);
+        fs.AddFile("/src/big2", 400);
+        fs.AddDir("/dst");
+        fs.AddDir("/other");
+        fs.SetVolume("/other", "disk1", "vol1");
+        fs.SetCopySpeed(10, 3ms);
+        a = std::make_unique<JobQueue>(fs, host, &lanes);
+        b = std::make_unique<JobQueue>(fs, host, &lanes);
+    }
+    ~TwoQueues() {
+        a.reset();
+        b.reset();
+    }
+    static JobState StateOf(JobQueue& q, JobId id) {
+        for (auto& p : q.Snapshot())
+            if (p.id == id) return p.state;
+        return JobState::Cancelled;
+    }
+    // Bơm tới khi cả hai job xong; ghi lại có lúc nào cả hai cùng Running không.
+    bool RunBoth(JobId ja, JobId jb, bool& overlapped) {
+        overlapped = false;
+        return host.PumpUntil([&] {
+            const JobState sa = StateOf(*a, ja), sb = StateOf(*b, jb);
+            if (sa == JobState::Running && sb == JobState::Running) overlapped = true;
+            return IsFinished(sa) && IsFinished(sb);
+        }, 10000ms);
+    }
+
+    FakeFileSystem            fs;
+    QueueAppHost              host;
+    FakeLaneLock              lanes;
+    std::unique_ptr<JobQueue> a, b;
+};
+
+} // namespace
+
+TEST(Job_LaneLockSerializesAcrossQueues) {
+    TwoQueues t;
+    const JobId ja = t.a->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    const JobId jb = t.b->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/dst"));
+    bool overlapped = false;
+    REQUIRE(t.RunBoth(ja, jb, overlapped));
+    CHECK(!overlapped);   // cùng disk0 → một job một lúc, dù ở hai "cửa sổ"
+    CHECK(TwoQueues::StateOf(*t.a, ja) == JobState::Completed);
+    CHECK(TwoQueues::StateOf(*t.b, jb) == JobState::Completed);
+}
+
+TEST(Job_LaneLockDifferentDisksRunInParallel) {
+    TwoQueues t;
+    const JobId ja = t.a->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    const JobId jb = t.b->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/other"));
+    bool overlapped = false;
+    REQUIRE(t.RunBoth(ja, jb, overlapped));
+    CHECK(overlapped);
+}
+
+TEST(Job_CancelWhileWaitingForLaneLock) {
+    TwoQueues t;
+    const JobId ja = t.a->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    REQUIRE(t.host.PumpUntil([&] { return TwoQueues::StateOf(*t.a, ja) == JobState::Running; }));
+    const JobId jb = t.b->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/dst"));
+    t.host.PumpFor(150ms);
+    CHECK(TwoQueues::StateOf(*t.b, jb) == JobState::Queued);   // đang chờ lane của "cửa sổ" kia
+    t.b->Cancel(jb);
+    REQUIRE(t.host.PumpUntil([&] { return IsFinished(TwoQueues::StateOf(*t.b, jb)); }));
+    CHECK(TwoQueues::StateOf(*t.b, jb) == JobState::Cancelled);
+    CHECK(!t.fs.Exists("/dst/big2"));
+    CHECK(!IsFinished(TwoQueues::StateOf(*t.a, ja)));
+}
+
+TEST(Job_RunNowBypassesLaneLock) {
+    TwoQueues t;
+    const JobId ja = t.a->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    REQUIRE(t.host.PumpUntil([&] { return TwoQueues::StateOf(*t.a, ja) == JobState::Running; }));
+    const JobId jb = t.b->Submit(JobFixture::Request(JobType::Copy, {"/src/big2"}, "/dst"));
+    t.host.PumpFor(150ms);
+    t.b->RunNow(jb);
+    bool overlapped = false;
+    REQUIRE(t.RunBoth(ja, jb, overlapped));
+    CHECK(overlapped);
+    CHECK(t.fs.SizeOf("/dst/big2") == 400u);
 }

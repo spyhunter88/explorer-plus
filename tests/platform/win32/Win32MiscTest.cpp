@@ -9,7 +9,11 @@
 #include "win32/Win32Environment.h"
 #include "win32/Win32FileSystem.h"
 #include "win32/Win32IconProvider.h"
+#include "win32/Win32LaneLock.h"
 #include "win32/Win32Watcher.h"
+
+#include <string>
+#include <thread>
 
 #include "TestHarness.h"
 #include "fakes/QueueAppHost.h"
@@ -229,4 +233,23 @@ TEST(Win32EndToEnd_CopyShowsUpInOpenTab) {
     jobs.reset();
     tabs.reset();
     vfs.reset();
+}
+
+TEST(Win32LaneLock_ExcludesSecondHolder) {
+    using namespace std::chrono_literals;
+    Win32LaneLock first, second;   // hai đối tượng = hai handle riêng, như hai tiến trình
+    const Utf8 key = R"(\\.\PhysicalDrive-test-)" + std::to_string(GetCurrentProcessId());
+    REQUIRE(first.TryAcquire(key, 0ms));
+    bool got = true;
+    std::thread other([&] { got = second.TryAcquire(key, 100ms); });
+    other.join();
+    CHECK(!got);
+    first.Release(key);
+    std::thread later([&] {
+        got = second.TryAcquire(key, 1000ms);
+        if (got) second.Release(key);
+    });
+    later.join();
+    CHECK(got);
+    CHECK(Win32LaneLock::MutexName(key).find(L'\\', 6) == std::wstring::npos);   // chỉ một dấu '\' (sau "Local")
 }

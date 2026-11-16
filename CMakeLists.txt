@@ -56,6 +56,7 @@ set(CORE_HEADERS
     src/core/ports/IEnvironment.h
     src/core/ports/IFileSystem.h
     src/core/ports/IIconProvider.h
+    src/core/ports/ILaneLock.h
     src/core/util/CancellationToken.h
     src/core/util/Expected.h
 )
@@ -116,6 +117,7 @@ if(WIN32)
         src/platform/win32/Win32Watcher.cpp
         src/platform/win32/Win32IconProvider.cpp
         src/platform/win32/Win32Environment.cpp
+        src/platform/win32/Win32LaneLock.cpp
     )
     set(PLATFORM_HEADERS
         src/platform/win32/Win32Util.h
@@ -123,6 +125,7 @@ if(WIN32)
         src/platform/win32/Win32Watcher.h
         src/platform/win32/Win32IconProvider.h
         src/platform/win32/Win32Environment.h
+        src/platform/win32/Win32LaneLock.h
     )
     set(DNFM_HAS_PLATFORM ON)
 elseif(APPLE)

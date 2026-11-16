@@ -7,6 +7,7 @@
 #include "ports/IEnvironment.h"
 #include "ports/IFileSystem.h"
 #include "ports/IIconProvider.h"
+#include "ports/ILaneLock.h"
 
 // Các port được inject vào Core khi khởi động (§12). Không sở hữu — platform/ui
 // giữ đối tượng và phải sống lâu hơn Core.
