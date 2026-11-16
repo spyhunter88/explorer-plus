@@ -63,6 +63,8 @@ struct VirtualFSOptions {
     size_t perRootConcurrency = 2;
     size_t maxIoThreads = 8;
     std::chrono::milliseconds debounce{100};   // gộp sự kiện watcher
+    // Trần của debounce thích ứng: độ trễ = clamp(4 × thời gian lần liệt kê lại trước, debounce, maxDebounce).
+    std::chrono::milliseconds maxDebounce{2000};
 };
 
 class VirtualFS {

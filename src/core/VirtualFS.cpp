@@ -147,8 +147,12 @@ struct VirtualFS::Impl {
     struct DirWatch {
         Path                        dir;   // cách viết của Subscription đầu tiên (dùng để liệt kê lại)
         WatchId                     watchId = 0;
-        bool                        flushScheduled = false;
+        bool                        flushScheduled = false;   // đã hẹn giờ một lần liệt kê lại
+        bool                        flushRunning = false;     // đang liệt kê lại (không chạy hai lần cùng lúc)
+        bool                        dirtyWhileRunning = false; // có sự kiện trong lúc đang liệt kê lại
         bool                        broken = false;   // lần liệt kê lại gần nhất thất bại (watch OS có thể đã dừng)
+        Clock::duration             lastListCost{0};   // thời gian lần liệt kê lại gần nhất (debounce thích ứng)
+        CancellationSource          flushCancel;       // huỷ lần liệt kê lại đang chạy khi bỏ theo dõi
         std::vector<SubscriptionId> subs;
     };
 
@@ -210,8 +214,10 @@ struct VirtualFS::Impl {
         std::vector<WatchId> watchIds;
         {
             std::lock_guard lock(subMutex);
-            for (auto& [key, w] : watches)
+            for (auto& [key, w] : watches) {
+                w.flushCancel.Cancel();
                 if (w.watchId != 0) watchIds.push_back(w.watchId);
+            }
             watches.clear();
             subs.clear();
         }
@@ -376,6 +382,7 @@ struct VirtualFS::Impl {
     // Watcher thread (hoặc bất kỳ luồng nào). Chỉ liệt kê lại khi còn ít nhất một Subscription đang bật;
     // các Subscription tạm dừng chỉ được đánh dấu "cũ".
     void OnChange(const Utf8& key) {
+        Clock::duration delay = options.debounce;
         {
             std::lock_guard lock(subMutex);
             auto it = watches.find(key);
@@ -388,11 +395,27 @@ struct VirtualFS::Impl {
                 else s->second.stale = true;
             }
             if (!anyActive || it->second.flushScheduled) return;
+            if (it->second.flushRunning) {   // gộp vào một lần liệt kê lại ngay sau lần đang chạy
+                it->second.dirtyWhileRunning = true;
+                return;
+            }
             it->second.flushScheduled = true;
+            delay = FlushDelayLocked(it->second);
         }
+        ScheduleFlush(key, delay);
+    }
+
+    // Thư mục liệt kê lâu (lớn, ổ mạng) mà đổi liên tục (tải xuống, giải nén): giãn nhịp liệt kê lại theo chi phí
+    // lần trước, để phần lớn thời gian không bị dành cho việc liệt kê lại. Gọi khi giữ subMutex.
+    Clock::duration FlushDelayLocked(const DirWatch& w) const {
+        const Clock::duration ceiling = std::max<Clock::duration>(options.debounce, options.maxDebounce);
+        return std::clamp<Clock::duration>(w.lastListCost * 4, options.debounce, ceiling);
+    }
+
+    void ScheduleFlush(const Utf8& key, Clock::duration delay) {
         {
             std::lock_guard lock(timerMutex);
-            timers.emplace(Clock::now() + options.debounce, key);
+            timers.emplace(Clock::now() + delay, key);
         }
         timerCv.notify_all();
     }
@@ -402,15 +425,38 @@ struct VirtualFS::Impl {
     // của thư mục; kết quả được phát tới các Subscription đang bật.
     void Flush(const Utf8& key) {
         Path dir;
+        CancellationToken cancel;
         {
             std::lock_guard lock(subMutex);
             auto it = watches.find(key);
             if (it == watches.end()) return;
-            it->second.flushScheduled = false;   // sự kiện đến sau điểm này sẽ lên lịch lần flush mới
+            if (it->second.flushRunning) return;   // lần đang chạy sẽ tự hẹn lần tiếp theo (dirtyWhileRunning)
+            it->second.flushScheduled = false;   // sự kiện đến sau điểm này: dirtyWhileRunning
+            it->second.flushRunning = true;
             dir = it->second.dir;
+            cancel = it->second.flushCancel.Token();
         }
 
-        auto listed = fs.Enumerate(dir, CancellationToken{});
+        const auto started = Clock::now();
+        auto listed = fs.Enumerate(dir, cancel);
+        bool again = false;
+        Clock::duration delay{};
+        {
+            std::lock_guard lock(subMutex);
+            if (auto it = watches.find(key); it != watches.end()) {
+                DirWatch& w = it->second;
+                w.flushRunning = false;
+                w.lastListCost = Clock::now() - started;
+                if (w.dirtyWhileRunning && !cancel.IsCancelled()) {
+                    w.dirtyWhileRunning = false;
+                    w.flushScheduled = true;
+                    delay = FlushDelayLocked(w);
+                    again = true;
+                }
+            }
+        }
+        if (again) ScheduleFlush(key, delay);
+        if (cancel.IsCancelled()) return;   // đã bỏ theo dõi: không phát, không đánh dấu hỏng
         Result<SnapshotPtr> result = listed
             ? Result<SnapshotPtr>(SnapshotPtr(std::make_shared<DirectorySnapshot>(std::move(listed).Value())))
             : Result<SnapshotPtr>(MakeUnexpected(listed.Error()));   // ví dụ: thư mục bị xoá
@@ -529,7 +575,8 @@ void VirtualFS::Unsubscribe(SubscriptionId id) {
         if (auto w = impl->watches.find(key); w != impl->watches.end()) {
             auto& ids = w->second.subs;
             ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
-            if (ids.empty()) {   // Subscription cuối của thư mục: bỏ theo dõi OS
+            if (ids.empty()) {   // Subscription cuối của thư mục: bỏ theo dõi OS, huỷ lần liệt kê lại đang chạy
+                w->second.flushCancel.Cancel();
                 watchId = w->second.watchId;
                 impl->watches.erase(w);
             }
@@ -551,6 +598,10 @@ void VirtualFS::SetSubscriptionActive(SubscriptionId id, bool active) {
         // Bật lại sau khi thư mục đã đổi: liệt kê lại ngay (không chờ debounce).
         auto w = impl->watches.find(impl->fs.PathKey(it->second.dir));
         if (w == impl->watches.end() || w->second.flushScheduled) return;
+        if (w->second.flushRunning) {   // lần đang chạy sẽ hẹn thêm một lần ngay sau nó
+            w->second.dirtyWhileRunning = true;
+            return;
+        }
         w->second.flushScheduled = true;
         flushKey = w->first;
     }

@@ -629,3 +629,62 @@ TEST(Vfs_ShutdownWithQueuedTasks) {
     f.host.PumpFor(50ms);
     CHECK(calls == 0);   // không callback nào chạy sau khi VirtualFS bị huỷ
 }
+
+// ----- VirtualFS: debounce thích ứng -----
+
+TEST(Vfs_DebounceGrowsWithListCost) {
+    FakeFileSystem fs;
+    FakeWatcher watcher;
+    QueueAppHost host;
+    VirtualFSOptions options;
+    options.debounce = 5ms;
+    VirtualFS vfs(fs, watcher, host, options);
+    fs.AddDir("/big");
+    fs.SetDelay("/big", 250ms);   // giả lập thư mục liệt kê lâu
+    int updates = 0;
+    const auto id = vfs.Subscribe(Path("/big"), [&](Result<SnapshotPtr>) { ++updates; });
+
+    // Thay đổi liên tục trong 2,5 giây (tải xuống / giải nén vào thư mục đang mở).
+    const auto until = std::chrono::steady_clock::now() + 2500ms;
+    while (std::chrono::steady_clock::now() < until) {
+        watcher.Fire(Path("/big"), ChangeBatch{});
+        host.PumpFor(20ms);
+    }
+    // Debounce cố định: ~2500 / 255 ≈ 9-10 lần liệt kê lại. Thích ứng (4 × 250 ms): ~2-3 lần.
+    CHECK(fs.enumerateCalls <= 4);
+    CHECK(updates >= 1);
+    vfs.Unsubscribe(id);
+}
+
+TEST(Vfs_FastDirKeepsBaseDebounce) {
+    Fixture f;
+    int updates = 0;
+    const auto id = f.vfs->Subscribe(Path("/a"), [&](Result<SnapshotPtr>) { ++updates; });
+    for (int i = 0; i < 3; ++i) {
+        f.watcher.Fire(Path("/a"), ChangeBatch{});
+        REQUIRE(f.host.PumpUntil([&] { return updates == i + 1; }, 500ms));
+    }
+    f.vfs->Unsubscribe(id);
+}
+
+TEST(Vfs_UnsubscribeCancelsRelist) {
+    FakeFileSystem fs;
+    FakeWatcher watcher;
+    QueueAppHost host;
+    VirtualFSOptions options;
+    options.debounce = 1ms;
+    auto vfs = std::make_unique<VirtualFS>(fs, watcher, host, options);
+    fs.AddDir("/slow");
+    fs.SetDelay("/slow", 5000ms);
+    int updates = 0;
+    const auto id = vfs->Subscribe(Path("/slow"), [&](Result<SnapshotPtr>) { ++updates; });
+    watcher.Fire(Path("/slow"), ChangeBatch{});
+    REQUIRE(host.PumpUntil([&] { return fs.enumerateCalls == 1; }, 1000ms));   // đang liệt kê lại
+
+    const auto start = std::chrono::steady_clock::now();
+    vfs->Unsubscribe(id);
+    vfs.reset();   // join worker: chỉ nhanh nếu lần liệt kê lại đã bị huỷ
+    CHECK(std::chrono::steady_clock::now() - start < 1000ms);
+    host.PumpFor(30ms);
+    CHECK(updates == 0);
+}
