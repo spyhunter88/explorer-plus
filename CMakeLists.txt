@@ -132,14 +132,9 @@ if(WIN32)
     )
     set(DNFM_HAS_PLATFORM ON)
 elseif(APPLE)
-    enable_language(OBJCXX)
-    set(PLATFORM_SOURCES
-        src/platform/macos/MacFileSystem.mm
-        src/platform/macos/MacWatcher.mm
-        src/platform/macos/MacIconProvider.mm
-        src/platform/macos/MacEnvironment.mm
-    )
-    set(DNFM_HAS_PLATFORM OFF)   # TODO: bật khi đã có mã nguồn macOS
+    # Chưa có mã nguồn platform macOS (src/platform/macos): chỉ build core + test.
+    message(STATUS "macOS: chưa có src/platform/macos — chỉ build dnfm_core và dnfm_core_tests.")
+    set(DNFM_HAS_PLATFORM OFF)
 else()
     set(DNFM_HAS_PLATFORM OFF)
 endif()
@@ -220,13 +215,7 @@ if(WIN32)
     )
     enable_language(RC)   # app.rc: icon ứng dụng (app.ico), VERSIONINFO
 elseif(APPLE)
-    set(UI_SOURCES
-        src/ui/macos/main.mm
-        src/ui/macos/AppDelegate.mm
-        src/ui/macos/MacAppHost.mm
-        src/ui/macos/AppKitWindow.mm
-        src/ui/macos/RenderLoop.mm
-    )
+    message(FATAL_ERROR "Chưa có UI macOS (src/ui/macos). Build core + test: -DDNFM_BUILD_APP=OFF")
 else()
     message(FATAL_ERROR "Ứng dụng chỉ hỗ trợ Windows và macOS. Trên OS khác, chỉ build core: -DDNFM_BUILD_APP=OFF")
 endif()

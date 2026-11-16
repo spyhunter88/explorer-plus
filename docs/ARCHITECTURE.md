@@ -1,6 +1,6 @@
 # Kiến trúc ExplorerPlus
 
-> Trạng thái: **Bản đề xuất (Draft)** — các mục đánh dấu **[QĐ]** là quyết định kiến trúc cần chốt trước khi viết code.
+> Trạng thái (2026-11-16, sau 0.8.0): mô tả kiến trúc **đang chạy** trên Windows; phần macOS vẫn là thiết kế. Các mục **[QĐ]** là quyết định đã chốt (bảng §15). Chỗ code khác thiết kế ban đầu được ghi ngay tại mục đó; việc còn dở theo dõi ở [docs/plans/architecture-fixes.md](plans/architecture-fixes.md).
 > Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
 
 ## Mục lục
@@ -48,7 +48,7 @@ flowchart TB
     end
 
     subgraph Core["core/ (C++20 thuần)"]
-        App["AppController"]
+        App["AppController (chưa có — MainWindow nối trực tiếp, §11.1)"]
         Tabs["TabManager"]
         VFS["VirtualFS (snapshot + view)"]
         Jobs["JobQueue"]
@@ -57,8 +57,9 @@ flowchart TB
     subgraph Platform["platform/ (win32 | macos)"]
         FS["IFileSystem"]
         Watch["IDirectoryWatcher"]
-        Shell["IShellIntegration"]
-        Host["IAppHost (dispatch, IPC)"]
+        Shell["ShellIntegration (ui/win32, gọi thẳng Shell)"]
+        Host["IAppHost (dispatch)"]
+        Env["IEnvironment, ILaneLock"]
     end
 
     Window -- "lệnh người dùng" --> App
@@ -347,7 +348,7 @@ Chi tiết đáng chú ý:
 - **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). `TrashMany` gom tối đa 2.000 mục vào một `IFileOperation` (kèm `IFileOperationProgressSink`: báo từng mục, huỷ trong `PreDeleteItem`) — gọi `Trash` từng mục tốn ~60 ms/lần. Test chỉ chạy khi đặt `DNFM_TEST_RECYCLE_BIN` (ghi vào Thùng rác thật).
 - **Tên phương thức:** `IFileSystem::MakeDirectory` (không phải `CreateDirectory`) vì `windows.h` định nghĩa macro `CreateDirectory`.
 
-Test tích hợp ([tests/platform/win32](../tests/platform/win32), 22 test) chạy trên thư mục tạm thật: Unicode, đường dẫn > 260 ký tự, huỷ copy, junction, watcher (thêm/đổi tên/xoá, thư mục bị xoá, huỷ khi còn I/O chờ), icon, và một test đầu-cuối Core + Win32 (copy bằng JobQueue → tab đích tự cập nhật qua watcher → xoá thư mục đang mở → lên thư mục cha).
+Test tích hợp ([tests/platform/win32](../tests/platform/win32)) chạy trên thư mục tạm thật: Unicode, đường dẫn > 260 ký tự, huỷ copy, junction, watcher (thêm/đổi tên/xoá, thư mục bị xoá, huỷ khi còn I/O chờ), icon, và một test đầu-cuối Core + Win32 (copy bằng JobQueue → tab đích tự cập nhật qua watcher → xoá thư mục đang mở → lên thư mục cha).
 
 ---
 
@@ -617,7 +618,7 @@ Mục mới của sidebar dùng bit `kSectionWorkspaces = 4` (thêm vào cuối 
 
 Thứ tự khởi động (Win `wWinMain` / Mac `applicationDidFinishLaunching` + `main`):
 
-1. **Single-instance** (chỉ Win): tạo named mutex; nếu đã có instance, gửi đường dẫn tham số qua named pipe (hoặc `WM_COPYDATA`) rồi thoát. Trên macOS, LaunchServices đã đảm bảo một instance; đường dẫn đến qua `application:openURLs:`.
+1. **Mỗi lần mở là một tiến trình** (Win, từ 2026-11-14 — xem cuối mục). Thiết kế ban đầu là single-instance (named mutex + chuyển đường dẫn qua pipe); trên macOS, LaunchServices tự đảm bảo một instance, đường dẫn đến qua `application:openURLs:`.
 2. Tạo các đối tượng platform: `Win32FileSystem`, `Win32Watcher`, `Win32IconProvider`.
 3. Tạo `AppHost` (gắn với cửa sổ chính để `PostToUI` hoạt động).
 4. Tạo `AppController` và **inject** các port qua constructor:
@@ -627,7 +628,7 @@ Thứ tự khởi động (Win `wWinMain` / Mac `applicationDidFinishLaunching` 
 5. Nạp trạng thái phiên trước (tab, đường dẫn) → điều hướng các tab.
 6. Hiện cửa sổ **trước khi** liệt kê xong để thời gian mở app cảm giác tức thì.
 
-Tắt ứng dụng: hỏi nếu còn job → lưu phiên → huỷ mọi token → join worker (có timeout) → huỷ Core → huỷ platform → huỷ cửa sổ. Thứ tự huỷ ngược thứ tự tạo.
+Tắt ứng dụng: hỏi nếu còn job → lưu phiên → huỷ JobQueue (chờ thao tác ghi dừng hẳn) → dừng các luồng đọc (tìm kiếm, liệt kê, icon, việc lẻ) dưới watchdog 3 giây, quá hạn thì kết thúc tiến trình (luồng kẹt ở ổ mạng chết không huỷ được) → huỷ cửa sổ. Thứ tự huỷ ngược thứ tự tạo.
 
 Cấu hình người dùng (settings, phiên làm việc) lưu trong `%APPDATA%\ExplorerPlus\` và `~/Library/Application Support/ExplorerPlus/`; đường dẫn do platform cung cấp (`IEnvironment`).
 
@@ -663,8 +664,8 @@ Cần một thư mục benchmark (`bench/`) tạo dữ liệu giả (100k file) 
   - `FakeWatcher`: test gọi `Fire()` để giả lập sự kiện OS.
   - `QueueAppHost`: `PostToUI` xếp hàng; luồng test đóng vai UI thread và gọi `PumpUntil(...)`. Worker là luồng thật nên test kiểm tra được cả race (kết quả đến muộn, huỷ khi đang chạy).
 
-  Đã có (50 test): sắp xếp/lọc; điều hướng, lịch sử, lỗi điều hướng, kết quả cũ bị bỏ qua; watcher + giữ selection; thư mục đang mở bị mất; sort đồng bộ/bất đồng bộ; đóng tab; JobQueue (copy cây, xung đột, thử lại, move cùng/khác volume, trash/delete, pause/resume/cancel, lane theo ổ, RunNow, huỷ khi đang chờ người dùng); huỷ khi còn việc đang chạy.
-  Bộ test tự viết ([TestHarness.h](../tests/core/TestHarness.h)); có thể chuyển sang Catch2/GoogleTest qua vcpkg khi cần. Chạy riêng một nhóm: `dnfm_core_tests Tabs_`.
+  Đã có: sắp xếp/lọc; quy tắc chọn mục (`Sel_*`); hàng đợi I/O theo gốc ổ và debounce thích ứng (`Vfs_*`); liên kết (junction/symlink) là mục lá; khoá lane giữa hai JobQueue; điều hướng, lịch sử, lỗi điều hướng, kết quả cũ bị bỏ qua; watcher + giữ selection; thư mục đang mở bị mất; sort đồng bộ/bất đồng bộ; đóng tab; JobQueue (copy cây, xung đột, thử lại, move cùng/khác volume, trash/delete, pause/resume/cancel, lane theo ổ, RunNow, huỷ khi đang chờ người dùng); huỷ khi còn việc đang chạy.
+  Bộ test tự viết ([TestHarness.h](../tests/common/TestHarness.h)); có thể chuyển sang Catch2/GoogleTest qua vcpkg khi cần. Chạy riêng một nhóm: `dnfm_core_tests Tabs_`.
 - **Platform:** integration test trên thư mục tạm thật: liệt kê file Unicode/đường dẫn dài/symlink, copy có huỷ giữa chừng, watcher bắt được tạo/xoá/đổi tên.
 - **UI:** kiểm thử tay theo checklist + benchmark ở §13.
 - CI: build `core` + test trên Windows, macOS (và Linux cho nhanh); build đầy đủ trên Windows và macOS.
@@ -688,7 +689,7 @@ Cần một thư mục benchmark (`bench/`) tạo dữ liệu giả (100k file) 
 
 1. **Phiên bản OS tối thiểu:** Windows 10 1809+? macOS 13+? Ảnh hưởng tới API dùng được (ví dụ `QLThumbnailGenerator` cần macOS 10.15+).
 2. **Ổ mạng / SFTP / archive (zip) như thư mục ảo** có nằm trong phạm vi không? Nếu có, `IFileSystem` cần trở thành nhiều provider đăng ký theo scheme (`file://`, `sftp://`, `zip://`).
-3. **Tìm kiếm file** (theo tên trong cây thư mục, hoặc dùng Windows Search/Spotlight) — chưa thiết kế.
+3. **Tìm kiếm file:** đã có tìm theo tên / nội dung bằng duyệt cây (`core/FileSearch`, cửa sổ `SearchWindow`). Còn mở: dùng chỉ mục của Windows Search / Spotlight cho ổ lớn.
 4. **Phím tắt và lệnh:** có cần lớp `Command` trong Core (dùng chung cho menu, phím tắt, command palette) không? Đề xuất: có.
 5. **Theme / dark mode** và **đa ngôn ngữ giao diện**: chuỗi giao diện lưu ở đâu, ai dịch.
 6. **Telemetry / crash report:** có hay không.

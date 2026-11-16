@@ -10,6 +10,8 @@ set(_forbidden
     "#[ \t]*include[ \t]*[<\"](windows|Windows|winrt/|wil/|objbase|shlobj|shellapi|d2d1|dwrite)"
     "#[ \t]*include[ \t]*[<\"](Foundation/|Cocoa/|AppKit/|CoreServices/|CoreFoundation/|QuartzCore/|Metal/)"
     "#[ \t]*include[ \t]*[<\"](unistd|sys/|dispatch/)"
+    # I/O chỉ đi qua port (IFileSystem, IEnvironment...): Core không tự đọc/ghi file.
+    "#[ \t]*include[ \t]*[<\"](filesystem|fstream|cstdio|stdio\\.h)[>\"]"
     "#[ \t]*include[ \t]*[<\"](platform/|ui/|\\.\\./)"
     "#[ \t]*import[ \t]"
 )
