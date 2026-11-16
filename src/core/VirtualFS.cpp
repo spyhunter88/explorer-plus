@@ -160,12 +160,27 @@ struct VirtualFS::Impl {
     // Các task gửi về UI thread kiểm tra cờ này trước khi chạy.
     std::shared_ptr<int> alive = std::make_shared<int>(0);
 
-    // Worker pool
-    std::mutex                        poolMutex;
-    std::condition_variable           poolCv;
-    std::deque<std::function<void()>> tasks;
-    bool                              stopping = false;
-    std::vector<std::thread>          workers;
+    // Luồng I/O: hàng đợi theo GỐC đường dẫn (ổ đĩa / share). Mỗi gốc chạy tối đa perRootConcurrency việc
+    // cùng lúc, nên một ổ mạng chết (lời gọi OS chặn, token huỷ không ngắt được) chỉ chặn chính nó.
+    // Luồng được tạo khi cần, tối đa maxIoThreads.
+    struct QueuedTask {
+        uint64_t              seq;
+        std::function<void()> run;
+    };
+    struct RootQueue {
+        std::deque<QueuedTask> tasks;
+        size_t                 running = 0;
+    };
+    std::mutex                                 poolMutex;
+    std::condition_variable                    poolCv;
+    std::unordered_map<Utf8, RootQueue>        roots;
+    uint64_t                                   nextSeq = 0;
+    size_t                                     idleIo = 0;
+    bool                                       stopping = false;
+    std::vector<std::thread>                   ioThreads;
+    // Luồng CPU riêng cho sắp xếp (BuildView): không bao giờ phải chờ sau I/O.
+    std::deque<std::function<void()>>          cpuTasks;
+    std::thread                                cpuThread;
 
     // Timer cho debounce watcher
     std::mutex                                timerMutex;
@@ -182,8 +197,9 @@ struct VirtualFS::Impl {
 
     Impl(IFileSystem& f, IDirectoryWatcher& w, IAppHost& h, VirtualFSOptions o)
         : fs(f), watcher(w), host(h), options(o) {
-        const size_t n = std::max<size_t>(1, options.workerCount);
-        for (size_t i = 0; i < n; ++i) workers.emplace_back([this] { WorkerLoop(); });
+        options.perRootConcurrency = std::max<size_t>(1, options.perRootConcurrency);
+        options.maxIoThreads = std::max<size_t>(1, options.maxIoThreads);
+        cpuThread = std::thread([this] { CpuLoop(); });
         timerThread = std::thread([this] { TimerLoop(); });
     }
 
@@ -213,37 +229,101 @@ struct VirtualFS::Impl {
         {
             std::lock_guard lock(poolMutex);
             stopping = true;
-            tasks.clear();
+            roots.clear();
+            cpuTasks.clear();
         }
         poolCv.notify_all();
-        for (auto& t : workers)
+        for (auto& t : ioThreads)
             if (t.joinable()) t.join();
+        if (cpuThread.joinable()) cpuThread.join();
     }
 
-    void Enqueue(std::function<void()> task) {
+    // Gốc của đường dẫn theo PathKey ("C:/", "//srv/share/"; "" cho đường dẫn ảo như This PC).
+    Utf8 RootKeyOfKey(const Utf8& key) const { return key.substr(0, PathRootLength(key)); }
+    Utf8 RootKey(const Path& p) const { return RootKeyOfKey(fs.PathKey(p)); }
+
+    void EnqueueIo(const Utf8& root, std::function<void()> task) {
         {
             std::lock_guard lock(poolMutex);
             if (stopping) return;
-            tasks.push_back(std::move(task));
+            roots[root].tasks.push_back(QueuedTask{nextSeq++, std::move(task)});
+            if (idleIo == 0 && ioThreads.size() < options.maxIoThreads)
+                ioThreads.emplace_back([this] { IoLoop(); });
         }
-        poolCv.notify_one();
+        poolCv.notify_all();
     }
 
-    void WorkerLoop() {
+    void EnqueueCpu(std::function<void()> task) {
+        {
+            std::lock_guard lock(poolMutex);
+            if (stopping) return;
+            cpuTasks.push_back(std::move(task));
+        }
+        poolCv.notify_all();
+    }
+
+    // Việc đến sớm nhất trong các gốc còn chỗ (running < perRootConcurrency). Gọi khi giữ poolMutex.
+    bool TakeIo(Utf8& root, std::function<void()>& run) {
+        RootQueue* best = nullptr;
+        const Utf8* bestKey = nullptr;
+        for (auto& [key, q] : roots) {
+            if (q.tasks.empty() || q.running >= options.perRootConcurrency) continue;
+            if (!best || q.tasks.front().seq < best->tasks.front().seq) {
+                best = &q;
+                bestKey = &key;
+            }
+        }
+        if (!best) return false;
+        root = *bestKey;
+        run = std::move(best->tasks.front().run);
+        best->tasks.pop_front();
+        ++best->running;
+        return true;
+    }
+
+    static void RunGuarded(const std::function<void()>& task) {
+        try {
+            task();
+        } catch (...) {
+            // Không để exception giết worker. Lỗi nghiệp vụ đã được đổi sang Result trong task.
+        }
+    }
+
+    void IoLoop() {
+        std::unique_lock lock(poolMutex);
         for (;;) {
-            std::function<void()> task;
-            {
-                std::unique_lock lock(poolMutex);
-                poolCv.wait(lock, [this] { return stopping || !tasks.empty(); });
-                if (stopping) return;
-                task = std::move(tasks.front());
-                tasks.pop_front();
+            if (stopping) return;
+            Utf8 root;
+            std::function<void()> run;
+            if (!TakeIo(root, run)) {
+                ++idleIo;
+                poolCv.wait(lock);
+                --idleIo;
+                continue;
             }
-            try {
-                task();
-            } catch (...) {
-                // Không để exception giết worker. Lỗi nghiệp vụ đã được đổi sang Result trong task.
+            lock.unlock();
+            RunGuarded(run);
+            run = nullptr;   // huỷ capture ngoài khoá
+            lock.lock();
+            if (auto it = roots.find(root); it != roots.end()) {
+                --it->second.running;
+                if (it->second.running == 0 && it->second.tasks.empty()) roots.erase(it);
             }
+            poolCv.notify_all();   // gốc này vừa có chỗ
+        }
+    }
+
+    void CpuLoop() {
+        std::unique_lock lock(poolMutex);
+        for (;;) {
+            poolCv.wait(lock, [this] { return stopping || !cpuTasks.empty(); });
+            if (stopping) return;
+            auto task = std::move(cpuTasks.front());
+            cpuTasks.pop_front();
+            lock.unlock();
+            RunGuarded(task);
+            task = nullptr;
+            lock.lock();
         }
     }
 
@@ -263,7 +343,8 @@ struct VirtualFS::Impl {
             Utf8 key = std::move(timers.begin()->second);
             timers.erase(timers.begin());
             lock.unlock();
-            Enqueue([this, key = std::move(key)] { Flush(key); });
+            const Utf8 root = RootKeyOfKey(key);
+            EnqueueIo(root, [this, key = std::move(key)] { Flush(key); });
             lock.lock();
         }
     }
@@ -377,7 +458,7 @@ VirtualFS::~VirtualFS() = default;
 void VirtualFS::Load(const Path& dir, uint64_t generation, const SortSpec& sort,
                      const FilterSpec& filter, CancellationToken cancel, ViewCallback onReady) {
     Impl* impl = impl_.get();
-    impl->Enqueue([impl, dir, generation, sort, filter, cancel = std::move(cancel),
+    impl->EnqueueIo(impl->RootKey(dir), [impl, dir, generation, sort, filter, cancel = std::move(cancel),
                    cb = std::move(onReady)] {
         auto result = impl->LoadNow(dir, generation, sort, filter, cancel);
         impl->Post([cb, generation, result = std::move(result)]() mutable {
@@ -389,7 +470,7 @@ void VirtualFS::Load(const Path& dir, uint64_t generation, const SortSpec& sort,
 void VirtualFS::BuildView(SnapshotPtr snapshot, uint64_t generation, const SortSpec& sort,
                           const FilterSpec& filter, CancellationToken cancel, ViewCallback onReady) {
     Impl* impl = impl_.get();
-    impl->Enqueue([impl, snapshot = std::move(snapshot), generation, sort, filter,
+    impl->EnqueueCpu([impl, snapshot = std::move(snapshot), generation, sort, filter,
                    cancel = std::move(cancel), cb = std::move(onReady)] {
         Result<DirectoryView> result = cancel.IsCancelled()
             ? Result<DirectoryView>(MakeFsError(FsErrorCode::Cancelled, snapshot->path))
@@ -473,12 +554,13 @@ void VirtualFS::SetSubscriptionActive(SubscriptionId id, bool active) {
         w->second.flushScheduled = true;
         flushKey = w->first;
     }
-    impl->Enqueue([impl, key = std::move(flushKey)] { impl->Flush(key); });
+    const Utf8 root = impl->RootKeyOfKey(flushKey);
+    impl->EnqueueIo(root, [impl, key = std::move(flushKey)] { impl->Flush(key); });
 }
 
 void VirtualFS::ProbeDirectory(const Path& dir, std::function<void(bool exists)> onResult) {
     Impl* impl = impl_.get();
-    impl->Enqueue([impl, dir, cb = std::move(onResult)] {
+    impl->EnqueueIo(impl->RootKey(dir), [impl, dir, cb = std::move(onResult)] {
         auto st = impl->fs.Stat(dir);
         const bool exists = st && (st->flags & EntryFlag_Directory) != 0;
         impl->Post([cb, exists] { cb(exists); });

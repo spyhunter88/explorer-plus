@@ -95,6 +95,8 @@ public:
     }
 
     std::atomic<int> enumerateCalls{0};
+    std::atomic<int> maxConcurrentEnumerate{0};   // số Enumerate chạy đồng thời lớn nhất
+    std::atomic<int> enumerateInFlight_{0};
     std::atomic<int> copyCalls{0};
     std::atomic<int> moveCalls{0};
 
@@ -134,6 +136,14 @@ public:
 
     Result<DirectorySnapshot> Enumerate(const Path& dir, const CancellationToken& cancel) override {
         ++enumerateCalls;
+        struct InFlight {
+            FakeFileSystem& fs;
+            explicit InFlight(FakeFileSystem& f) : fs(f) {
+                const int now = ++fs.enumerateInFlight_;
+                for (int m = fs.maxConcurrentEnumerate; now > m && !fs.maxConcurrentEnumerate.compare_exchange_weak(m, now);) {}
+            }
+            ~InFlight() { --fs.enumerateInFlight_; }
+        } inFlight(*this);
 
         std::chrono::milliseconds delay{0};
         {

@@ -58,7 +58,10 @@ std::vector<uint32_t> BuildOrder(const DirectorySnapshot& snapshot, const SortSp
                                  const FilterSpec& filter);
 
 struct VirtualFSOptions {
-    size_t workerCount = 2;
+    // I/O xếp hàng theo gốc đường dẫn (ổ đĩa / share): mỗi gốc tối đa perRootConcurrency việc cùng lúc,
+    // nên ổ mạng chết không chặn điều hướng ở ổ khác. Sắp xếp (BuildView) chạy trên luồng riêng.
+    size_t perRootConcurrency = 2;
+    size_t maxIoThreads = 8;
     std::chrono::milliseconds debounce{100};   // gộp sự kiện watcher
 };
 

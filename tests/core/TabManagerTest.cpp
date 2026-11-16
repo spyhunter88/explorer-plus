@@ -552,3 +552,80 @@ TEST(Vfs_SubscribeSameDirDifferentSpellingSharesWatch) {
     f.vfs->Unsubscribe(b);
     CHECK(f.watcher.TotalCount() == 0);
 }
+
+// ----- VirtualFS: hàng đợi I/O theo gốc -----
+
+TEST(Vfs_SlowRootDoesNotBlockOtherRoot) {
+    Fixture f;
+    for (const char* d : {"//slow/share/a", "//slow/share/b", "//slow/share/c"}) {
+        f.fs.AddDir(d);
+        f.fs.SetDelay(d, 1500ms);
+    }
+    CancellationSource cancel;
+    int slowDone = 0;
+    for (const char* d : {"//slow/share/a", "//slow/share/b", "//slow/share/c"})
+        f.vfs->Load(Path(d), 1, {}, {}, cancel.Token(), [&](uint64_t, Result<DirectoryView>) { ++slowDone; });
+
+    bool fastDone = false;
+    f.vfs->Load(Path("/a"), 2, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView> r) {
+        fastDone = r.HasValue();
+    });
+    REQUIRE(f.host.PumpUntil([&] { return fastDone; }, 1000ms));
+    CHECK(slowDone == 0);   // thư mục ở ổ khác về trước, không chờ sau ổ chậm
+    cancel.Cancel();
+    CHECK(f.host.PumpUntil([&] { return slowDone == 3; }, 3000ms));
+}
+
+TEST(Vfs_PerRootConcurrencyIsBounded) {
+    FakeFileSystem fs;
+    FakeWatcher watcher;
+    QueueAppHost host;
+    VirtualFSOptions options;
+    options.perRootConcurrency = 2;
+    VirtualFS vfs(fs, watcher, host, options);
+    for (int i = 0; i < 5; ++i) {
+        const Utf8 d = "//srv/share/d" + std::to_string(i);
+        fs.AddDir(d);
+        fs.SetDelay(d, 150ms);
+    }
+    int done = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 5; ++i)
+        vfs.Load(Path("//srv/share/d" + std::to_string(i)), 1, {}, {}, CancellationToken{},
+                 [&](uint64_t, Result<DirectoryView>) { ++done; });
+    REQUIRE(host.PumpUntil([&] { return done == 5; }, 3000ms));
+    // 5 việc, tối đa 2 cùng lúc → ít nhất 3 lượt × 150 ms.
+    CHECK(std::chrono::steady_clock::now() - start >= 440ms);
+    CHECK(fs.maxConcurrentEnumerate <= 2);
+}
+
+TEST(Vfs_BuildViewNotBlockedByIo) {
+    Fixture f;
+    f.fs.AddDir("/slow");
+    f.fs.SetDelay("/slow", 1500ms);
+    CancellationSource cancel;
+    for (int i = 0; i < 4; ++i)
+        f.vfs->Load(Path("/slow"), 1, {}, {}, cancel.Token(), [](uint64_t, Result<DirectoryView>) {});
+
+    auto snap = std::make_shared<DirectorySnapshot>();
+    snap->path = Path("/x");
+    bool built = false;
+    f.vfs->BuildView(snap, 7, {}, {}, CancellationToken{}, [&](uint64_t g, Result<DirectoryView> r) {
+        built = g == 7 && r.HasValue();
+    });
+    CHECK(f.host.PumpUntil([&] { return built; }, 1000ms));
+    cancel.Cancel();
+}
+
+TEST(Vfs_ShutdownWithQueuedTasks) {
+    Fixture f;
+    f.fs.AddDir("/slow");
+    f.fs.SetDelay("/slow", 300ms);
+    int calls = 0;
+    for (int i = 0; i < 6; ++i)
+        f.vfs->Load(Path("/slow"), 1, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView>) { ++calls; });
+    f.tabs.reset();
+    f.vfs.reset();   // chờ việc đang chạy, bỏ việc đang xếp hàng
+    f.host.PumpFor(50ms);
+    CHECK(calls == 0);   // không callback nào chạy sau khi VirtualFS bị huỷ
+}
