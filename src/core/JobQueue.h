@@ -102,7 +102,9 @@ struct JobProgress {
 class JobQueue {
 public:
     // laneLock: khoá lane liên tiến trình (QĐ-5 giữa các cửa sổ); nullptr = chỉ tuần tự trong tiến trình này.
-    JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock = nullptr);
+    // laneIdle: lane không có việc quá lâu thì luồng của nó tự thoát (tạo lại khi có job mới).
+    JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock = nullptr,
+             std::chrono::milliseconds laneIdle = std::chrono::seconds(30));
     ~JobQueue();   // huỷ mọi job và join các worker
 
     JobQueue(const JobQueue&) = delete;
@@ -121,10 +123,14 @@ public:
     std::vector<JobProgress> Snapshot() const;
     bool HasActiveJobs() const;
 
+    // Số luồng worker còn sống chưa được thu hồi (lane + RunNow). Để chẩn đoán / kiểm thử.
+    size_t WorkerThreadCount() const;
+
 private:
     struct Job;
     struct Lane;
-    struct WorkItem;
+    struct ScanNode;
+    struct ScanTree;
     enum class Outcome : uint8_t { Done, Skipped, Failed, Cancelled };
     using Operation = std::function<Result<void>(const Path& target, bool overwrite)>;
 
@@ -133,16 +139,15 @@ private:
     void LaneLoop(Lane& lane);
     std::optional<JobId> PeekRunnable(Lane& lane);   // job kế tiếp chạy được (không lấy ra); giữ mutex_
     void StartDetached(Job& job);                   // gọi khi đang giữ mutex_
+    void ReapThreads();                             // join luồng RunNow đã xong và lane đã tự thoát
 
     // Thực thi
     void RunJob(Job& job);
     void RunCopyOrMove(Job& job);
     void RunTrash(Job& job);
     void RunDelete(Job& job);
-    bool Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkItem>& items,
-              std::vector<bool>& topClean);
-    void ExecuteItems(Job& job, const std::vector<WorkItem>& items, std::vector<bool>& topClean,
-                      bool deleteSourceAfterCopy);
+    bool Scan(Job& job, const std::vector<size_t>& tops, ScanTree& tree, std::vector<bool>& topClean);
+    void ExecuteItems(Job& job, const ScanTree& tree, std::vector<bool>& topClean, bool deleteSourceAfterCopy);
     Outcome Attempt(Job& job, const Path& source, Path& target, bool isNameConflictPossible,
                     const Operation& op);
     std::optional<ConflictDecision> Decide(Job& job, const ConflictRequest& request);
@@ -160,6 +165,7 @@ private:
     IFileSystem& fs_;
     IAppHost&    host_;
     ILaneLock*   laneLock_ = nullptr;
+    std::chrono::milliseconds laneIdle_;
 
     mutable std::mutex      mutex_;
     std::condition_variable wakeCv_;   // router, lane, pause/resume
@@ -170,7 +176,9 @@ private:
     std::map<JobId, std::unique_ptr<Job>>                   jobs_;
     std::deque<JobId>                                       routerQueue_;
     std::unordered_map<std::string, std::unique_ptr<Lane>> lanes_;   // key: VolumeInfo::physicalId
-    std::vector<std::thread>                                detached_;  // job chạy bằng RunNow
+    std::map<std::thread::id, std::thread>                  detached_;  // job chạy bằng RunNow
+    std::vector<std::thread::id>                            detachedDone_;   // RunNow đã xong, chờ join
+    std::vector<std::thread>                                retiredLanes_;   // lane rảnh đã tự thoát, chờ join
     std::thread                                             routerThread_;
 
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);   // chặn task UI sau khi bị huỷ

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <set>
 
 #include "ports/IAppHost.h"
 #include "ports/IFileSystem.h"
@@ -45,17 +44,91 @@ struct JobQueue::Job final : IProgressSink {
 };
 
 struct JobQueue::Lane {
+    Utf8              key;
     std::deque<JobId> queue;
     std::thread       thread;
 };
 
-struct JobQueue::WorkItem {
-    Path     source;
-    Path     target;
-    bool     isDirectory = false;
-    bool     isLink = false;   // symlink / junction: tạo lại liên kết, không đi vào trong
+// Một mục đã quét của copy/move/delete. Thay cho hai Path đầy đủ mỗi mục: một triệu file với đường dẫn
+// ~100 ký tự từng tốn vài trăm MB trước khi copy byte đầu tiên.
+struct JobQueue::ScanNode {
+    static constexpr uint32_t kNoParent = UINT32_MAX;
+    enum Kind : uint8_t { File, Directory, Link };
+
+    uint32_t parent = kNoParent;   // kNoParent: mục gốc = request.sources[top]
+    uint32_t nameOffset = 0;       // vào ScanTree::names (mục gốc: không dùng)
+    uint32_t nameLength = 0;
+    uint32_t top = 0;              // chỉ số trong request.sources
+    Kind     kind = File;
     uint64_t size = 0;
-    size_t   top = 0;   // chỉ số trong request.sources
+};
+
+struct JobQueue::ScanTree {
+    std::vector<ScanNode> nodes;      // cha luôn đứng trước con
+    std::string           names;
+    std::vector<Path>     topTargets; // đích của từng mục gốc (sau khi đổi tên "(2)"); rỗng với delete
+
+    uint32_t Add(uint32_t parent, std::string_view name, ScanNode::Kind kind, size_t top, uint64_t size) {
+        ScanNode n;
+        n.parent = parent;
+        n.nameOffset = static_cast<uint32_t>(names.size());
+        n.nameLength = static_cast<uint32_t>(name.size());
+        n.top = static_cast<uint32_t>(top);
+        n.kind = kind;
+        n.size = size;
+        names.append(name);
+        nodes.push_back(n);
+        return static_cast<uint32_t>(nodes.size() - 1);
+    }
+
+    std::string_view NameOf(uint32_t i) const {
+        return std::string_view(names).substr(nodes[i].nameOffset, nodes[i].nameLength);
+    }
+
+    // Dựng đường dẫn bằng cách đi ngược lên mục gốc.
+    void Build(uint32_t i, const JobRequest& req, Path* source, Path* target) const {
+        std::vector<uint32_t> chain;
+        uint32_t cur = i;
+        while (nodes[cur].parent != ScanNode::kNoParent) {
+            chain.push_back(cur);
+            cur = nodes[cur].parent;
+        }
+        const uint32_t top = nodes[cur].top;
+        Path s = req.sources[top];
+        Path t = top < topTargets.size() ? topTargets[top] : Path();
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            if (source) s = s.Join(NameOf(*it));
+            if (target && !t.Empty()) t = t.Join(NameOf(*it));
+        }
+        if (source) *source = std::move(s);
+        if (target) *target = std::move(t);
+    }
+
+    Path SourceOf(uint32_t i, const JobRequest& req) const {
+        Path s;
+        Build(i, req, &s, nullptr);
+        return s;
+    }
+
+    // Các mục con của cùng một thư mục nằm liền nhau → nhớ đường dẫn của cha gần nhất.
+    struct PathCache {
+        uint32_t parent = ScanNode::kNoParent;
+        Path     source, target;
+    };
+
+    void PathsOf(uint32_t i, const JobRequest& req, PathCache& cache, Path& source, Path& target) const {
+        const uint32_t p = nodes[i].parent;
+        if (p == ScanNode::kNoParent) {
+            Build(i, req, &source, &target);
+            return;
+        }
+        if (cache.parent != p) {
+            Build(p, req, &cache.source, &cache.target);
+            cache.parent = p;
+        }
+        source = cache.source.Join(NameOf(i));
+        target = cache.target.Empty() ? Path() : cache.target.Join(NameOf(i));
+    }
 };
 
 namespace {
@@ -69,8 +142,8 @@ bool IsUnder(const Path& child, const Path& parent) { return IsUnderKey(child.St
 // Vòng đời
 // ---------------------------------------------------------------------------
 
-JobQueue::JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock)
-    : fs_(fs), host_(host), laneLock_(laneLock) {
+JobQueue::JobQueue(IFileSystem& fs, IAppHost& host, ILaneLock* laneLock, std::chrono::milliseconds laneIdle)
+    : fs_(fs), host_(host), laneLock_(laneLock), laneIdle_(laneIdle) {
     routerThread_ = std::thread([this] { RouterLoop(); });
 }
 
@@ -84,8 +157,34 @@ JobQueue::~JobQueue() {
     if (routerThread_.joinable()) routerThread_.join();
     for (auto& [key, lane] : lanes_)
         if (lane->thread.joinable()) lane->thread.join();
-    for (auto& t : detached_)
+    for (auto& [id, t] : detached_)
         if (t.joinable()) t.join();
+    for (auto& t : retiredLanes_)
+        if (t.joinable()) t.join();
+}
+
+void JobQueue::ReapThreads() {
+    std::vector<std::thread> done;
+    {
+        std::lock_guard lock(mutex_);
+        for (const std::thread::id id : detachedDone_) {
+            if (auto it = detached_.find(id); it != detached_.end()) {
+                done.push_back(std::move(it->second));
+                detached_.erase(it);
+            }
+        }
+        detachedDone_.clear();
+        for (auto& t : retiredLanes_) done.push_back(std::move(t));
+        retiredLanes_.clear();
+    }
+    // Ngoài khoá: các luồng này đã báo xong (chỉ còn thoát khỏi hàm), join gần như tức thì.
+    for (auto& t : done)
+        if (t.joinable()) t.join();
+}
+
+size_t JobQueue::WorkerThreadCount() const {
+    std::lock_guard lock(mutex_);
+    return lanes_.size() + detached_.size() + retiredLanes_.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +197,7 @@ void JobQueue::SetConflictHandler(ConflictHandler handler) {
 }
 
 JobId JobQueue::Submit(JobRequest request) {
+    ReapThreads();
     JobId id;
     {
         std::lock_guard lock(mutex_);
@@ -183,6 +283,7 @@ void JobQueue::RunNow(JobId id) {
 }
 
 void JobQueue::ClearFinished() {
+    ReapThreads();
     {
         std::lock_guard lock(mutex_);
         for (auto it = jobs_.begin(); it != jobs_.end();) {
@@ -272,6 +373,7 @@ void JobQueue::RouterLoop() {
             auto& lane = lanes_[key];
             if (!lane) {
                 lane = std::make_unique<Lane>();
+                lane->key = key;
                 Lane* raw = lane.get();
                 raw->thread = std::thread([this, raw] { LaneLoop(*raw); });
             }
@@ -284,7 +386,14 @@ void JobQueue::RouterLoop() {
 void JobQueue::StartDetached(Job& job) {
     job.started = true;
     Job* raw = &job;
-    detached_.emplace_back([this, raw] { RunJob(*raw); });
+    // Đang giữ mutex_: luồng mới chỉ ghi detachedDone_ (cũng dưới mutex_) sau khi đã được đưa vào detached_.
+    std::thread t([this, raw] {
+        RunJob(*raw);
+        std::lock_guard lock(mutex_);
+        detachedDone_.push_back(std::this_thread::get_id());
+    });
+    const std::thread::id id = t.get_id();
+    detached_.emplace(id, std::move(t));
 }
 
 std::optional<JobId> JobQueue::PeekRunnable(Lane& lane) {
@@ -323,7 +432,16 @@ void JobQueue::LaneLoop(Lane& lane) {
                 const auto id = PeekRunnable(lane);
                 if (!id) {
                     releaseLaneLock();
-                    wakeCv_.wait(lock);
+                    if (wakeCv_.wait_for(lock, laneIdle_) == std::cv_status::timeout && !stopping_ && lane.queue.empty()) {
+                        // Rảnh quá lâu: tự gỡ lane (router tạo lại khi có job mới cho ổ này). Không tự join được
+                        // chính mình → chuyển handle sang retiredLanes_ để ReapThreads / destructor join.
+                        auto it = lanes_.find(lane.key);
+                        if (it != lanes_.end() && it->second.get() == &lane) {
+                            retiredLanes_.push_back(std::move(lane.thread));
+                            lanes_.erase(it);   // huỷ `lane` — không chạm vào nó nữa
+                            return;
+                        }
+                    }
                     continue;
                 }
                 Job& candidate = *jobs_[*id];
@@ -427,12 +545,12 @@ void JobQueue::RunCopyOrMove(Job& job) {
     if (toScan.empty()) return;
 
     SetState(job, JobState::Scanning);
-    std::vector<WorkItem> items;
+    ScanTree tree;
     std::vector<bool> topClean(req.sources.size(), true);
-    if (!Scan(job, toScan, items, topClean)) return;   // bị huỷ
+    if (!Scan(job, toScan, tree, topClean)) return;   // bị huỷ
 
     SetState(job, JobState::Running);
-    ExecuteItems(job, items, topClean, isMove);
+    ExecuteItems(job, tree, topClean, isMove);
 
     if (isMove && !job.cancel.IsCancelled()) {
         // Xoá thư mục nguồn chỉ khi mọi thứ bên trong đã được chuyển thành công.
@@ -449,10 +567,10 @@ void JobQueue::RunCopyOrMove(Job& job) {
     }
 }
 
-bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkItem>& items,
-                    std::vector<bool>& topClean) {
+bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, ScanTree& tree, std::vector<bool>& topClean) {
     const JobRequest& req = job.request;
     const Utf8 targetKey = fs_.PathKey(req.targetDir);
+    tree.topTargets.resize(req.sources.size());
     for (size_t top : tops) {
         if (job.cancel.IsCancelled()) return false;
         const Path& src = req.sources[top];
@@ -487,24 +605,23 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
             }
             dst = *unique;
         }
+        tree.topTargets[top] = dst;
 
-        if (isLink) {
-            items.push_back(WorkItem{src, dst, false, true, 0, top});
-            ++job.filesTotal;
-            continue;
-        }
+        const ScanNode::Kind kind = isLink ? ScanNode::Link : isDir ? ScanNode::Directory : ScanNode::File;
+        const uint32_t root = tree.Add(ScanNode::kNoParent, {}, kind, top, isDir || isLink ? 0 : st->size);
         if (!isDir) {
-            items.push_back(WorkItem{src, dst, false, false, st->size, top});
-            job.bytesTotal += st->size;
+            job.bytesTotal += isLink ? 0 : st->size;
             ++job.filesTotal;
             continue;
         }
 
-        items.push_back(WorkItem{src, dst, true, false, 0, top});
-        std::vector<std::pair<Path, Path>> stack{{src, dst}};
+        // Duyệt theo chiều sâu; con của một thư mục được thêm liền nhau ngay khi thư mục được liệt kê, nên chỉ số
+        // của cha luôn nhỏ hơn của con (ExecuteItems / RunDelete dựa vào điều này).
+        std::vector<uint32_t> stack{root};
         while (!stack.empty()) {
-            auto [dirSrc, dirDst] = std::move(stack.back());
+            const uint32_t dir = stack.back();
             stack.pop_back();
+            const Path dirSrc = tree.SourceOf(dir, req);
             auto listing = fs_.Enumerate(dirSrc, job.cancel.Token());
             if (!listing) {
                 if (job.cancel.IsCancelled()) return false;
@@ -516,18 +633,15 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
             const DirectorySnapshot& snap = listing.Value();
             for (const FileEntry& e : snap.entries) {
                 const std::string_view name = snap.Name(e);
-                Path childSrc = dirSrc.Join(name);
-                Path childDst = dirDst.Join(name);
                 if (e.flags & EntryFlag_Symlink) {
                     // Liên kết: không bao giờ đi vào trong (junction trỏ vòng, hay move khác ổ xoá nhầm
                     // dữ liệu thật phía sau liên kết).
-                    items.push_back(WorkItem{std::move(childSrc), std::move(childDst), false, true, 0, top});
+                    tree.Add(dir, name, ScanNode::Link, top, 0);
                     ++job.filesTotal;
                 } else if (e.IsDirectory()) {
-                    items.push_back(WorkItem{childSrc, childDst, true, false, 0, top});
-                    stack.emplace_back(std::move(childSrc), std::move(childDst));
+                    stack.push_back(tree.Add(dir, name, ScanNode::Directory, top, 0));
                 } else {
-                    items.push_back(WorkItem{std::move(childSrc), std::move(childDst), false, false, e.size, top});
+                    tree.Add(dir, name, ScanNode::File, top, e.size);
                     job.bytesTotal += e.size;
                     ++job.filesTotal;
                 }
@@ -537,85 +651,89 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, std::vector<WorkI
     return !job.cancel.IsCancelled();
 }
 
-void JobQueue::ExecuteItems(Job& job, const std::vector<WorkItem>& items, std::vector<bool>& topClean,
-                            bool deleteSourceAfterCopy) {
-    std::vector<Path> skippedDirs;   // thư mục không tạo được → bỏ qua mọi thứ bên trong
+void JobQueue::ExecuteItems(Job& job, const ScanTree& tree, std::vector<bool>& topClean, bool deleteSourceAfterCopy) {
+    const JobRequest& req = job.request;
     const CancellationToken token = job.cancel.Token();
+    // Thư mục không tạo được → bỏ qua mọi thứ bên trong (cha luôn đứng trước con).
+    std::vector<uint8_t> skipped(tree.nodes.size(), 0);
+    ScanTree::PathCache cache;
 
-    auto finishFile = [&](const WorkItem& item) {
-        job.completedBytes += item.size;
+    auto finishFile = [&](const ScanNode& node) {
+        job.completedBytes += node.size;
         job.bytesDone = job.completedBytes;
         ++job.filesDone;
     };
 
-    for (const WorkItem& item : items) {
+    for (uint32_t i = 0; i < tree.nodes.size(); ++i) {
         if (job.cancel.IsCancelled()) return;
         WaitIfPaused(job);
         if (job.cancel.IsCancelled()) return;
 
-        const bool insideSkipped = std::any_of(skippedDirs.begin(), skippedDirs.end(),
-                                               [&](const Path& d) { return IsUnder(item.source, d); });
-        if (insideSkipped) {
-            if (!item.isDirectory) {
+        const ScanNode& node = tree.nodes[i];
+        if (node.parent != ScanNode::kNoParent && skipped[node.parent]) {
+            skipped[i] = 1;
+            if (node.kind != ScanNode::Directory) {
                 ++job.filesSkipped;
-                finishFile(item);
+                finishFile(node);
             }
             continue;
         }
 
-        SetCurrentFile(job, item.source);
-        Path target = item.target;
+        Path source, target;
+        tree.PathsOf(i, req, cache, source, target);
+        SetCurrentFile(job, source);
 
-        if (item.isDirectory) {
-            const Outcome o = Attempt(job, item.source, target, false, [&](const Path& t, bool) {
+        if (node.kind == ScanNode::Directory) {
+            const Outcome o = Attempt(job, source, target, false, [&](const Path& t, bool) {
                 auto r = fs_.MakeDirectory(t);
                 if (!r && r.Error().code == FsErrorCode::AlreadyExists) return Result<void>{};   // gộp
                 return r;
             });
             if (o == Outcome::Cancelled) return;
             if (o != Outcome::Done) {
-                skippedDirs.push_back(item.source);
-                topClean[item.top] = false;
+                skipped[i] = 1;
+                topClean[node.top] = false;
                 if (o == Outcome::Failed) ++job.filesFailed;
             }
             continue;
         }
 
-        const Outcome o = Attempt(job, item.source, target, true, [&](const Path& t, bool overwrite) {
-            if (item.isLink) {
+        const bool isLink = node.kind == ScanNode::Link;
+        const Outcome o = Attempt(job, source, target, true, [&](const Path& t, bool overwrite) {
+            if (isLink) {
                 if (overwrite) {   // liên kết không ghi đè được tại chỗ: gỡ đích rồi tạo lại
                     auto removed = fs_.Delete(t, token);
                     if (!removed && removed.Error().code != FsErrorCode::NotFound) return removed;
                 }
-                return fs_.CopyLink(item.source, t);
+                return fs_.CopyLink(source, t);
             }
             CopyOptions options;
             options.overwrite = overwrite;
-            return fs_.Copy(item.source, t, options, job, token);
+            return fs_.Copy(source, t, options, job, token);
         });
 
         switch (o) {
         case Outcome::Done:
             if (deleteSourceAfterCopy) {
-                if (auto r = fs_.Delete(item.source, token); !r) {
+                if (auto r = fs_.Delete(source, token); !r) {
                     RecordError(job, r.Error());
                     ++job.filesFailed;
-                    topClean[item.top] = false;
+                    topClean[node.top] = false;
                 }
             }
             break;
         case Outcome::Skipped:
             ++job.filesSkipped;
-            topClean[item.top] = false;
+            topClean[node.top] = false;
             break;
         case Outcome::Failed:
             ++job.filesFailed;
-            topClean[item.top] = false;
+            topClean[node.top] = false;
             break;
         case Outcome::Cancelled:
             return;
         }
-        finishFile(item);
+        finishFile(node);
     }
 }
 
@@ -706,18 +824,17 @@ void JobQueue::RunTrash(Job& job) {
 void JobQueue::RunDelete(Job& job) {
     SetState(job, JobState::Scanning);
     const CancellationToken token = job.cancel.Token();
+    const JobRequest& req = job.request;
 
-    struct Item {
-        Path path;
-        bool directory;
-    };
-    std::vector<Item> items;
-    std::set<Utf8> keep;   // thư mục không được xoá vì bên trong còn mục
+    // Cây nén như copy (ScanTree): mỗi mục là chỉ số cha + tên, không phải một Path đầy đủ.
+    ScanTree tree;
+    std::vector<uint8_t> keep;   // thư mục không được xoá vì bên trong còn mục (theo chỉ số nút)
 
-    for (const Path& top : job.request.sources) {
+    for (size_t top = 0; top < req.sources.size(); ++top) {
         if (job.cancel.IsCancelled()) return;
-        SetCurrentFile(job, top);
-        auto st = fs_.Stat(top);
+        const Path& topPath = req.sources[top];
+        SetCurrentFile(job, topPath);
+        auto st = fs_.Stat(topPath);
         if (!st) {
             RecordError(job, st.Error());
             ++job.filesFailed;
@@ -725,59 +842,65 @@ void JobQueue::RunDelete(Job& job) {
         }
         // Liên kết (symlink / junction) tới thư mục: chỉ xoá liên kết, không đi vào bên trong.
         const bool isDir = (st->flags & EntryFlag_Directory) && !(st->flags & EntryFlag_Symlink);
-        items.push_back(Item{top, isDir});
+        const uint32_t root =
+            tree.Add(ScanNode::kNoParent, {}, isDir ? ScanNode::Directory : ScanNode::File, top, 0);
+        keep.push_back(0);
         ++job.filesTotal;
         if (!isDir) continue;
 
-        std::vector<Path> stack{top};
+        std::vector<uint32_t> stack{root};
         while (!stack.empty()) {
-            const Path dir = std::move(stack.back());
+            const uint32_t dir = stack.back();
             stack.pop_back();
-            auto listing = fs_.Enumerate(dir, token);
+            auto listing = fs_.Enumerate(tree.SourceOf(dir, req), token);
             if (!listing) {
                 if (job.cancel.IsCancelled()) return;
                 RecordError(job, listing.Error());
                 ++job.filesFailed;
-                keep.insert(dir.Str());
+                keep[dir] = 1;
                 continue;
             }
             const DirectorySnapshot& snap = listing.Value();
             for (const FileEntry& e : snap.entries) {
-                Path child = dir.Join(snap.Name(e));
                 const bool childDir = e.IsDirectory() && !(e.flags & EntryFlag_Symlink);
+                const uint32_t child = tree.Add(dir, snap.Name(e), childDir ? ScanNode::Directory : ScanNode::File,
+                                                top, 0);
+                keep.push_back(0);
                 if (childDir) stack.push_back(child);
-                items.push_back(Item{std::move(child), childDir});
                 ++job.filesTotal;
             }
         }
     }
 
     SetState(job, JobState::Running);
-    auto keepParent = [&](const Path& p) {
-        if (auto parent = p.Parent()) keep.insert(parent->Str());
+    auto keepParent = [&](uint32_t i) {
+        if (tree.nodes[i].parent != ScanNode::kNoParent) keep[tree.nodes[i].parent] = 1;
     };
+    ScanTree::PathCache cache;
     // Thứ tự ngược với lúc liệt kê: mọi mục con đứng trước thư mục chứa nó.
-    for (auto it = items.rbegin(); it != items.rend(); ++it) {
+    for (uint32_t i = static_cast<uint32_t>(tree.nodes.size()); i-- > 0;) {
         if (job.cancel.IsCancelled()) return;
         WaitIfPaused(job);
         if (job.cancel.IsCancelled()) return;
-        const Item& item = *it;
-        if (item.directory && keep.count(item.path.Str())) {   // lý do đã được báo ở mục con
-            keepParent(item.path);
+        const ScanNode& node = tree.nodes[i];
+        if (node.kind == ScanNode::Directory && keep[i]) {   // lý do đã được báo ở mục con
+            keepParent(i);
             ++job.filesDone;
             continue;
         }
-        SetCurrentFile(job, item.path);
-        Path unused = item.path;
-        const Outcome o = Attempt(job, item.path, unused, false,
-                                  [&](const Path&, bool) { return fs_.Delete(item.path, token); });
+        Path path, unused;
+        tree.PathsOf(i, req, cache, path, unused);
+        SetCurrentFile(job, path);
+        Path target = path;
+        const Outcome o = Attempt(job, path, target, false,
+                                  [&](const Path&, bool) { return fs_.Delete(path, token); });
         if (o == Outcome::Cancelled) return;
         if (o == Outcome::Skipped) {
             ++job.filesSkipped;
-            keepParent(item.path);
+            keepParent(i);
         } else if (o == Outcome::Failed) {
             ++job.filesFailed;
-            keepParent(item.path);
+            keepParent(i);
         }
         ++job.filesDone;
     }

@@ -718,3 +718,89 @@ TEST(Job_RunNowBypassesLaneLock) {
     CHECK(overlapped);
     CHECK(t.fs.SizeOf("/dst/big2") == 400u);
 }
+
+// ----- Cây quét nén, thu hồi luồng -----
+
+TEST(Job_DeepTreeCopy) {
+    JobFixture f;
+    Utf8 dir = "/deep";
+    f.fs.AddDir(dir);
+    for (int level = 0; level < 10; ++level) {
+        for (int k = 0; k < 3; ++k) f.fs.AddFile(dir + "/f" + std::to_string(k) + ".txt", 1 + level);
+        f.fs.AddDir(dir + "/side" + std::to_string(level));
+        f.fs.AddFile(dir + "/side" + std::to_string(level) + "/s.txt", 2);
+        dir += "/d" + std::to_string(level);
+        f.fs.AddDir(dir);
+    }
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/deep"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    auto p = f.Get(id);
+    CHECK(p->state == JobState::Completed);
+    CHECK(p->filesTotal == 40);   // 10 cấp × (3 file + 1 file trong side)
+    CHECK(f.fs.SizeOf("/dst/deep/d0/d1/d2/d3/d4/d5/d6/d7/d8/f2.txt") == 10u);
+    CHECK(f.fs.SizeOf("/dst/deep/d0/d1/side2/s.txt") == 2u);
+    CHECK(f.fs.Exists("/dst/deep/d0/d1/d2/d3/d4/d5/d6/d7/d8/d9"));
+}
+
+TEST(Job_SkippedDirSkipsDescendantsOnly) {
+    JobFixture f;
+    f.fs.AddDir("/src/a");
+    f.fs.AddFile("/src/a/x.txt", 1);
+    f.fs.AddDir("/src/ab");   // cùng tiền tố tên với "a" — không được bỏ qua nhầm
+    f.fs.AddFile("/src/ab/y.txt", 1);
+    f.fs.FailOp("/dst/src/a", FsErrorCode::AccessDenied);   // MakeDirectory của đích /dst/src/a lỗi
+    f.AnswerWith({{ConflictAction::Skip, false}});
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src"}, "/dst"));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(!f.fs.Exists("/dst/src/a/x.txt"));
+    CHECK(f.fs.SizeOf("/dst/src/ab/y.txt") == 1u);
+    CHECK(f.fs.SizeOf("/dst/src/sub/b.txt") == 200u);
+    auto p = f.Get(id);
+    CHECK(p->filesSkipped == 1);
+}
+
+TEST(Job_DeleteTreeStillChildrenFirst) {
+    JobFixture f;
+    const JobId id = f.jobs->Submit(JobFixture::Request(JobType::Delete, {"/src"}));
+    REQUIRE(f.WaitFinished(id));
+    CHECK(f.State(id) == JobState::Completed);
+    const auto d = f.fs.Deleted();
+    REQUIRE(!d.empty());
+    CHECK(d.back() == "/src");   // thư mục gốc xoá sau cùng
+    CHECK(!f.fs.Exists("/src"));
+}
+
+TEST(Job_IdleLaneExitsAndRestarts) {
+    FakeFileSystem fs;
+    fs.AddDir("/src");
+    fs.AddFile("/src/a.txt", 10);
+    fs.AddDir("/dst");
+    QueueAppHost host;
+    JobQueue jobs(fs, host, nullptr, 50ms);
+    auto finished = [&](JobId id) {
+        return host.PumpUntil([&] {
+            for (auto& p : jobs.Snapshot())
+                if (p.id == id) return IsFinished(p.state);
+            return false;
+        });
+    };
+    const JobId j1 = jobs.Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/dst"));
+    REQUIRE(finished(j1));
+    REQUIRE(host.PumpUntil([&] { jobs.ClearFinished(); return jobs.WorkerThreadCount() == 0; }, 2000ms));
+    const JobId j2 = jobs.Submit(JobFixture::Request(JobType::Copy, {"/src/a.txt"}, "/src"));   // tạo lane mới
+    REQUIRE(finished(j2));
+    CHECK(fs.SizeOf("/src/a (2).txt") == 10u);
+}
+
+TEST(Job_RunNowThreadsAreReaped) {
+    JobFixture f;
+    f.fs.AddFile("/src/big1", 50);
+    f.fs.SetCopySpeed(10, 2ms);
+    const JobId j = f.jobs->Submit(JobFixture::Request(JobType::Copy, {"/src/big1"}, "/dst"));
+    f.jobs->RunNow(j);
+    REQUIRE(f.WaitFinished(j));
+    const size_t before = f.jobs->WorkerThreadCount();
+    REQUIRE(f.host.PumpUntil([&] { f.jobs->ClearFinished(); return f.jobs->WorkerThreadCount() < before || before <= 1; }));
+    f.jobs->ClearFinished();
+    CHECK(f.jobs->WorkerThreadCount() <= 1);   // còn tối đa lane (nếu job được định tuyến trước RunNow)
+}
