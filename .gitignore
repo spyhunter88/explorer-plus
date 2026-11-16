@@ -26,3 +26,16 @@ vcpkg_installed/
 
 # Gói phát hành (tools/package.ps1)
 dist/
+
+# File tạm / hệ điều hành
+*.tmp
+*.temp
+*.log
+*.bak
+*~
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Cài đặt cục bộ của Claude Code
+.claude/settings.local.json
