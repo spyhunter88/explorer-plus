@@ -9,6 +9,8 @@
 namespace {
 
 constexpr const wchar_t* kClassName = L"ExplorerPlus.CompactMenu";
+constexpr UINT_PTR kSubmenuTimer = 1;
+constexpr UINT     kSubmenuDelayMs = 250;   // rê chuột lên mục có menu con: chờ một nhịp như menu Windows
 constexpr float kPad = 4;
 constexpr float kIconBtnW = 40, kIconBtnH = 36, kIconGap = 2;
 constexpr float kItemH = 32;
@@ -21,6 +23,11 @@ D2D1_COLOR_F MenuSeparator(const Theme& t) { return t.dark ? Rgb(0x3F3F3F) : Rgb
 D2D1_COLOR_F Disabled(const Theme& t) { return t.dark ? Rgb(0xFFFFFF, 0.3f) : Rgb(0x000000, 0.3f); }
 
 bool Contains(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+
+bool PointInWindow(HWND hwnd, POINT screen) {
+    RECT r;
+    return hwnd && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &r) && PtInRect(&r, screen);
+}
 
 } // namespace
 
@@ -93,6 +100,7 @@ void CompactMenu::Layout() {
         float need = 44 + renderer_.MeasureText(it.text, it.bold ? TextStyle::Bold : TextStyle::Normal) + 20;
         if (!it.shortcut.empty()) need += 32 + renderer_.MeasureText(it.shortcut, TextStyle::Normal);
         if (it.closeId) need += 32;
+        if (!it.submenu.empty()) need += 24;   // chỗ cho mũi tên ›
         w = std::max(w, need + 2 * kPad);
         slots_.push_back({false, i, D2D1::RectF(kPad, y, 0, y + kItemH)});
         y += kItemH;
@@ -121,7 +129,9 @@ void CompactMenu::Paint() {
         const CompactMenuItem& it = slot.icon ? iconRow_[slot.index] : items_[slot.index];
         const D2D1_RECT_F r = shifted(slot.rect);
         if (r.bottom < 0 || r.top > viewH_ + kSepH) continue;
-        if (static_cast<int>(s) == hot_ && it.enabled) renderer_.FillRounded(r, 4, hover);
+        // Mục đang mở menu con vẫn sáng dù chuột đã sang menu con.
+        if ((static_cast<int>(s) == hot_ || static_cast<int>(s) == submenuSlot_) && it.enabled)
+            renderer_.FillRounded(r, 4, hover);
         if (it.checked) {
             const float mid = (r.top + r.bottom) / 2;
             renderer_.FillRounded(D2D1::RectF(r.left + 1, mid - 8, r.left + 4, mid + 8), 1.5f, theme_.accent);
@@ -137,6 +147,11 @@ void CompactMenu::Paint() {
         }
         if (it.glyph) renderer_.Text(it.glyph, D2D1::RectF(r.left + 6, r.top, r.left + 34, r.bottom), color, TextStyle::IconLarge);
         float textRight = r.right - 12;
+        if (!it.submenu.empty()) {   // mũi tên › của mục có menu con
+            renderer_.Text(Glyph::ChevronRight, D2D1::RectF(textRight - 20, r.top, textRight, r.bottom), color,
+                           TextStyle::Icon);
+            textRight -= 24;
+        }
         if (it.closeId) {
             const D2D1_RECT_F c = shifted(slot.close);
             if (static_cast<int>(s) == hot_ && hotClose_) renderer_.FillRounded(c, 4, hover);
@@ -249,8 +264,53 @@ void CompactMenu::Activate(int slot) {
     const Slot& s = slots_[static_cast<size_t>(slot)];
     const CompactMenuItem& it = s.icon ? iconRow_[s.index] : items_[s.index];
     if (!it.enabled) return;
+    if (!it.submenu.empty()) {
+        OpenSubmenu(slot);
+        return;
+    }
     result_ = it.id;
     done_ = true;
+}
+
+bool CompactMenu::HasSubmenu(int slot) const {
+    if (slot < 0 || static_cast<size_t>(slot) >= slots_.size()) return false;
+    const Slot& s = slots_[static_cast<size_t>(slot)];
+    return !s.icon && !items_[s.index].submenu.empty() && items_[s.index].enabled;
+}
+
+// Menu con chạy vòng lặp modal riêng: nó giữ chuột (SetCapture) trong lúc mở, nên WM_CAPTURECHANGED của
+// menu này phải bỏ qua cửa sổ con. Trả về: chọn một lệnh → menu này cũng đóng và trả lệnh đó; Esc / ←  /
+// rê chuột về menu cha → chỉ menu con đóng; bấm ra ngoài cả hai → đóng cả menu này.
+void CompactMenu::OpenSubmenu(int slot) {
+    if (!HasSubmenu(slot)) return;
+    const Slot& s = slots_[static_cast<size_t>(slot)];
+    const std::vector<CompactMenuItem> items = items_[s.index].submenu;
+    if (!child_) child_ = std::make_unique<CompactMenu>();
+    child_->isSubmenu_ = true;
+    child_->parent_ = this;
+
+    KillTimer(hwnd_, kSubmenuTimer);
+    submenuSlot_ = slot;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    UpdateWindow(hwnd_);
+    // Mép phải của menu, ngang với mục (chồng 2 DIP để rê chuột sang không bị lọt ra ngoài).
+    POINT at{static_cast<LONG>((width_ - 2) * Scale()),
+             static_cast<LONG>((s.rect.top - kPad - scroll_) * Scale())};
+    ClientToScreen(hwnd_, &at);
+    const UINT cmd = child_->Show(owner_, at, {}, items, theme_, dpi_, 0);
+    submenuSlot_ = -1;
+    reopenBlock_ = slot;
+    if (cmd != 0) {
+        result_ = cmd;
+        done_ = true;
+        return;
+    }
+    if (child_->dismissAll_) {
+        done_ = true;
+        return;
+    }
+    SetCapture(hwnd_);   // menu con đã nhả chuột khi đóng
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void CompactMenu::CloseItem(int slot) {
@@ -319,7 +379,19 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
     case WM_MOUSEMOVE: {
+        if (!inside && isSubmenu_ && parent_) {   // rê chuột về menu cha: chỉ đóng menu con
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd_, &pt);
+            if (PointInWindow(parent_->hwnd_, pt)) {
+                done_ = true;
+                return 0;
+            }
+        }
         SetHot(inside ? SlotAt(x, y) : -1, false);
+        if (hot_ != reopenBlock_) reopenBlock_ = -1;
+        KillTimer(hwnd_, kSubmenuTimer);
+        if (hot_ >= 0 && hot_ != reopenBlock_ && HasSubmenu(hot_))
+            SetTimer(hwnd_, kSubmenuTimer, kSubmenuDelayMs, nullptr);
         const bool onClose = hot_ >= 0 && Contains(slots_[static_cast<size_t>(hot_)].close, x, y + scroll_);
         if (onClose != hotClose_) {
             hotClose_ = onClose;
@@ -327,11 +399,25 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_TIMER:
+        if (wp == kSubmenuTimer) {
+            KillTimer(hwnd_, kSubmenuTimer);
+            if (hot_ >= 0 && hot_ != reopenBlock_) OpenSubmenu(hot_);
+        }
+        return 0;
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-        if (!inside) done_ = true;   // bấm ra ngoài: đóng menu (lần bấm này bị nuốt, giống menu Win32)
-        else pressed_ = true;
+        if (!inside) {   // bấm ra ngoài: đóng menu (lần bấm này bị nuốt, giống menu Win32)
+            if (isSubmenu_ && parent_) {   // ra ngoài cả menu cha: đóng luôn menu cha
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(hwnd_, &pt);
+                dismissAll_ = !PointInWindow(parent_->hwnd_, pt);
+            }
+            done_ = true;
+        } else {
+            pressed_ = true;
+        }
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
@@ -348,9 +434,11 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         if (inside) CloseItem(SlotAt(x, y));   // chuột giữa: đóng (như trên thanh tab)
         pressed_ = false;
         return 0;
-    case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(lp) != hwnd_) done_ = true;   // Alt+Tab, cửa sổ khác lấy chuột
+    case WM_CAPTURECHANGED: {   // Alt+Tab, cửa sổ khác lấy chuột — nhưng menu con của chính mình thì không
+        const HWND to = reinterpret_cast<HWND>(lp);
+        if (to != hwnd_ && !(child_ && to == child_->hwnd_)) done_ = true;
         return 0;
+    }
     default:
         return DefWindowProcW(hwnd_, msg, wp, lp);
     }
@@ -379,6 +467,9 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
     done_ = false;
     pressed_ = false;
     result_ = 0;
+    dismissAll_ = false;
+    submenuSlot_ = -1;
+    reopenBlock_ = -1;
     renderer_.SetDpi(static_cast<float>(dpi));
     const BOOL dark = theme.dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE: viền DWM theo chế độ tối */, &dark, sizeof(dark));
@@ -412,7 +503,10 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
             const bool shift = GetKeyState(VK_SHIFT) < 0;
             switch (msg.wParam) {
             case VK_ESCAPE:
+                done_ = true;   // menu con: chỉ đóng nó, về menu cha
+                break;
             case VK_MENU:
+                dismissAll_ = true;
                 done_ = true;
                 break;
             case VK_F10:
@@ -433,8 +527,14 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
                 EnsureHotVisible();
                 break;
             case VK_DELETE: CloseItem(hot_); break;
-            case VK_LEFT: MoveHot(-1, true); break;
-            case VK_RIGHT: MoveHot(1, true); break;
+            case VK_LEFT:
+                if (isSubmenu_) done_ = true;   // về menu cha
+                else MoveHot(-1, true);
+                break;
+            case VK_RIGHT:
+                if (HasSubmenu(hot_)) OpenSubmenu(hot_);
+                else MoveHot(1, true);
+                break;
             case VK_RETURN:
             case VK_SPACE: Activate(hot_); break;
             default: break;
@@ -457,6 +557,7 @@ UINT CompactMenu::Show(HWND owner, POINT screen, const std::vector<CompactMenuIt
         if (!done_ && GetCapture() != hwnd_) done_ = true;
     }
 
+    KillTimer(hwnd_, kSubmenuTimer);
     if (GetCapture() == hwnd_) ReleaseCapture();
     onClose_ = nullptr;
     hot_ = -1;

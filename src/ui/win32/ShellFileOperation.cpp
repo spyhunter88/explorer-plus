@@ -6,7 +6,9 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <string>
 
+#include "ShellIntegration.h"
 #include "win32/Win32Util.h"
 
 using Microsoft::WRL::ComPtr;
@@ -79,14 +81,14 @@ void ShellFileOperations::JoinFinished() {
     }
 }
 
-void ShellFileOperations::Start(JobType type, std::vector<Path> sources, Path targetDir) {
+void ShellFileOperations::Launch(std::function<void()> work) {
     JoinFinished();
     ++active_;
     std::lock_guard lock(mutex_);
-    threads_.emplace_back([this, type, sources = std::move(sources), targetDir = std::move(targetDir)] {
+    threads_.emplace_back([this, work = std::move(work)] {
         // IFileOperation cần STA.
         const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        Run(type, sources, targetDir);
+        work();
         if (SUCCEEDED(init)) CoUninitialize();
         {
             std::lock_guard lock2(mutex_);
@@ -94,5 +96,20 @@ void ShellFileOperations::Start(JobType type, std::vector<Path> sources, Path ta
         }
         --active_;
         PostMessageW(notify_, doneMessage_, 0, 0);
+    });
+}
+
+void ShellFileOperations::Start(JobType type, std::vector<Path> sources, Path targetDir) {
+    Launch([type, sources = std::move(sources), targetDir = std::move(targetDir)] {
+        Run(type, sources, targetDir);
+    });
+}
+
+void ShellFileOperations::StartExtract(Path archive, Path destDir) {
+    Launch([archive = std::move(archive), destDir = std::move(destDir)] {
+        std::wstring error;
+        if (ExtractArchive(archive, destDir, error)) return;
+        const std::wstring text = L"Couldn't extract \"" + win32::ToShellPath(archive) + L"\".\n\n" + error;
+        MessageBoxW(nullptr, text.c_str(), L"ExplorerPlus", MB_OK | MB_ICONERROR);
     });
 }

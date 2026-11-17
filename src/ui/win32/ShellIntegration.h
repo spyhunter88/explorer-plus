@@ -18,6 +18,7 @@ struct AppMenuItem {
     UINT         id = 0;
     std::wstring text;
     UINT         flags = 0;   // MF_CHECKED, MF_GRAYED, MF_DEFAULT...
+    std::vector<AppMenuItem> submenu;   // khác rỗng: mục mở menu con (id của chính nó không được dùng)
 };
 constexpr UINT kAppMenuFirst = 0x8000;   // lệnh Shell dùng 1..0x7FFF
 
@@ -41,6 +42,14 @@ bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* v
 // Nén các mục (cùng thư mục cha) thành file .zip cạnh chúng, bằng engine zip của Windows — như
 // "Send to → Compressed (zipped) folder": Windows đặt tên theo mục đầu tiên, tự hiện tiến trình, chạy nền.
 bool CompressToZip(HWND hwnd, const std::vector<Path>& items);
+
+// Giải nén `archive` vào `destDir` bằng chính Shell: mở file nén như một thư mục ảo (zipfldr cho .zip,
+// cabview cho .cab, Windows 11 còn .7z / .rar / .tar…) rồi copy toàn bộ nội dung bằng IFileOperation —
+// tiến trình, trùng tên, xin quyền quản trị đều là hộp thoại của Windows. Tạo `destDir` nếu chưa có.
+// CHẶN tới khi xong: chỉ gọi từ luồng STA nền (ShellFileOperations::StartExtract).
+// false + `error` (câu thông báo cho người dùng): Shell không mở được file nén, không tạo được thư mục đích,
+// hoặc thao tác thất bại.
+bool ExtractArchive(const Path& archive, const Path& destDir, std::wstring& error);
 
 // Window proc gọi hàm này trước tiên; trả true nếu thông điệp thuộc về menu Shell đang mở
 // (submenu "Gửi tới", "Mở bằng"... cần IContextMenu2/3).

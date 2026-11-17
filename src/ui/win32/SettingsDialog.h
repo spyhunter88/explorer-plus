@@ -57,8 +57,8 @@ inline constexpr uint32_t kJumpDefault = kJumpPinned | kJumpWorkspaces | kJumpSh
 // chưa có), nên lệnh mới hiện sẵn với người dùng cũ.
 inline constexpr uint32_t kMenuNewTab = 1u << 0, kMenuOtherPane = 1u << 1, kMenuPinQuick = 1u << 2,
                           kMenuPinSidebar = 1u << 3, kMenuJumpList = 1u << 4, kMenuCopyPath = 1u << 5,
-                          kMenuTerminal = 1u << 6, kMenuCompress = 1u << 7;
-inline constexpr int      kMenuItemCount = 8;   // số bit có công tắc trong Cài đặt (theo thứ tự trên)
+                          kMenuTerminal = 1u << 6, kMenuCompress = 1u << 7, kMenuExtract = 1u << 8;
+inline constexpr int      kMenuItemCount = 9;   // số bit có công tắc trong Cài đặt (theo thứ tự trên)
 inline constexpr uint32_t kMenuDefault = 0xFFFFFFFFu;
 
 // Một workspace trong trang Cài đặt (sửa thứ tự, bật/tắt, xoá; tab không đổi ở đây).

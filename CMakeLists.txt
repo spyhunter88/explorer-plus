@@ -46,6 +46,7 @@ set(CORE_HEADERS
     src/core/FileSearch.h
     src/core/Selection.h
     src/core/FileNames.h
+    src/core/Archive.h
     src/core/DropPolicy.h
     src/core/RecentFilter.h
     src/core/AppController.h
@@ -77,6 +78,7 @@ set(CORE_SOURCES
     src/core/FileSearch.cpp
     src/core/Selection.cpp
     src/core/FileNames.cpp
+    src/core/Archive.cpp
     src/core/DropPolicy.cpp
     src/core/RecentFilter.cpp
     src/core/AppController.cpp
@@ -116,6 +118,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/FileSearchTest.cpp
         tests/core/SelectionTest.cpp
         tests/core/FileNamesDropTest.cpp
+        tests/core/ArchiveTest.cpp
         tests/core/PersistTest.cpp
         tests/core/AppControllerTest.cpp
     )

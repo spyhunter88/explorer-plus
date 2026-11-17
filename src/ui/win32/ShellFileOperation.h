@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -26,9 +27,15 @@ public:
     ShellFileOperations& operator=(const ShellFileOperations&) = delete;
 
     void   Start(JobType type, std::vector<Path> sources, Path targetDir);
+    // Giải nén `archive` vào `destDir` (tạo nếu chưa có) bằng Shell — xem ExtractArchive trong
+    // ShellIntegration.h. Luôn đi qua đây (JobQueue riêng của app không đọc được file nén), kể cả khi
+    // Cài đặt đang dùng hộp thoại riêng. Thất bại → báo lỗi bằng MessageBox từ luồng nền, như các hộp
+    // thoại của IFileOperation (không có cửa sổ chủ).
+    void   StartExtract(Path archive, Path destDir);
     size_t Active() const { return active_.load(); }
 
 private:
+    void Launch(std::function<void()> work);   // chạy `work` trên một luồng STA riêng, đếm vào Active()
     void JoinFinished();
 
     HWND                     notify_;

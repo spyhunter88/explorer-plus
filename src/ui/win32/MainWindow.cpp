@@ -16,6 +16,7 @@
 #include "ConflictDialog.h"
 #include "DragDrop.h"
 #include "Format.h"
+#include "Archive.h"
 #include "DropPolicy.h"
 #include "FileNames.h"
 #include "JumpList.h"
@@ -772,9 +773,12 @@ std::wstring MainWindow::FolderLabel(const Path& path) const {
 
 std::wstring MainWindow::DisplayName(std::string_view name, bool isDirectory) const {
     std::wstring w = win32::Widen(name);
-    if (showExtensions_ || isDirectory) return w;
+    if (isDirectory) return w;
     const size_t dot = w.rfind(L'.');
-    return dot == std::wstring::npos || dot == 0 ? w : w.substr(0, dot);
+    if (dot == std::wstring::npos || dot == 0) return w;
+    // Shortcut (.lnk): Explorer luôn ẩn đuôi, kể cả khi đang bật "File name extensions".
+    const bool shortcut = _wcsicmp(w.c_str() + dot, L".lnk") == 0;
+    return (showExtensions_ && !shortcut) ? w : w.substr(0, dot);
 }
 
 // ---------------------------------------------------------------------------
@@ -3411,7 +3415,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     enum : UINT {
         kCut = 1, kCopy, kRename, kShare, kDelete,
         kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kJumpList, kCopyPath, kTerminal,
-        kCompress, kEject, kRemoveRecent, kProperties, kMore
+        kCompress, kExtract, kExtractTo, kExtractHere, kEject, kRemoveRecent, kProperties, kMore
     };
     const bool inList = !s.sidebarIndex;
     const Path first = s.paths[0];
@@ -3470,6 +3474,12 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     if (!s.thisPc && MenuOn(kMenuCopyPath)) addExtra(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C");
     if (folder && MenuOn(kMenuTerminal)) addExtra(kTerminal, L"Open in Terminal", Glyph::Terminal);
     if (fileItems && MenuOn(kMenuCompress)) addExtra(kCompress, L"Compress to ZIP file", Glyph::Zip);
+    // Một file nén: "Extract" với menu con (thư mục con theo tên file / ngay tại đây).
+    if (fileItems && s.allFiles && s.paths.size() == 1 && IsArchiveName(first.FileName()) && MenuOn(kMenuExtract)) {
+        addExtra(kExtract, L"Extract", Glyph::Extract);
+        items.back().submenu = {{kExtractTo, ExtractToLabel(first), Glyph::NewFolder},
+                                {kExtractHere, L"Extract here", Glyph::FolderOpen}};
+    }
     if (removable) addExtra(kEject, L"Eject", nullptr);
     if (s.recent) addExtra(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
     add(kProperties, L"Properties", Glyph::Info, L"Alt+Enter", true);
@@ -3553,6 +3563,8 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         if (!CompressToZip(hwnd_, s.paths))
             ShowError(L"Couldn't create the ZIP file", L"Windows' built-in ZIP support isn't available here.");
         break;
+    case kExtractTo: ExtractArchiveTo(first, true); break;
+    case kExtractHere: ExtractArchiveTo(first, false); break;
     case kEject:
         shellVerb(L"eject", L"Eject");
         ReloadPlaces();
@@ -3567,6 +3579,35 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
     return false;
+}
+
+// Nhãn lệnh giải nén vào thư mục con, như Explorer: Extract to "photos\".
+std::wstring MainWindow::ExtractToLabel(const Path& archive) const {
+    return L"Extract to \"" + win32::Widen(ArchiveStem(archive.FileName())) + L"\\\"";
+}
+
+// Mục "Extract" (có menu con) cho menu Explorer đầy đủ và menu sidebar.
+AppMenuItem MainWindow::ArchiveMenuItem(UINT toFolderId, UINT hereId, const Path& archive) const {
+    AppMenuItem extract;
+    extract.text = L"Extract";
+    extract.submenu = {{toFolderId, MenuText(ExtractToLabel(archive))}, {hereId, L"Extract here"}};
+    return extract;
+}
+
+// Giải nén bằng Shell trên luồng nền (hộp thoại tiến độ / trùng tên của Windows).
+// subfolder: thư mục con cạnh file nén, tên = tên file bỏ đuôi; ngược lại: ngay thư mục đang chứa file nén.
+void MainWindow::ExtractArchiveTo(const Path& archive, bool subfolder) {
+    const std::optional<Path> parent = archive.Parent();
+    if (!parent || !shellOps_) return;
+    Path dest = *parent;
+    if (subfolder) {
+        const Utf8 name(ArchiveStem(archive.FileName()));
+        dest = parent->Join(name);
+        // Thư mục mới được tạo ngay, trước khi copy: chọn nó khi nó hiện ra trong danh sách.
+        if (const TabState* tab = ActiveTab()) ExpectSelection(tab->id, name, *parent);
+    }
+    shellOps_->StartExtract(archive, dest);
+    UpdateShutdownBlock();
 }
 
 // Windows Terminal nếu có, ngược lại PowerShell — mở tại thư mục `dir`.
@@ -3585,15 +3626,17 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
     if (!tab || !tab->view.snapshot) return;
     const auto paths = SelectedPaths(*tab);
     if (paths.empty()) return;
-    // Một thư mục (hoặc ổ đĩa trong This PC): thêm lệnh của app lên đầu menu Explorer.
-    bool singleDir = false;
+    // Một thư mục (hoặc ổ đĩa trong This PC), hay một file: thêm lệnh của app lên đầu menu Explorer.
+    bool singleDir = false, singleFile = false;
     if (paths.size() == 1) {
         const auto& sel = tab->selection.entries;
         const std::optional<uint32_t> entry = sel.size() == 1 ? std::optional<uint32_t>(sel[0]) : tab->selection.focus;
-        singleDir = entry && *entry < tab->view.snapshot->entries.size() &&
-                    tab->view.snapshot->entries[*entry].IsDirectory();
+        if (entry && *entry < tab->view.snapshot->entries.size()) {
+            singleDir = tab->view.snapshot->entries[*entry].IsDirectory();
+            singleFile = !singleDir;
+        }
     }
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin, kJump, kTerminal };
+    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kPin, kJump, kTerminal, kExtractTo, kExtractHere };
     std::vector<AppMenuItem> top;
     const bool pinned = singleDir && std::find(pinned_.begin(), pinned_.end(), paths[0]) != pinned_.end();
     if (singleDir) {
@@ -3605,6 +3648,8 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
             top.push_back({kJump, IsJumpShortcut(paths[0]) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
         if (MenuOn(kMenuTerminal)) top.push_back({kTerminal, L"Open in Terminal"});
     }
+    if (singleFile && IsArchiveName(paths[0].FileName()) && MenuOn(kMenuExtract))
+        top.push_back(ArchiveMenuItem(kExtractTo, kExtractHere, paths[0]));
     const Path first = paths[0];
     const UINT cmd = ShowShellContextMenu(hwnd_, paths, screen, KeyDown(VK_SHIFT), [&](const std::wstring& verb) {
         if (_wcsicmp(verb.c_str(), L"rename") == 0) {
@@ -3628,6 +3673,8 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
     case kPin: pinned ? UnpinFolder(first) : PinFolder(first); break;
     case kJump: ToggleJumpShortcut(first); break;
     case kTerminal: OpenInTerminal(first); break;
+    case kExtractTo: ExtractArchiveTo(first, true); break;
+    case kExtractHere: ExtractArchiveTo(first, false); break;
     default: break;
     }
     ReloadPlaces();   // lệnh Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ...
@@ -3809,7 +3856,10 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     const SidebarItem item = sidebarItems_[index];
     if (item.path.Empty()) return;
     using Kind = SidebarItem::Kind;
-    enum : UINT { kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent, kJump, kTerminal };
+    enum : UINT {
+        kNewTab = kAppMenuFirst, kOtherPane, kParent, kPin, kUnpin, kRemoveRecent, kJump, kTerminal,
+        kExtractTo, kExtractHere
+    };
     const bool dir = item.directory;
     const bool pinned = std::find(pinned_.begin(), pinned_.end(), item.path) != pinned_.end();
     std::vector<AppMenuItem> top;
@@ -3820,6 +3870,8 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     if (dir && item.kind != Kind::ThisPc && MenuOn(kMenuJumpList))
         top.push_back({kJump, IsJumpShortcut(item.path) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
     if (dir && item.kind != Kind::ThisPc && MenuOn(kMenuTerminal)) top.push_back({kTerminal, L"Open in Terminal"});
+    if (!dir && IsArchiveName(item.path.FileName()) && MenuOn(kMenuExtract))
+        top.push_back(ArchiveMenuItem(kExtractTo, kExtractHere, item.path));
     if (item.kind == Kind::Recent && item.path.Parent()) top.push_back({kParent, L"Open containing folder"});
     if (item.kind == Kind::Pinned) top.push_back({kUnpin, L"Unpin from sidebar"});   // mục đã ghim: luôn gỡ được
     else if (dir && item.kind != Kind::ThisPc && item.kind != Kind::Drive && !pinned && MenuOn(kMenuPinSidebar))
@@ -3854,6 +3906,8 @@ void MainWindow::ShowClassicSidebarMenu(size_t index, POINT screen) {
     case kRemoveRecent: HideRecent(item.path); break;
     case kJump: ToggleJumpShortcut(item.path); break;
     case kTerminal: OpenInTerminal(item.path); break;
+    case kExtractTo: ExtractArchiveTo(item.path, true); break;
+    case kExtractHere: ExtractArchiveTo(item.path, false); break;
     default: break;
     }
     ReloadPlaces();   // Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ, đẩy USB ra...

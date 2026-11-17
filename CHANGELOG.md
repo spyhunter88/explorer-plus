@@ -6,6 +6,8 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- Menu chuột phải một file nén: **Extract** với menu con *Extract to "tên\\"* (thư mục con cạnh file nén, tên = tên file bỏ đuôi — `.tar.gz` / `.tgz` bỏ cả hai) và *Extract here* (ngay thư mục đang chứa). Giải nén bằng chính Windows: mở file nén như một thư mục rồi copy nội dung bằng `IFileOperation`, nên tiến trình / trùng tên / xin quyền quản trị đều là hộp thoại của Windows và chạy nền (`.zip`, `.cab` trên mọi bản Windows; `.7z`, `.rar`, `.tar.*` từ Windows 11 23H2 — dạng Windows không mở được thì báo lỗi rõ). Có ở menu gọn, menu Explorer đầy đủ và menu sidebar; tắt được ở Cài đặt → Menu.
+- Menu gọn có **menu con** (mũi tên › ở mép phải): mở bằng cách rê chuột, bấm, Enter hoặc →; Esc / ← / rê chuột về menu cha chỉ đóng menu con; bấm ra ngoài đóng cả hai.
 - Menu chuột phải (kiểu gọn): **Compress to ZIP file** — nén các mục đang chọn thành file .zip cạnh chúng bằng engine zip của Windows (như *Send to → Compressed (zipped) folder*): tên theo mục đầu tiên, Windows tự hiện tiến trình.
 - Đóng gói: `tools/package.ps1` build Release và tạo bản zip portable, cùng bộ cài Inno Setup (`tools/installer/ExplorerPlus.iss`) nếu có ISCC. Exe link CRT tĩnh (không cần VC++ Redistributable), có VERSIONINFO. Tham số `--unregister` gỡ mọi tích hợp Windows (dùng khi gỡ cài đặt).
 - Nút **"N ⌄"** cuối thanh tab: danh sách mọi tab của panel (tab đang mở có vạch nhấn, chữ mờ là thư mục cha), mỗi tab có nút ✕ (cũng: chuột giữa, Delete) — đóng mà menu vẫn mở; *Close all except current tab*, *Close all tabs*. Số màu nhấn = có tab đang bị ẩn vì thiếu chỗ.
@@ -15,6 +17,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Như Explorer: bấm vào phần trống của một hàng (ngoài icon + tên — ví dụ cột ngày, loại, kích thước) thì nhả chuột = chọn hàng đó, còn kéo = khung chọn; bấm vào icon / tên thì vẫn chọn ngay và kéo là kéo-thả file (Chi tiết, Danh sách, Biểu tượng nhỏ).
 
 ### Đổi
+- Shortcut (`.lnk`) luôn hiện tên không có đuôi trong danh sách, kể cả khi đang bật *File name extensions* — như Explorer. Các loại file khác vẫn theo công tắc đó.
 - Mở thư mục "ở tab mới" (chuột giữa, menu, tìm kiếm, dòng lệnh) mà đã có tab mở đúng thư mục đó → chuyển sang tab đó thay vì tạo tab trùng. Nút +, Ctrl+T, *Duplicate tab* vẫn luôn tạo tab mới.
 - Tiêu đề tab của ổ đĩa có cả nhãn ổ ("DATA (D:)"); tab mở lần đầu thất bại vẫn hiện tên thư mục thay vì "…".
 - Tab co lại tới ~112 DIP; hết chỗ thì chỉ hiện một đoạn tab liên tiếp chứa tab đang mở. Nút "N ⌄" nằm sát cụm nút 💾 / ◫ bên phải (panel trái khi có hai panel: cuối thanh tab của nó).

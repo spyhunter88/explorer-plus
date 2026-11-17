@@ -70,7 +70,8 @@ inline constexpr wchar_t More[] = L"\uE712";
 inline constexpr wchar_t FolderOpen[] = L"\uE838";
 inline constexpr wchar_t Cancel[] = L"\uE711";
 inline constexpr wchar_t Save[] = L"\uE74E";
-inline constexpr wchar_t Zip[] = L"\uE7B8";   // Package
+inline constexpr wchar_t Zip[] = L"\uE7B8";       // Package
+inline constexpr wchar_t Extract[] = L"\uE896";   // Download: lấy nội dung ra khỏi file nén
 inline constexpr wchar_t Workspace[] = L"\uE7C4";   // TaskView: nhi\u1EC1u c\u1EEDa s\u1ED5 ch\u1ED3ng nhau
 inline constexpr wchar_t JumpList[] = L"\uE8A7";    // OpenInNewWindow
 } // namespace Glyph

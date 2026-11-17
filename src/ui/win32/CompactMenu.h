@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct CompactMenuItem {
     bool           separatorBefore = false;
     bool           checked = false;    // vạch nhấn bên trái (ví dụ: tab đang mở trong danh sách tab)
     UINT           closeId = 0;        // khác 0: nút ✕ bên phải (chuột giữa / Delete cũng vậy), xem Show()
+    // Khác rỗng: mục mở menu con (mũi tên › bên phải; id của chính mục này không bao giờ được trả về).
+    // Mở bằng cách rê chuột, bấm, Enter hoặc →; Esc / ← / rê chuột về menu cha đóng menu con.
+    std::vector<CompactMenuItem> submenu;
 };
 
 class CompactMenu {
@@ -60,6 +64,9 @@ private:
     void SetHot(int slot, bool fromKeyboard);
     void MoveHot(int delta, bool horizontal);
     void Activate(int slot);
+    bool HasSubmenu(int slot) const;
+    // Mở menu con của `slot` (modal lồng nhau: cửa sổ riêng, vòng lặp riêng) và chờ nó đóng.
+    void OpenSubmenu(int slot);
     void CloseItem(int slot);
     void EnsureHotVisible();
     void ScrollBy(float dy);
@@ -83,6 +90,14 @@ private:
     float maxViewH_ = 0;
     bool  hotClose_ = false;         // chuột đang ở trên nút ✕ của mục hot_
     std::function<bool(UINT)> onClose_;
+    // Menu con: parent_ / child_ là cùng lớp này. `dismissAll_` = người dùng bấm ra ngoài cả cây menu
+    // (menu cha cũng phải đóng); `reopenBlock_` = mục vừa đóng menu con, chưa mở lại khi chuột còn ở đó.
+    CompactMenu*                 parent_ = nullptr;
+    std::unique_ptr<CompactMenu> child_;
+    bool  isSubmenu_ = false;
+    bool  dismissAll_ = false;
+    int   submenuSlot_ = -1;
+    int   reopenBlock_ = -1;
     int   hot_ = -1;
     bool  pressed_ = false;
     bool  done_ = false;

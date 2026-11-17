@@ -43,6 +43,7 @@
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "ShellFileOperation.h"
+#include "ShellIntegration.h"
 #include "TabManager.h"
 #include "Theme.h"
 #include "VirtualFS.h"
@@ -484,6 +485,11 @@ private:
     bool IsJumpShortcut(const Path& path) const;
     void ToggleJumpShortcut(const Path& path);   // thêm vào / bỏ khỏi danh sách riêng (My shortcuts)
     void OpenInTerminal(const Path& dir);
+    // Giải nén file nén bằng Shell (ShellFileOperations::StartExtract).
+    // subfolder: thư mục con theo tên file nén; false: ngay thư mục đang chứa nó.
+    void ExtractArchiveTo(const Path& archive, bool subfolder);
+    std::wstring ExtractToLabel(const Path& archive) const;   // Extract to "photos\"
+    AppMenuItem  ArchiveMenuItem(UINT toFolderId, UINT hereId, const Path& archive) const;
     void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
     void ShowViewMenu(POINT screen);
     void ShowHeaderMenu(PaneSide side, std::optional<int> column, POINT screen);

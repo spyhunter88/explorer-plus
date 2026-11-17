@@ -54,9 +54,26 @@ namespace {
 
 void AppendAppItems(HMENU menu, const std::vector<AppMenuItem>& items) {
     for (const AppMenuItem& it : items) {
-        if (it.text.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        else AppendMenuW(menu, MF_STRING | it.flags, it.id, it.text.c_str());
+        if (it.text.empty()) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        } else if (!it.submenu.empty()) {
+            HMENU sub = CreatePopupMenu();   // DestroyMenu của menu gốc huỷ cả menu con
+            AppendAppItems(sub, it.submenu);
+            AppendMenuW(menu, MF_POPUP | it.flags, reinterpret_cast<UINT_PTR>(sub), it.text.c_str());
+        } else {
+            AppendMenuW(menu, MF_STRING | it.flags, it.id, it.text.c_str());
+        }
     }
+}
+
+// Câu thông báo của Windows cho mã lỗi / HRESULT (rỗng → "Error <mã>").
+std::wstring SystemMessage(DWORD code) {
+    wchar_t* text = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                   code, 0, reinterpret_cast<LPWSTR>(&text), 0, nullptr);
+    std::wstring out = text ? std::wstring(text) : L"Error " + std::to_wstring(static_cast<unsigned long>(code));
+    if (text) LocalFree(text);
+    return out;
 }
 
 // Bỏ vạch ngăn thừa (đầu, cuối, hai vạch liền nhau) sau khi ghép menu app + Shell.
@@ -173,11 +190,7 @@ bool ShellRename(HWND hwnd, const Path& item, const std::wstring& newName, std::
     if (renamed) CoTaskMemFree(renamed);
     if (SUCCEEDED(hr)) return true;
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;   // người dùng bấm "No" ở UAC
-    wchar_t* text = nullptr;
-    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                   static_cast<DWORD>(hr), 0, reinterpret_cast<LPWSTR>(&text), 0, nullptr);
-    error = text ? std::wstring(text) : L"Error " + std::to_wstring(static_cast<unsigned long>(hr));
-    if (text) LocalFree(text);
+    error = SystemMessage(static_cast<DWORD>(hr));
     return false;
 }
 
@@ -270,6 +283,82 @@ bool CompressToZip(HWND hwnd, const std::vector<Path>& items) {
     }
     effect = DROPEFFECT_COPY;
     return SUCCEEDED(target->Drop(data.Get(), MK_LBUTTON, pt, &effect));
+}
+
+namespace {
+
+// Các mục con (pidl tương đối) của một thư mục Shell.
+struct ChildPidls {
+    std::vector<PITEMID_CHILD> items;
+    ~ChildPidls() {
+        for (auto p : items) CoTaskMemFree(p);
+    }
+};
+
+} // namespace
+
+bool ExtractArchive(const Path& archive, const Path& destDir, std::wstring& error) {
+    PidlList pidls;
+    if (!ParsePath(archive, pidls)) {
+        error = L"Windows couldn't find this file.";
+        return false;
+    }
+    // Bind file nén thành thư mục Shell: chỉ được nếu Windows có handler cho dạng nén đó.
+    ComPtr<IShellFolder> folder;
+    if (FAILED(SHBindToObject(nullptr, pidls.items[0], nullptr, IID_PPV_ARGS(&folder))) || !folder) {
+        error = L"Windows can't open this file as an archive. Install a tool for this format, or use "
+                L"\"Show more options\" for the full Windows menu.";
+        return false;
+    }
+    ComPtr<IEnumIDList> list;
+    if (FAILED(folder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN, &list)) ||
+        !list) {
+        error = L"Windows couldn't read the contents of this archive.";
+        return false;
+    }
+    ChildPidls children;
+    PITEMID_CHILD child = nullptr;
+    while (list->Next(1, &child, nullptr) == S_OK && child) children.items.push_back(child);
+    if (children.items.empty()) {
+        error = L"This archive is empty.";
+        return false;
+    }
+
+    const std::wstring dest = win32::ToShellPath(destDir);
+    const int made = SHCreateDirectoryExW(nullptr, dest.c_str(), nullptr);
+    if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS && made != ERROR_FILE_EXISTS) {
+        error = L"Couldn't create the destination folder: " + SystemMessage(static_cast<DWORD>(made));
+        return false;
+    }
+    ComPtr<IShellItem> destItem;
+    if (FAILED(SHCreateItemFromParsingName(dest.c_str(), nullptr, IID_PPV_ARGS(&destItem)))) {
+        error = L"Couldn't open the destination folder.";
+        return false;
+    }
+    std::vector<PCUITEMID_CHILD> readOnly(children.items.begin(), children.items.end());
+    ComPtr<IShellItemArray> items;
+    if (FAILED(SHCreateShellItemArray(pidls.items[0], folder.Get(), static_cast<UINT>(readOnly.size()),
+                                      readOnly.data(), items.GetAddressOf()))) {
+        error = L"Couldn't read the contents of this archive.";
+        return false;
+    }
+    ComPtr<IFileOperation> op;
+    if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op)))) {
+        error = L"Windows couldn't start the copy operation.";
+        return false;
+    }
+    // Không FOF_ALLOWUNDO: Explorer cũng không ghi bản hoàn tác cho giải nén (file mới, không có bản cũ).
+    op->SetOperationFlags(FOF_NOCONFIRMMKDIR);
+    if (FAILED(op->CopyItems(items.Get(), destItem.Get()))) {
+        error = L"Windows couldn't start the copy operation.";
+        return false;
+    }
+    const HRESULT hr = op->PerformOperations();
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        error = SystemMessage(static_cast<DWORD>(hr));
+        return false;
+    }
+    return true;
 }
 
 void ShowShellProperties(HWND hwnd, const Path& item) {

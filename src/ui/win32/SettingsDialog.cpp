@@ -82,7 +82,8 @@ constexpr int kPageCount = 7;
 // Nhãn các ô chọn của trang Menu, theo thứ tự bit kMenu* (SettingsDialog.h).
 constexpr const wchar_t* kMenuItemNames[kMenuItemCount] = {
     L"Open in new tab", L"Open in other pane", L"Pin to Quick access", L"Pin to sidebar",
-    L"Add to taskbar jump list", L"Copy as path", L"Open in Terminal", L"Compress to ZIP file"};
+    L"Add to taskbar jump list", L"Copy as path", L"Open in Terminal", L"Compress to ZIP file",
+    L"Extract (archives)"};
 int g_lastPage = 0;   // mở lại đúng trang lần trước (trong phiên)
 
 // Khoá chứa verb mặc định khi mở thư mục / ổ đĩa.
@@ -806,7 +807,7 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
         add(DialogTemplate::kButton, kCheck | (i == 0 ? WS_GROUP : 0), x, y, 140, 10,
             static_cast<WORD>(kIdMenuItemFirst + i), kMenuItemNames[i]);
     }
-    add(DialogTemplate::kStatic, kNote, L, 116, W, 34, 0xFFFF,
+    add(DialogTemplate::kStatic, kNote, L, static_cast<short>(52 + ((kMenuItemCount + 1) / 2) * 14 + 6), W, 34, 0xFFFF,
         L"Open, Cut, Copy, Rename, Delete, Properties and \"Show more options\" are always shown. "
         L"Unticking a command only hides it from the menu; its keyboard shortcut, if any, still works. "
         L"The menu style (compact or classic) is on the General tab.");
