@@ -34,6 +34,27 @@ SharedSettings UpdateSharedSettings(const Path& file, const SharedSettings& fall
     return s;
 }
 
+FolderPrefs LoadFolderPrefs(const Path& file, const PathKeyFn& key) {
+    std::string text;
+    if (!win32::ReadWholeFile(file, text)) return {};
+    return ParseFolderPrefs(text, key);
+}
+
+FolderPrefs UpdateFolderPrefs(const Path& file, const PathKeyFn& key,
+                              const std::function<void(FolderPrefs&)>& edit) {
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\ExplorerPlus.Folders");
+    const DWORD wait = mutex ? WaitForSingleObject(mutex, 2000) : WAIT_FAILED;
+    const bool locked = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+
+    FolderPrefs prefs = LoadFolderPrefs(file, key);
+    edit(prefs);
+    (void)win32::WriteFileAtomic(file, SerializeFolderPrefs(prefs));
+
+    if (locked) ReleaseMutex(mutex);
+    if (mutex) CloseHandle(mutex);
+    return prefs;
+}
+
 void BroadcastSettingsChanged(HWND self, const wchar_t* windowClass) {
     struct Ctx {
         HWND           self;

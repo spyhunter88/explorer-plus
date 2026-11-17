@@ -11,6 +11,7 @@
 
 #include <functional>
 
+#include "persist/FolderPrefs.h"
 #include "persist/SharedSettings.h"
 
 // false (và `out` giữ nguyên): file chưa tồn tại hoặc không đọc được.
@@ -22,6 +23,12 @@ void WriteSharedSettings(const Path& file, const SharedSettings& s);
 SharedSettings UpdateSharedSettings(const Path& file, const SharedSettings& fallback,
                                     const std::function<void(SharedSettings&)>& edit);
 
-// Báo mọi cửa sổ của app (trừ `self`) đọc lại settings.txt.
+// --- folders.txt — thiết lập theo từng thư mục (kiểu sắp xếp), cũng dùng chung mọi cửa sổ ---
+// Cùng cách làm như settings.txt: mỗi thay đổi đọc lại file → sửa → ghi, trong khoá liên tiến trình riêng.
+FolderPrefs LoadFolderPrefs(const Path& file, const PathKeyFn& key);
+FolderPrefs UpdateFolderPrefs(const Path& file, const PathKeyFn& key,
+                              const std::function<void(FolderPrefs&)>& edit);
+
+// Báo mọi cửa sổ của app (trừ `self`) đọc lại settings.txt (và folders.txt).
 extern const UINT kSettingsChangedMessage;
 void BroadcastSettingsChanged(HWND self, const wchar_t* windowClass);

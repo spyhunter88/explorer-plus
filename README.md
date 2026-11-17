@@ -8,7 +8,7 @@ Phiên bản hiện tại: **0.8.0** — xem [CHANGELOG.md](CHANGELOG.md). Trư�
 
 **Duyệt file**
 - Một hoặc hai panel (Ctrl+\\), mỗi panel nhiều tab; kéo tab sang panel kia, sang cửa sổ khác, hoặc thả ra ngoài để tách cửa sổ.
-- Bốn kiểu xem: Chi tiết, Danh sách, Biểu tượng nhỏ, Biểu tượng lớn (thumbnail ảnh / video / PDF); cột Name / Type / Size / Date modified.
+- Bốn kiểu xem: Chi tiết, Danh sách, Biểu tượng nhỏ, Biểu tượng lớn (thumbnail ảnh / video / PDF); cột Name / Type / Size / Date modified; kiểu sắp xếp nhớ riêng cho từng thư mục.
 - Ô địa chỉ chia đoạn kiểu Explorer, lịch sử Back / Forward (chuột phải để nhảy thẳng), trang *This PC*.
 - Panel xem trước (Alt+P): thumbnail lớn hoặc nội dung văn bản.
 - Tìm kiếm theo tên và nội dung (Ctrl+F).
@@ -27,7 +27,7 @@ Phiên bản hiện tại: **0.8.0** — xem [CHANGELOG.md](CHANGELOG.md). Trư�
 
 **Thao tác file**
 - Copy / di chuyển / xoá chạy nền theo hàng đợi từng ổ, có Pause / Cancel, hộp thoại trùng tên so sánh hai file; hoặc dùng hộp thoại của Windows.
-- Kéo-thả với Explorer và Desktop, clipboard dùng chung với Explorer, menu chuột phải gọn kiểu Windows 11 hoặc menu Explorer đầy đủ.
+- Kéo-thả với Explorer, Desktop và các nguồn giải nén khi thả (WinRAR, 7-Zip, đính kèm mail); clipboard dùng chung với Explorer (mục vừa cắt vẽ mờ), menu chuột phải gọn kiểu Windows 11 hoặc menu Explorer đầy đủ.
 
 **Tích hợp Windows** (chỉ ghi HKCU, không cần quyền quản trị)
 - Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định.
@@ -71,4 +71,4 @@ Exe link CRT tĩnh nên chỉ cần Windows 10 1703+ / Windows 11 x64, không c�
 - [Huong_Dan_Kien_Truc_Dual_Native.md](Huong_Dan_Kien_Truc_Dual_Native.md) — hướng dẫn cấu trúc thư mục và quy tắc cho AI.
 - [CHANGELOG.md](CHANGELOG.md) — lịch sử phiên bản.
 
-Dữ liệu người dùng: `%APPDATA%\ExplorerPlus\` (`session.txt`, `workspaces.txt`).
+Dữ liệu người dùng: `%APPDATA%\ExplorerPlus\` (`session.txt`, `settings.txt`, `folders.txt`, `workspaces.txt`).

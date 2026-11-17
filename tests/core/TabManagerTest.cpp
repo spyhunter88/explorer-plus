@@ -280,6 +280,39 @@ TEST(Tabs_SortChangedWhileLoading) {
     CHECK(f.Tab(id).currentPath.Str() == "/a");
 }
 
+// Kiểu sắp xếp riêng theo thư mục: TabManager hỏi UI mỗi khi tab đi tới thư mục khác, nhưng không hỏi lại
+// khi Refresh (xem TabManagerOptions::sortForFolder, persist/FolderPrefs.h).
+TEST(Tabs_SortPerFolder) {
+    SortSpec bySize;
+    bySize.column = SortColumn::Size;
+    bySize.descending = true;
+    std::vector<std::string> asked;
+    TabManagerOptions options;
+    options.sortForFolder = [&](const Path& dir) {
+        asked.push_back(dir.Str());
+        return dir.Str() == "/a" ? bySize : SortSpec{};
+    };
+    Fixture f(options);
+
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).sort == bySize);
+    CHECK(f.Rows(id) == (Rows_t{"Sub", "file10.txt", "file2.txt"}));
+
+    f.tabs->Refresh(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(asked == std::vector<std::string>{"/a"});   // Refresh không hỏi lại
+
+    f.tabs->Navigate(id, Path("/a/Sub"));
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).sort == SortSpec{});              // thư mục chưa có thiết lập riêng → mặc định
+
+    f.tabs->GoBack(id);
+    REQUIRE(f.WaitIdle(id));
+    CHECK(f.Tab(id).sort == bySize);                  // quay lại thì lấy lại sort của thư mục đó
+    CHECK(asked == (std::vector<std::string>{"/a", "/a/Sub", "/a"}));
+}
+
 TEST(Tabs_RefreshKeepsSelection) {
     Fixture f;
     const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));

@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -94,6 +95,9 @@ struct AppState {
 struct TabManagerOptions {
     // Snapshot có ít mục hơn ngưỡng này được sort ngay trên UI thread; lớn hơn thì sort trên worker.
     size_t asyncSortThreshold = 20000;
+    // Kiểu sắp xếp của một thư mục (thiết lập riêng từng thư mục — persist/FolderPrefs.h). Được gọi khi tab
+    // ĐI TỚI thư mục khác (không gọi lúc Refresh) và trả về sort sẽ dùng; chưa đặt thì tab giữ sort của mình.
+    std::function<SortSpec(const Path& dir)> sortForFolder;
 };
 
 class TabManager {

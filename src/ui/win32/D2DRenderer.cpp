@@ -240,8 +240,8 @@ void D2DRenderer::PopClip() {
     dc_->PopAxisAlignedClip();
 }
 
-void D2DRenderer::DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r) {
-    if (bitmap) dc_->DrawBitmap(bitmap, r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+void D2DRenderer::DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float opacity) {
+    if (bitmap) dc_->DrawBitmap(bitmap, r, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
 }
 
 ComPtr<IDWriteTextLayout> D2DRenderer::CreateTextLayout(std::wstring_view text, TextStyle style, float maxWidth) {

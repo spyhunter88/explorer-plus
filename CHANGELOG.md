@@ -6,6 +6,9 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- **Kiểu sắp xếp nhớ theo từng thư mục**: bấm tiêu đề cột là lưu cho riêng thư mục đó (file `folders.txt`, dùng chung mọi cửa sổ), lần sau mở lại đúng thứ tự ngay từ lần vẽ đầu; thư mục chưa đổi gì vẫn theo mặc định (Tên tăng, thư mục trước) như Explorer. Danh sách là cache 500 thư mục: thư mục được ghi nhận từ lần đầu mở, khi đầy thì giữ lại Quick access + thư mục đã ghim trước, rồi tới các thư mục hay dùng / dùng gần đây nhất.
+- Thả được file **kéo từ WinRAR, 7-Zip** (và đính kèm mail, ảnh từ trình duyệt) vào panel, tab, ô địa chỉ hay thư mục trong danh sách. Những nguồn này chỉ dựng nội dung lúc thả nên app không đọc được đường dẫn: app xác định thư mục nhận rồi giao cho `IDropTarget` của chính thư mục đó, tiến trình và xử lý trùng tên là của Windows (không đi qua hàng đợi job của app).
+- Mục vừa **Ctrl+X (cắt)** được vẽ mờ như File Explorer, kể cả khi cắt từ Explorer; Esc hoặc clipboard đổi thì hết mờ.
 - Menu chuột phải một file nén: **Extract** với menu con *Extract to "tên\\"* (thư mục con cạnh file nén, tên = tên file bỏ đuôi — `.tar.gz` / `.tgz` bỏ cả hai) và *Extract here* (ngay thư mục đang chứa). Giải nén bằng chính Windows: mở file nén như một thư mục rồi copy nội dung bằng `IFileOperation`, nên tiến trình / trùng tên / xin quyền quản trị đều là hộp thoại của Windows và chạy nền (`.zip`, `.cab` trên mọi bản Windows; `.7z`, `.rar`, `.tar.*` từ Windows 11 23H2 — dạng Windows không mở được thì báo lỗi rõ). Có ở menu gọn, menu Explorer đầy đủ và menu sidebar; tắt được ở Cài đặt → Menu.
 - Menu gọn có **menu con** (mũi tên › ở mép phải): mở bằng cách rê chuột, bấm, Enter hoặc →; Esc / ← / rê chuột về menu cha chỉ đóng menu con; bấm ra ngoài đóng cả hai.
 - Menu chuột phải (kiểu gọn): **Compress to ZIP file** — nén các mục đang chọn thành file .zip cạnh chúng bằng engine zip của Windows (như *Send to → Compressed (zipped) folder*): tên theo mục đầu tiên, Windows tự hiện tiến trình.
@@ -17,6 +20,8 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Như Explorer: bấm vào phần trống của một hàng (ngoài icon + tên — ví dụ cột ngày, loại, kích thước) thì nhả chuột = chọn hàng đó, còn kéo = khung chọn; bấm vào icon / tên thì vẫn chọn ngay và kéo là kéo-thả file (Chi tiết, Danh sách, Biểu tượng nhỏ).
 
 ### Đổi
+- Chế độ Chi tiết: khung chọn / hover của một hàng rộng đúng bằng cụm cột đang hiện, nên chữ ở cột cuối không còn dính mép phải của khung và khung phủ đúng phần bấm được của hàng.
+- Kiểu sắp xếp không còn theo tab: đi tới thư mục khác là lấy kiểu sắp xếp của thư mục đó (xem phần Thêm).
 - Shortcut (`.lnk`) luôn hiện tên không có đuôi trong danh sách, kể cả khi đang bật *File name extensions* — như Explorer. Các loại file khác vẫn theo công tắc đó.
 - Mở thư mục "ở tab mới" (chuột giữa, menu, tìm kiếm, dòng lệnh) mà đã có tab mở đúng thư mục đó → chuyển sang tab đó thay vì tạo tab trùng. Nút +, Ctrl+T, *Duplicate tab* vẫn luôn tạo tab mới.
 - Tiêu đề tab của ổ đĩa có cả nhãn ổ ("DATA (D:)"); tab mở lần đầu thất bại vẫn hiện tên thư mục thay vì "…".

@@ -18,8 +18,18 @@
 
 #include "model/Path.h"
 
-// Lấy danh sách đường dẫn từ data object (CF_HDROP). Rỗng nếu không phải file.
+// Lấy danh sách đường dẫn từ data object (CF_HDROP). Rỗng nếu không phải file, hoặc nếu nguồn chỉ dựng
+// CF_HDROP lúc thả (WinRAR, 7-Zip: giải nén ra thư mục tạm khi thả).
 std::vector<Path> PathsFromDataObject(IDataObject* data);
+
+// Data object có mang file hay không, kể cả khi chưa đọc được đường dẫn: CF_HDROP đã công bố nhưng chưa có dữ
+// liệu, file ảo (CFSTR_FILEDESCRIPTOR + CFSTR_FILECONTENTS — WinRAR, 7-Zip, đính kèm mail), hoặc danh sách
+// PIDL của Shell.
+bool DataObjectHasFiles(IDataObject* data);
+
+// IDropTarget của chính thư mục `dir` (Shell). Dùng cho các data object ở trên: Shell lấy nội dung, hiện tiến
+// trình và xử lý trùng tên y như khi thả vào cửa sổ Explorer. nullptr nếu không bind được.
+Microsoft::WRL::ComPtr<IDropTarget> FolderDropTarget(const Path& dir);
 
 // Kéo các mục (cùng thư mục cha) ra ngoài. Chặn tới khi thả (vòng lặp modal của OLE).
 // Shell tự lo drop source và ảnh kéo.
@@ -50,6 +60,10 @@ public:
         // Kéo tab (của cửa sổ này hoặc cửa sổ khác). Trả DROPEFFECT_MOVE nếu nhận / đã nhận.
         std::function<DWORD(POINTL pt, const TabDragInfo& tab)> overTab;
         std::function<DWORD(POINTL pt, const TabDragInfo& tab)> dropTab;
+        // Dữ liệu kiểu file nhưng chưa đọc được đường dẫn (DataObjectHasFiles): app chỉ cho biết thư mục sẽ
+        // nhận tại pt (nullopt = không nhận được ở đó), còn lại do IDropTarget của thư mục đó làm.
+        std::function<std::optional<Path>(POINTL pt)> shellOver;
+        std::function<std::optional<Path>(POINTL pt)> shellDrop;
     };
 
     // Đối tượng được tạo với số tham chiếu = 1; gọi Release() khi không dùng nữa.
@@ -70,7 +84,10 @@ public:
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect) override;
 
 private:
-    ~DropTarget() = default;
+    ~DropTarget();
+
+    DWORD Over(DWORD keys, POINTL pt, DWORD allowed);   // dùng chung cho DragEnter / DragOver
+    void  ReleaseShellTarget();                         // DragLeave (nếu đang trong phiên) rồi nhả
 
     std::atomic<ULONG> refs_{1};
     HWND               hwnd_;
@@ -79,4 +96,9 @@ private:
     std::vector<Path>  paths_;                           // đọc một lần ở DragEnter
     std::optional<TabDragInfo> tab_;                     // đang kéo một tab (thay cho file)
     DWORD              lastEffect_ = DROPEFFECT_NONE;   // hiệu ứng của lần DragOver gần nhất
+    // Đường đi qua Shell (data object không có đường dẫn đọc được).
+    Microsoft::WRL::ComPtr<IDataObject> shellData_;
+    Microsoft::WRL::ComPtr<IDropTarget> shellTarget_;
+    Path               shellDir_;
+    bool               shellEntered_ = false;
 };

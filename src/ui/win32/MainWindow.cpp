@@ -258,7 +258,11 @@ void MainWindow::OnCreated() {
     renderer_.Initialize(hwnd_, static_cast<float>(dpi_));
 
     host_.Attach(hwnd_);
-    app_ = std::make_unique<AppController>(fs_, watcher_, host_, &laneLock_);
+    // Mỗi tab lấy kiểu sắp xếp riêng của thư mục nó mở (folders.txt) — nạp trước khi tạo tab đầu tiên.
+    folderPrefs_ = LoadFolderPrefs(FolderPrefsFile(), FolderKeyFn());
+    AppControllerOptions appOptions;
+    appOptions.tabs.sortForFolder = [this](const Path& dir) { return SortForFolder(dir); };
+    app_ = std::make_unique<AppController>(fs_, watcher_, host_, &laneLock_, appOptions);
     tabs_ = &app_->Tabs();
     jobs_ = app_->Jobs();
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
@@ -343,11 +347,16 @@ void MainWindow::OnCreated() {
     };
     cb.overTab = [this](POINTL pt, const TabDragInfo& tab) { return OnTabDragOver(pt, tab); };
     cb.dropTab = [this](POINTL pt, const TabDragInfo& tab) { return OnTabDrop(pt, tab); };
+    cb.shellOver = [this](POINTL pt) { return ShellDropFolder(pt, false); };
+    cb.shellDrop = [this](POINTL pt) { return ShellDropFolder(pt, true); };
     dropTarget_ = new DropTarget(hwnd_, std::move(cb));
     if (FAILED(RegisterDragDrop(hwnd_, dropTarget_))) {
         dropTarget_->Release();
         dropTarget_ = nullptr;
     }
+    // Theo clipboard để vẽ mờ các mục bị cắt (ở app này hay ở Explorer).
+    clipboardListener_ = AddClipboardFormatListener(hwnd_) != FALSE;
+    ReadCutMarks();
     UpdateJumpListNow();   // Quick access về sau (ReloadPlaces) thì dựng lại lần nữa
 }
 
@@ -561,6 +570,79 @@ void MainWindow::ApplySettings(const SettingsValues& v) {
 }
 
 // ---------------------------------------------------------------------------
+// Thiết lập theo từng thư mục (folders.txt — persist/FolderPrefs.h)
+// ---------------------------------------------------------------------------
+
+Path MainWindow::FolderPrefsFile() const { return env_.UserDataDirectory().Join("folders.txt"); }
+
+PathKeyFn MainWindow::FolderKeyFn() const {
+    return [this](const Path& p) { return fs_.PathKey(p); };
+}
+
+// Quick access (gồm cả thư mục Explorer thấy là "hay dùng") và thư mục đã ghim: luôn giữ trong cache.
+std::vector<Utf8> MainWindow::KeptFolderKeys() const {
+    std::vector<Utf8> keys;
+    keys.reserve(places_.size() + pinned_.size());
+    for (const KnownPlace& p : places_)
+        if (p.directory && !p.path.Empty()) keys.push_back(fs_.PathKey(p.path));
+    for (const Path& p : pinned_)
+        if (!p.Empty()) keys.push_back(fs_.PathKey(p));
+    return keys;
+}
+
+// TabManager gọi khi một tab đi tới thư mục khác: ghi nhận lần mở và trả về kiểu sắp xếp của thư mục đó
+// (chưa có thiết lập riêng → mặc định, như Explorer).
+SortSpec MainWindow::SortForFolder(const Path& dir) {
+    if (dir.Empty() || win32::IsThisPc(dir)) return SortSpec{};
+    const Utf8 key = fs_.PathKey(dir);
+    folderPrefs_.NoteOpens(dir, key);
+    auto& delta = folderOpens_[key];
+    delta.first = dir;
+    if (delta.second < 0xFFFFFFFFu) ++delta.second;
+    return folderPrefs_.SortFor(key).value_or(SortSpec{});
+}
+
+// Số lần mở đang giữ trong bộ nhớ → cộng vào bản trên đĩa (cửa sổ khác cũng cộng phần của nó).
+void MainWindow::FlushFolderPrefs() {
+    if (folderOpens_.empty()) return;
+    const Path dir = env_.UserDataDirectory();
+    if (dir.Empty()) return;
+    (void)fs_.MakeDirectory(dir);
+    auto opens = std::move(folderOpens_);
+    folderOpens_.clear();
+    const auto keep = KeptFolderKeys();
+    folderPrefs_ = UpdateFolderPrefs(FolderPrefsFile(), FolderKeyFn(), [&](FolderPrefs& p) {
+        for (const auto& [key, entry] : opens) p.NoteOpens(entry.first, key, entry.second);
+        p.Prune(keep);
+    });
+}
+
+void MainWindow::StoreFolderSort(const Path& dir, const SortSpec& sort) {
+    if (dir.Empty() || win32::IsThisPc(dir)) return;
+    const Utf8 key = fs_.PathKey(dir);
+    folderPrefs_.SetSort(dir, key, sort);
+    const Path dataDir = env_.UserDataDirectory();
+    if (dataDir.Empty()) return;
+    (void)fs_.MakeDirectory(dataDir);
+    auto opens = std::move(folderOpens_);
+    folderOpens_.clear();
+    const auto keep = KeptFolderKeys();
+    folderPrefs_ = UpdateFolderPrefs(FolderPrefsFile(), FolderKeyFn(), [&](FolderPrefs& p) {
+        for (const auto& [k, entry] : opens) p.NoteOpens(entry.first, k, entry.second);
+        p.SetSort(dir, key, sort);
+        p.Prune(keep);
+    });
+    BroadcastSettingsChanged();
+}
+
+// Cửa sổ khác vừa ghi folders.txt: lấy bản mới, giữ lại số lần mở chưa ghi của cửa sổ này.
+void MainWindow::ReloadFolderPrefs() {
+    FolderPrefs latest = LoadFolderPrefs(FolderPrefsFile(), FolderKeyFn());
+    for (const auto& [key, entry] : folderOpens_) latest.NoteOpens(entry.first, key, entry.second);
+    folderPrefs_ = std::move(latest);
+}
+
+// ---------------------------------------------------------------------------
 // Cài đặt dùng chung (settings.txt — Settings.h)
 // ---------------------------------------------------------------------------
 
@@ -629,6 +711,7 @@ void MainWindow::EditShared(const std::function<void(SharedSettings&)>& edit) {
 void MainWindow::ReloadSharedSettings() {
     SharedSettings s = CurrentShared();
     if (ReadSharedSettings(SharedSettingsFile(), s)) ApplyShared(s);
+    ReloadFolderPrefs();   // cùng một thông điệp cũng báo folders.txt vừa đổi
 }
 
 bool MainWindow::IsThisPcTab(const TabState& tab) const {
@@ -661,6 +744,7 @@ void MainWindow::HideRecent(const Path& path) {
 
 void MainWindow::SaveSessionNow() {
     if (!tabs_) return;
+    FlushFolderPrefs();   // số lần mở thư mục được gộp lại, chỉ ghi ở đây
     Session s;
     s.activePane = ActiveSide();
     s.showHidden = showHidden_;
@@ -690,6 +774,10 @@ void MainWindow::SaveSessionNow() {
 }
 
 void MainWindow::OnDestroy() {
+    if (clipboardListener_) {
+        RemoveClipboardFormatListener(hwnd_);
+        clipboardListener_ = false;
+    }
     // Trước khi giải phóng tabs_/jobs_: callback kéo-thả dùng chúng.
     if (dropTarget_) {
         RevokeDragDrop(hwnd_);
@@ -1020,6 +1108,9 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
             if (jobs_ && !jobs_->HasActiveJobs()) jobs_->ClearFinished();
         }
         return 0;
+    case WM_CLIPBOARDUPDATE:   // ai cũng có thể đổi clipboard: cập nhật dấu mờ của các mục bị cắt
+        ReadCutMarks();
+        return 0;
     case Win32AppHost::kDispatchMessage:
         host_.Dispatch();
         return 0;
@@ -1313,6 +1404,7 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
             s.descending = col == SortColumn::Size || col == SortColumn::Modified;   // lớn và mới nhất trước
         }
         tabs_->SetSort(paneTab->id, s);
+        StoreFolderSort(paneTab->currentPath, s);   // nhớ cho riêng thư mục này (folders.txt)
         break;
     }
     case HitKind::Item: {
@@ -1756,7 +1848,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         if (ctrl) NextTab(shift ? -1 : 1);
         else if (dualPane_) ActivatePane(Other(ActiveSide()));
         return true;
-    case VK_ESCAPE: typeAhead_.clear(); ClearSelection(); return true;
+    case VK_ESCAPE: typeAhead_.clear(); ClearCutMarks(); ClearSelection(); return true;
     case VK_F2: BeginRename(); return true;
     case VK_F3: ShowSearch(); return true;
     case VK_F4: BeginEditPath(ActiveSide()); return true;
@@ -2398,6 +2490,29 @@ DWORD MainWindow::OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::ve
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
     return effect;
+}
+
+// Nguồn kéo chưa cho biết đường dẫn (WinRAR / 7-Zip giải nén khi thả, file ảo, đính kèm mail): app chỉ xác
+// định thư mục nhận và vẫn tô sáng / spring-load như thường; việc lấy nội dung do Shell làm (DragDrop.h).
+std::optional<Path> MainWindow::ShellDropFolder(POINTL pt, bool drop) {
+    if (!tabs_) return std::nullopt;
+    if (drop) OnDragLeave();
+    POINT p{pt.x, pt.y};
+    ScreenToClient(hwnd_, &p);
+    const float x = static_cast<float>(p.x) / Scale(), y = static_cast<float>(p.y) / Scale();
+    if (!drop && hover_.kind != HitKind::None) SetHover(Hit{});
+    const auto dest = DropTargetAt(x, y);   // tính lại bố cục
+    if (!drop) {
+        SpringLoad(HitTest(x, y));
+        std::optional<Hit> highlight = dest && !dest->pin ? dest->highlight : std::nullopt;
+        if (!highlight && springHit_.kind != HitKind::None) highlight = springHit_;
+        if (highlight != dropHover_) {
+            dropHover_ = highlight;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+    }
+    if (!dest || dest->pin || dest->dir.Empty() || win32::IsThisPc(dest->dir)) return std::nullopt;
+    return dest->dir;
 }
 
 // OLE gọi DragOver liên tục (cả khi chuột đứng yên), nên đo thời gian ngay tại đây, không cần timer.
@@ -3352,7 +3467,36 @@ void MainWindow::ClipboardCopy(bool cut) {
     const TabState* tab = ActiveTab();
     if (!tab || IsThisPcTab(*tab)) return;
     const auto paths = SelectedPaths(*tab);
-    if (!paths.empty()) SetClipboardFiles(hwnd_, paths, cut);
+    if (paths.empty()) return;
+    SetClipboardFiles(hwnd_, paths, cut);
+    ReadCutMarks();   // WM_CLIPBOARDUPDATE cũng tới, nhưng vẽ mờ ngay cho khỏi trễ
+}
+
+// Đọc clipboard: mục nào đang ở dạng "cắt" thì vẽ mờ. Clipboard trống hoặc dạng "copy" → bỏ dấu mờ.
+void MainWindow::ReadCutMarks() {
+    std::vector<Utf8> keys;
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        auto files = GetClipboardFiles(hwnd_);
+        if (!files) return;   // app khác đang giữ clipboard: giữ nguyên dấu cũ, lần đổi sau sẽ đọc lại
+        if (files->cut)
+            for (const Path& p : files->paths) keys.push_back(fs_.PathKey(p));
+        std::sort(keys.begin(), keys.end());
+    }
+    if (keys == cutKeys_) return;
+    cutKeys_ = std::move(keys);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ClearCutMarks() {
+    if (cutKeys_.empty()) return;
+    cutKeys_.clear();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool MainWindow::IsCutItem(const TabState& tab, const FileEntry& e) const {
+    if (cutKeys_.empty() || !tab.view.snapshot) return false;
+    const Utf8 key = fs_.PathKey(win32::ChildPath(tab.currentPath, tab.view.snapshot->Name(e)));
+    return std::binary_search(cutKeys_.begin(), cutKeys_.end(), key);
 }
 
 void MainWindow::ClipboardPaste() {

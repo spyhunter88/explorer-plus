@@ -43,6 +43,7 @@ constexpr float kDriveTileW = 290;   // ô ổ đĩa trong This PC
 constexpr float kDriveTileH = 64;
 constexpr float kDriveIcon = 40;
 constexpr size_t kMaxJobRows = 4;
+constexpr float kCutOpacity = 0.45f;   // mục đang bị cắt (Ctrl+X) vẽ mờ, như File Explorer
 
 bool Contains(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
@@ -658,6 +659,16 @@ D2D1_RECT_F MainWindow::ItemRect(PaneSide side, size_t index) const {
     return D2D1::RectF(x, y, x + L.itemW, y + L.itemH);
 }
 
+// Chế độ Chi tiết: nền chọn / hover của một hàng trùng đúng cụm cột đang hiện — mép trái cột đầu trừ lề,
+// mép phải cột cuối (không quá vùng danh sách). Chữ của cột cuối vì thế luôn nằm trong khung, và khung phủ
+// đúng phần bấm được của hàng (HitTest: bên phải cột cuối là chỗ trống).
+D2D1_RECT_F MainWindow::RowFillRect(const PaneLayout& L, const D2D1_RECT_F& row) const {
+    if (L.cols.empty()) return D2D1::RectF(row.left + 4, row.top + 1, row.right - 4, row.bottom - 1);
+    const float left = L.colLeft[L.cols.front()] - 4;
+    const float right = std::min(L.colRight[L.cols.back()], L.itemsRight);
+    return D2D1::RectF(left, row.top + 1, std::max(left, right), row.bottom - 1);
+}
+
 D2D1_RECT_F MainWindow::NameRect(PaneSide side, size_t index) const {
     const PaneLayout& L = layout_[static_cast<int>(side)];
     const D2D1_RECT_F r = ItemRect(side, index);
@@ -1239,26 +1250,27 @@ void MainWindow::PaintPathBox(PaneSide side, const TabState& tab) {
 }
 
 void MainWindow::PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip,
-                               bool thumbnail) {
+                               bool thumbnail, float opacity) {
     const Path path = win32::ChildPath(tab.currentPath, tab.view.snapshot->Name(e));
     const uint32_t px = Px(sizeDip);
     bool drawn = false;
     if (thumbnail && !e.IsDirectory() && HasVisualThumbnail(tab.view.snapshot->Name(e))) {
         if (ID2D1Bitmap* thumb = icons_->Thumbnail(path, px, renderer_)) {
-            renderer_.DrawBitmap(thumb, FitRect(thumb, box));
+            renderer_.DrawBitmap(thumb, FitRect(thumb, box), opacity);
             drawn = true;
         }
     }
     if (!drawn) {
         if (ID2D1Bitmap* icon = icons_->Icon(e.iconClass, path, px, renderer_)) {
-            renderer_.DrawBitmap(icon, box);
+            renderer_.DrawBitmap(icon, box, opacity);
         } else {
-            const D2D1_COLOR_F placeholder = e.IsDirectory() ? Rgb(0xE8B94A, 0.9f) : Rgb(0x9A9A9A, 0.35f);
+            D2D1_COLOR_F placeholder = e.IsDirectory() ? Rgb(0xE8B94A, 0.9f) : Rgb(0x9A9A9A, 0.35f);
+            placeholder.a *= opacity;
             renderer_.FillRounded(Inset(box, sizeDip / 16, sizeDip / 8), 2, placeholder);
         }
     }
     // Overlay của Shell (Dropbox, OneDrive, shortcut...) vẽ đè cùng cỡ.
-    if (ID2D1Bitmap* overlay = icons_->Overlay(path, px, renderer_)) renderer_.DrawBitmap(overlay, box);
+    if (ID2D1Bitmap* overlay = icons_->Overlay(path, px, renderer_)) renderer_.DrawBitmap(overlay, box, opacity);
 }
 
 void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
@@ -1290,8 +1302,7 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
         const uint32_t entryIndex = view.order[idx];
         const FileEntry& e = snap.entries[entryIndex];
         const D2D1_RECT_F r = ItemRect(side, idx);
-        const D2D1_RECT_F bg = L.mode == ViewMode::Details ? D2D1::RectF(r.left + 4, r.top + 1, r.right - 4, r.bottom - 1)
-                                                           : Inset(r, 2, 2);
+        const D2D1_RECT_F bg = L.mode == ViewMode::Details ? RowFillRect(L, r) : Inset(r, 2, 2);
 
         const bool selected = std::binary_search(sel.begin(), sel.end(), entryIndex);
         const bool focused = tab.selection.focus && *tab.selection.focus == entryIndex;
@@ -1300,8 +1311,15 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
             renderer_.FillRounded(bg, 4, theme_.hover);
         if (focused && paneActive && (!selected || sel.size() > 1)) renderer_.Stroke(bg, theme_.accent, 1.0f);
 
+        // Đang ở clipboard dạng "cắt" (Ctrl+X ở app này hay ở Explorer): vẽ mờ như File Explorer.
+        const float alpha = IsCutItem(tab, e) ? kCutOpacity : 1.0f;
+        auto fade = [alpha](D2D1_COLOR_F c) {
+            c.a *= alpha;
+            return c;
+        };
         const std::wstring name = ItemLabel(tab, e);
-        const D2D1_COLOR_F textColor = e.IsHidden() ? theme_.textDim : theme_.text;
+        const D2D1_COLOR_F textColor = fade(e.IsHidden() ? theme_.textDim : theme_.text);
+        const D2D1_COLOR_F dimColor = fade(theme_.textDim);
         if (L.drives) {
             PaintDriveTile(tab, e, r, textColor);
             continue;
@@ -1313,22 +1331,22 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
                 switch (c) {
                 case kColName: {
                     const float iy = r.top + (L.itemH - kIcon) / 2;
-                    PaintItemIcon(tab, e, D2D1::RectF(cl + 4, iy, cl + 4 + kIcon, iy + kIcon), kIcon, false);
+                    PaintItemIcon(tab, e, D2D1::RectF(cl + 4, iy, cl + 4 + kIcon, iy + kIcon), kIcon, false, alpha);
                     renderer_.Text(name, D2D1::RectF(cl + 26, r.top, cr - 6, r.bottom), textColor);
                     break;
                 }
                 case kColType:
-                    renderer_.Text(TypeName(tab, e), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom), theme_.textDim,
+                    renderer_.Text(TypeName(tab, e), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom), dimColor,
                                    TextStyle::Small);
                     break;
                 case kColSize:
                     if (!e.IsDirectory())
-                        renderer_.Text(FormatSize(e.size), D2D1::RectF(cl + 4, r.top, cr - 10, r.bottom), theme_.textDim,
+                        renderer_.Text(FormatSize(e.size), D2D1::RectF(cl + 4, r.top, cr - 10, r.bottom), dimColor,
                                        TextStyle::Right);
                     break;
                 case kColModified:
-                    renderer_.Text(FormatTime(e.modifiedTime), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom),
-                                   theme_.textDim, TextStyle::Small);
+                    renderer_.Text(FormatTime(e.modifiedTime), D2D1::RectF(cl + 10, r.top, cr - 6, r.bottom), dimColor,
+                                   TextStyle::Small);
                     break;
                 default: break;
                 }
@@ -1338,14 +1356,14 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
         case ViewMode::List:
         case ViewMode::SmallIcons: {
             const float iy = r.top + (L.itemH - kIcon) / 2;
-            PaintItemIcon(tab, e, D2D1::RectF(r.left + 6, iy, r.left + 6 + kIcon, iy + kIcon), kIcon, false);
+            PaintItemIcon(tab, e, D2D1::RectF(r.left + 6, iy, r.left + 6 + kIcon, iy + kIcon), kIcon, false, alpha);
             renderer_.Text(name, D2D1::RectF(r.left + 28, r.top, r.right - 6, r.bottom), textColor);
             break;
         }
         case ViewMode::LargeIcons: {
             const float cx = (r.left + r.right) / 2;
             const D2D1_RECT_F box = D2D1::RectF(cx - kLargeIcon / 2, r.top + 6, cx + kLargeIcon / 2, r.top + 6 + kLargeIcon);
-            PaintItemIcon(tab, e, box, kLargeIcon, true);
+            PaintItemIcon(tab, e, box, kLargeIcon, true, alpha);
             renderer_.Text(name, D2D1::RectF(r.left + 4, r.top + kLargeIcon + 10, r.right - 4, r.bottom - 4), textColor,
                            TextStyle::CenterWrap);
             break;

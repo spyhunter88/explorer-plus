@@ -304,7 +304,8 @@ private:
     void PaintSidebar();
     void PaintPane(PaneSide side);
     void PaintItems(PaneSide side, const TabState& tab);
-    void PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip, bool thumbnail);
+    void PaintItemIcon(const TabState& tab, const FileEntry& e, const D2D1_RECT_F& box, float sizeDip, bool thumbnail,
+                       float opacity = 1.0f);
     void PaintPreview();
     void PaintJobs();
     void PaintAppIcon();
@@ -328,6 +329,7 @@ private:
 
     // --- Hình học lưới mục ---
     D2D1_RECT_F ItemRect(PaneSide side, size_t index) const;
+    D2D1_RECT_F RowFillRect(const PaneLayout& L, const D2D1_RECT_F& row) const;   // nền chọn/hover (Chi tiết)
     D2D1_RECT_F NameRect(PaneSide side, size_t index) const;
     std::optional<size_t> IndexAt(PaneSide side, float x, float y) const;
 
@@ -365,6 +367,9 @@ private:
     // --- Kéo-thả (OLE) ---
     void BeginDrag();
     std::optional<DropDest> DropTargetAt(float x, float y);
+    // Kéo dữ liệu kiểu file mà app chưa đọc được đường dẫn (file trong WinRAR / 7-Zip, đính kèm mail):
+    // chỉ trả về thư mục sẽ nhận, Shell lo phần copy (DragDrop.h). drop = true: đang thả.
+    std::optional<Path> ShellDropFolder(POINTL pt, bool drop);
     DWORD ChooseDropEffect(const Path& dir, DWORD keys, DWORD allowed, const std::vector<Path>& paths) const;
     DWORD OnDragOver(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
     DWORD OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector<Path>& paths);
@@ -451,6 +456,11 @@ private:
     void ResetPreviewTextView();
     void ClipboardCopy(bool cut);
     void ClipboardPaste();
+    // Mục đang nằm trên clipboard dạng "cắt" được vẽ mờ (như File Explorer). Dấu mờ theo clipboard của cả
+    // hệ thống: cắt ở Explorer cũng thấy mờ ở đây, và biến mất khi clipboard đổi (WM_CLIPBOARDUPDATE) hoặc Esc.
+    void ReadCutMarks();                 // đọc lại clipboard; vẽ lại nếu danh sách đổi
+    void ClearCutMarks();                // chỉ bỏ dấu mờ, không đụng tới clipboard
+    bool IsCutItem(const TabState& tab, const FileEntry& e) const;
     // Menu chuột phải: kiểu gọn (Windows 11) hoặc menu Explorer đầy đủ, theo Cài đặt; giữ Shift → menu đầy đủ.
     struct MenuSubject {
         std::vector<Path> paths;
@@ -504,6 +514,14 @@ private:
     void RefreshTree();
     static Utf8 TreeKey(const Path& p);
     void ApplyRecentFilter();
+    // Thiết lập theo từng thư mục (folders.txt — persist/FolderPrefs.h): hiện là kiểu sắp xếp.
+    Path FolderPrefsFile() const;
+    PathKeyFn FolderKeyFn() const;
+    SortSpec SortForFolder(const Path& dir);          // TabManagerOptions::sortForFolder
+    void StoreFolderSort(const Path& dir, const SortSpec& sort);   // người dùng đổi sort → ghi file, báo cửa sổ khác
+    void FlushFolderPrefs();                          // ghi số lần mở đang giữ trong bộ nhớ (lúc đóng cửa sổ)
+    void ReloadFolderPrefs();                         // cửa sổ khác vừa ghi folders.txt
+    std::vector<Utf8> KeptFolderKeys() const;         // Quick access + đã ghim: không bị loại khỏi cache
     // Cài đặt dùng chung (settings.txt — Settings.h).
     Path SharedSettingsFile() const;
     void LoadSharedFields(const SharedSettings& s);         // chỉ gán biến thành viên
@@ -601,6 +619,11 @@ private:
     std::vector<Path>       jumpShortcuts_;
     std::wstring            jumpSignature_;      // nội dung jump list đã dựng lần trước
 
+    // Thiết lập theo thư mục (folders.txt). `folderOpens_` là số lần mở chưa ghi ra file (gộp lại, ghi khi
+    // đóng cửa sổ hoặc khi có thay đổi khác) — không ghi đĩa mỗi lần điều hướng.
+    FolderPrefs                                        folderPrefs_;
+    std::map<Utf8, std::pair<Path, uint32_t>>          folderOpens_;
+
     std::vector<KnownPlace> places_;
     std::vector<KnownPlace> recentAll_;   // danh sách của Windows (chưa lọc)
     std::vector<KnownPlace> recent_;      // sau khi lọc theo Cài đặt và mục bị ẩn
@@ -650,6 +673,8 @@ private:
     bool                      springFired_ = false;
     std::optional<Hit>        crumbMenuOpen_;  // nút › đang mở menu (vẽ thành ⌄)
     DropTarget*               dropTarget_ = nullptr;
+    std::vector<Utf8>         cutKeys_;            // PathKey các mục đang bị cắt (tăng dần); rỗng = không có
+    bool                      clipboardListener_ = false;
     std::wstring typeAhead_;
     ULONGLONG    typeAheadTick_ = 0;
     std::map<TabId, uint64_t>      dismissedError_;

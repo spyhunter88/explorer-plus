@@ -28,6 +28,38 @@ std::vector<Path> PathsFromDataObject(IDataObject* data) {
     return out;
 }
 
+namespace {
+
+bool HasFormat(IDataObject* data, CLIPFORMAT format) {
+    FORMATETC fmt{format, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL | TYMED_ISTREAM | TYMED_ISTORAGE};
+    return data->QueryGetData(&fmt) == S_OK;
+}
+
+CLIPFORMAT Registered(const wchar_t* name) {
+    return static_cast<CLIPFORMAT>(RegisterClipboardFormatW(name));
+}
+
+} // namespace
+
+bool DataObjectHasFiles(IDataObject* data) {
+    if (!data) return false;
+    static const CLIPFORMAT kDescriptorW = Registered(CFSTR_FILEDESCRIPTORW);
+    static const CLIPFORMAT kDescriptorA = Registered(CFSTR_FILEDESCRIPTORA);
+    static const CLIPFORMAT kIdList = Registered(CFSTR_SHELLIDLIST);
+    return HasFormat(data, CF_HDROP) || HasFormat(data, kDescriptorW) || HasFormat(data, kDescriptorA) ||
+           HasFormat(data, kIdList);
+}
+
+ComPtr<IDropTarget> FolderDropTarget(const Path& dir) {
+    if (dir.Empty()) return nullptr;
+    ComPtr<IShellItem> item;
+    if (FAILED(SHCreateItemFromParsingName(win32::ToShellPath(dir).c_str(), nullptr, IID_PPV_ARGS(&item))))
+        return nullptr;
+    ComPtr<IDropTarget> target;
+    if (FAILED(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&target)))) return nullptr;
+    return target;
+}
+
 HRESULT StartFileDrag(HWND hwnd, const std::vector<Path>& items, DWORD allowedEffects, DWORD* effect) {
     *effect = DROPEFFECT_NONE;
     if (items.empty()) return E_INVALIDARG;
@@ -202,6 +234,17 @@ DropTarget::DropTarget(HWND hwnd, Callbacks callbacks) : hwnd_(hwnd), callbacks_
     CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper_));
 }
 
+DropTarget::~DropTarget() {
+    ReleaseShellTarget();
+}
+
+void DropTarget::ReleaseShellTarget() {
+    if (shellTarget_ && shellEntered_) shellTarget_->DragLeave();
+    shellEntered_ = false;
+    shellTarget_.Reset();
+    shellDir_ = Path();
+}
+
 HRESULT DropTarget::QueryInterface(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     if (riid == IID_IUnknown || riid == IID_IDropTarget) {
@@ -223,13 +266,45 @@ ULONG DropTarget::Release() {
     return n;
 }
 
+// Hiệu ứng cho vị trí hiện tại. Ba trường hợp: kéo tab, kéo file đã biết đường dẫn, và dữ liệu kiểu file mà
+// app chưa đọc được đường dẫn — trường hợp cuối được chuyển cho IDropTarget của thư mục đích (Shell).
+DWORD DropTarget::Over(DWORD keys, POINTL pt, DWORD allowed) {
+    if (tab_) return callbacks_.overTab ? callbacks_.overTab(pt, *tab_) & allowed : DROPEFFECT_NONE;
+    if (!paths_.empty()) return callbacks_.over ? callbacks_.over(pt, keys, allowed, paths_) : DROPEFFECT_NONE;
+    if (!shellData_) return DROPEFFECT_NONE;
+
+    const std::optional<Path> dir = callbacks_.shellOver ? callbacks_.shellOver(pt) : std::nullopt;
+    if (!dir) {
+        ReleaseShellTarget();
+        return DROPEFFECT_NONE;
+    }
+    if (!shellTarget_ || !(shellDir_ == *dir)) {
+        ReleaseShellTarget();
+        shellTarget_ = FolderDropTarget(*dir);
+        shellDir_ = *dir;
+    }
+    if (!shellTarget_) return DROPEFFECT_NONE;
+    DWORD effect = allowed;
+    if (!shellEntered_) {
+        if (FAILED(shellTarget_->DragEnter(shellData_.Get(), keys, pt, &effect))) {
+            ReleaseShellTarget();
+            return DROPEFFECT_NONE;
+        }
+        shellEntered_ = true;
+    } else if (FAILED(shellTarget_->DragOver(keys, pt, &effect))) {
+        effect = DROPEFFECT_NONE;
+    }
+    return effect & allowed;
+}
+
 HRESULT DropTarget::DragEnter(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect) {
     if (!effect) return E_INVALIDARG;
     tab_ = TabFromDataObject(data);
     paths_ = tab_ ? std::vector<Path>{} : PathsFromDataObject(data);
+    // Chưa có đường dẫn nhưng vẫn là file (WinRAR / 7-Zip dựng nội dung lúc thả, file ảo, PIDL): đi qua Shell.
+    if (!tab_ && paths_.empty() && DataObjectHasFiles(data)) shellData_ = data;
     const DWORD allowed = *effect;
-    if (tab_) *effect = callbacks_.overTab ? callbacks_.overTab(pt, *tab_) & allowed : DROPEFFECT_NONE;
-    else *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
+    *effect = Over(keys, pt, allowed);
     lastEffect_ = *effect;
     if (helper_) {
         POINT p{pt.x, pt.y};
@@ -240,9 +315,7 @@ HRESULT DropTarget::DragEnter(IDataObject* data, DWORD keys, POINTL pt, DWORD* e
 
 HRESULT DropTarget::DragOver(DWORD keys, POINTL pt, DWORD* effect) {
     if (!effect) return E_INVALIDARG;
-    const DWORD allowed = *effect;
-    if (tab_) *effect = callbacks_.overTab ? callbacks_.overTab(pt, *tab_) & allowed : DROPEFFECT_NONE;
-    else *effect = paths_.empty() || !callbacks_.over ? DROPEFFECT_NONE : callbacks_.over(pt, keys, allowed, paths_);
+    *effect = Over(keys, pt, *effect);
     lastEffect_ = *effect;
     if (helper_) {
         POINT p{pt.x, pt.y};
@@ -253,6 +326,8 @@ HRESULT DropTarget::DragOver(DWORD keys, POINTL pt, DWORD* effect) {
 
 HRESULT DropTarget::DragLeave() {
     if (helper_) helper_->DragLeave();
+    ReleaseShellTarget();
+    shellData_.Reset();
     paths_.clear();
     tab_.reset();
     if (callbacks_.leave) callbacks_.leave();
@@ -270,6 +345,29 @@ HRESULT DropTarget::Drop(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect
         const TabDragInfo tab = *tab_;
         tab_.reset();
         *effect = callbacks_.dropTab ? callbacks_.dropTab(pt, tab) & allowed : DROPEFFECT_NONE;
+        return S_OK;
+    }
+    if (shellData_) {   // file ảo / nội dung dựng lúc thả: Shell copy vào thư mục đích (xem DragDrop.h)
+        const std::optional<Path> dir = callbacks_.shellDrop ? callbacks_.shellDrop(pt) : std::nullopt;
+        DWORD performed = DROPEFFECT_NONE;
+        if (dir) {
+            if (!shellTarget_ || !shellEntered_ || !(shellDir_ == *dir)) {
+                ReleaseShellTarget();
+                shellTarget_ = FolderDropTarget(*dir);
+                shellDir_ = *dir;
+                DWORD over = allowed;
+                if (shellTarget_ && SUCCEEDED(shellTarget_->DragEnter(shellData_.Get(), keys, pt, &over)))
+                    shellEntered_ = true;
+            }
+            if (shellTarget_ && shellEntered_) {
+                DWORD done = allowed;
+                if (SUCCEEDED(shellTarget_->Drop(shellData_.Get(), keys, pt, &done))) performed = done & allowed;
+                shellEntered_ = false;   // Drop đã kết thúc phiên của target: không gọi DragLeave nữa
+            }
+        }
+        ReleaseShellTarget();
+        shellData_.Reset();
+        *effect = performed;
         return S_OK;
     }
     DWORD performed = DROPEFFECT_NONE;

@@ -213,6 +213,9 @@ void TabManager::Refresh(TabId id) {
 }
 
 void TabManager::StartLoad(TabState& tab, const Path& path, NavKind kind) {
+    // Thư mục khác: lấy kiểu sắp xếp riêng của nó, để lần vẽ đầu đã đúng thứ tự (không nháy).
+    if (options_.sortForFolder && !path.Empty() && !(path == tab.currentPath)) tab.sort = options_.sortForFolder(path);
+
     // Huỷ lần liệt kê trước; kết quả của nó (nếu đến) sẽ bị bỏ qua nhờ generation.
     tab.loadCancel.Cancel();
     tab.loadCancel = CancellationSource{};

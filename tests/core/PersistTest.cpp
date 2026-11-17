@@ -1,8 +1,9 @@
-// Kiểm tra core/persist (session.txt, settings.txt, workspaces.txt) và core/RecentFilter.
+// Kiểm tra core/persist (session.txt, settings.txt, folders.txt, workspaces.txt) và core/RecentFilter.
 
 #include <string>
 
 #include "RecentFilter.h"
+#include "persist/FolderPrefs.h"
 #include "persist/SessionFile.h"
 #include "persist/SharedSettings.h"
 #include "persist/WorkspaceStore.h"
@@ -101,6 +102,61 @@ TEST(Persist_SharedSettingsClampsAndOldKeys) {
     CHECK(s.workspaceMaxTabs == 50);
     CHECK(s.recentShow == 1);   // khoá cũ "recentHideFolders=1" = chỉ file; recentShow=7 không hợp lệ bị bỏ
     CHECK(s.contextMenuItems == 0xFFFFFFFFu);   // không có khoá: mặc định bật hết
+}
+
+// ----- folders.txt (thiết lập theo từng thư mục) -----
+
+TEST(Persist_FolderPrefsRoundTrip) {
+    FolderPrefs p;
+    SortSpec bySize;
+    bySize.column = SortColumn::Size;
+    bySize.descending = true;
+    bySize.directoriesFirst = false;
+    p.NoteOpens(Path("C:/Dự án, chính"), "C:/DỰ ÁN, CHÍNH");
+    p.SetSort(Path("C:/Dự án, chính"), "C:/DỰ ÁN, CHÍNH", bySize);
+    p.NoteOpens(Path("D:/plain"), "D:/PLAIN", 4);
+
+    const FolderPrefs r = ParseFolderPrefs(SerializeFolderPrefs(p));
+    REQUIRE(r.items.size() == 2);
+    CHECK(r.items[0].path == Path("C:/Dự án, chính"));   // dấu phẩy trong đường dẫn không làm hỏng dòng
+    CHECK(r.items[0].opens == 1);
+    REQUIRE(r.SortFor(DefaultPathKey(Path("C:/Dự án, chính"))).has_value());
+    CHECK(*r.SortFor(DefaultPathKey(Path("C:/Dự án, chính"))) == bySize);
+    CHECK(r.items[1].opens == 4);
+    CHECK(!r.SortFor(DefaultPathKey(Path("D:/plain"))).has_value());   // chỉ mở, chưa đổi sắp xếp
+    CHECK(!r.SortFor("D:/nowhere").has_value());
+    CHECK(r.clock > r.items[1].stamp);
+}
+
+TEST(Persist_FolderPrefsPruneKeepsPinnedAndMostUsed) {
+    FolderPrefs p;
+    p.NoteOpens(Path("C:/quick"), "C:/QUICK");       // ít dùng nhưng được bảo vệ
+    p.NoteOpens(Path("C:/busy"), "C:/BUSY", 50);
+    p.NoteOpens(Path("C:/old"), "C:/OLD", 1);
+    p.NoteOpens(Path("C:/new"), "C:/NEW", 1);        // cùng số lần mở với "old" nhưng mới hơn
+
+    p.Prune({"C:/QUICK"}, 3);
+    REQUIRE(p.items.size() == 3);
+    CHECK(p.Find("C:/QUICK") != nullptr);
+    CHECK(p.Find("C:/BUSY") != nullptr);
+    CHECK(p.Find("C:/NEW") != nullptr);
+    CHECK(p.Find("C:/OLD") == nullptr);
+}
+
+TEST(Persist_FolderPrefsSkipsBrokenLines) {
+    const FolderPrefs r = ParseFolderPrefs(
+        "folder=sd\n"                    // thiếu đường dẫn
+        "folder=,2,3,C:/a\n"             // thiếu phần sắp xếp
+        "open=1,1,\n"                    // đường dẫn rỗng
+        "folder=mdf,2,9,C:/b\n"
+        "folder=naf,1,10,C:/b\n"         // trùng khoá: giữ dòng đầu
+        "junk\n");
+    REQUIRE(r.items.size() == 1);
+    CHECK(r.items[0].path == Path("C:/b"));
+    CHECK(r.items[0].sort.column == SortColumn::Modified);
+    CHECK(r.items[0].sort.descending && r.items[0].sort.directoriesFirst);
+    CHECK(r.items[0].opens == 2);
+    CHECK(r.clock == 10);
 }
 
 // ----- workspaces.txt -----

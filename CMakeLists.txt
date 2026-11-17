@@ -51,6 +51,7 @@ set(CORE_HEADERS
     src/core/RecentFilter.h
     src/core/AppController.h
     src/core/persist/KeyValue.h
+    src/core/persist/FolderPrefs.h
     src/core/persist/SessionFile.h
     src/core/persist/SharedSettings.h
     src/core/persist/WorkspaceStore.h
@@ -82,6 +83,7 @@ set(CORE_SOURCES
     src/core/DropPolicy.cpp
     src/core/RecentFilter.cpp
     src/core/AppController.cpp
+    src/core/persist/FolderPrefs.cpp
     src/core/persist/SessionFile.cpp
     src/core/persist/SharedSettings.cpp
     src/core/persist/WorkspaceStore.cpp

@@ -98,7 +98,8 @@ public:
     // Văn bản một dòng, căn giữa theo chiều dọc, cắt bằng "…".
     void Text(std::wstring_view text, const D2D1_RECT_F& r, const D2D1_COLOR_F& c, TextStyle style = TextStyle::Normal);
     float MeasureText(std::wstring_view text, TextStyle style);   // độ rộng (DIP) một dòng
-    void DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r);
+    // opacity < 1: vẽ mờ (mục đang bị cắt — Ctrl+X).
+    void DrawBitmap(ID2D1Bitmap* bitmap, const D2D1_RECT_F& r, float opacity = 1.0f);
 
     // Văn bản nhiều dòng giữ lại giữa các frame (xem trước văn bản: chọn chữ, cuộn). Không phụ thuộc thiết bị.
     Microsoft::WRL::ComPtr<IDWriteTextLayout> CreateTextLayout(std::wstring_view text, TextStyle style, float maxWidth);
