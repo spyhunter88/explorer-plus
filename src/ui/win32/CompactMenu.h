@@ -61,6 +61,7 @@ private:
     void Layout();
     void Paint();
     int  SlotAt(float x, float y) const;
+    int  SlotAtScreen(POINT screen) const;   // -1 nếu ngoài menu
     void SetHot(int slot, bool fromKeyboard);
     void MoveHot(int delta, bool horizontal);
     void Activate(int slot);

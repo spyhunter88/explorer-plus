@@ -370,8 +370,19 @@ HRESULT DropTarget::Drop(IDataObject* data, DWORD keys, POINTL pt, DWORD* effect
         *effect = performed;
         return S_OK;
     }
+    // Đọc lại CF_HDROP lúc thả: WinRAR chỉ đưa tên trần ("a.txt") ở DragEnter, tới Drop mới giải nén vào
+    // %TEMP%\Rar$DRa…\ và trả đường dẫn đầy đủ. Dùng danh sách cũ thì job báo "không tìm thấy đường dẫn".
+    // Nguồn đổi đường dẫn lúc thả là bản tạm của nó: luôn copy (không move file tạm của nguồn).
+    DWORD dropAllowed = allowed;
+    if (!paths_.empty()) {
+        std::vector<Path> fresh = PathsFromDataObject(data);
+        if (!fresh.empty() && fresh != paths_) {
+            paths_ = std::move(fresh);
+            if (allowed & DROPEFFECT_COPY) dropAllowed = DROPEFFECT_COPY;
+        }
+    }
     DWORD performed = DROPEFFECT_NONE;
-    if (!paths_.empty() && callbacks_.drop) performed = callbacks_.drop(pt, keys, allowed, paths_);
+    if (!paths_.empty() && callbacks_.drop) performed = callbacks_.drop(pt, keys, dropAllowed, paths_);
     paths_.clear();
 
     if (performed == DROPEFFECT_MOVE) {

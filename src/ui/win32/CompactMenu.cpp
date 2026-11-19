@@ -192,6 +192,14 @@ int CompactMenu::SlotAt(float x, float y) const {
     return -1;
 }
 
+int CompactMenu::SlotAtScreen(POINT screen) const {
+    if (!hwnd_) return -1;
+    ScreenToClient(hwnd_, &screen);
+    const float x = static_cast<float>(screen.x) / Scale(), y = static_cast<float>(screen.y) / Scale();
+    if (x < 0 || y < 0 || x >= width_ || y >= viewH_) return -1;
+    return SlotAt(x, y);
+}
+
 void CompactMenu::SetHot(int slot, bool fromKeyboard) {
     (void)fromKeyboard;
     if (slot == hot_) return;
@@ -379,10 +387,12 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
     case WM_MOUSEMOVE: {
-        if (!inside && isSubmenu_ && parent_) {   // rê chuột về menu cha: chỉ đóng menu con
+        // Rê chuột về menu cha, sang mục KHÁC mục đang mở menu con: chỉ đóng menu con. Còn nằm trên chính mục đó
+        // (vừa mở bằng rê / bấm, chuột chưa sang) thì giữ menu con — trước đây nó đóng ngay lập tức nên chỉ chớp.
+        if (!inside && isSubmenu_ && parent_) {
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ClientToScreen(hwnd_, &pt);
-            if (PointInWindow(parent_->hwnd_, pt)) {
+            if (PointInWindow(parent_->hwnd_, pt) && parent_->SlotAtScreen(pt) != parent_->submenuSlot_) {
                 done_ = true;
                 return 0;
             }
@@ -412,6 +422,7 @@ LRESULT CompactMenu::Proc(UINT msg, WPARAM wp, LPARAM lp) {
             if (isSubmenu_ && parent_) {   // ra ngoài cả menu cha: đóng luôn menu cha
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ClientToScreen(hwnd_, &pt);
+                if (parent_->SlotAtScreen(pt) == parent_->submenuSlot_) return 0;   // bấm lại mục cha: giữ menu con
                 dismissAll_ = !PointInWindow(parent_->hwnd_, pt);
             }
             done_ = true;

@@ -28,6 +28,10 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Tab co lại tới ~112 DIP; hết chỗ thì chỉ hiện một đoạn tab liên tiếp chứa tab đang mở. Nút "N ⌄" nằm sát cụm nút 💾 / ◫ bên phải (panel trái khi có hai panel: cuối thanh tab của nó).
 - Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
 
+### Sửa
+- Kéo file từ cửa sổ WinRAR thả vào app báo "không tìm thấy đường dẫn": WinRAR chỉ đưa tên trần (`a.txt`) lúc bắt đầu kéo, tới lúc thả mới giải nén vào `%TEMP%\Rar$DRa…` và đưa đường dẫn đầy đủ. App giờ đọc lại danh sách file lúc thả (và luôn copy, không move bản tạm của nguồn).
+- Menu con của menu gọn (*Extract*) chỉ chớp rồi tắt: menu con coi con trỏ còn nằm trên mục cha là "rê về menu cha" nên đóng ngay. Giờ chỉ đóng khi chuột sang mục khác của menu cha; bấm lại mục cha cũng không đóng menu con.
+
 ## [0.8.0] — 2026-11-16
 
 ### Đổi
