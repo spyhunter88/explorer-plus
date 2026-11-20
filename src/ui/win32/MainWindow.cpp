@@ -3824,7 +3824,116 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
     ReloadPlaces();   // lệnh Shell có thể đã ghim / bỏ ghim Quick access, đổi nhãn ổ...
 }
 
+// Chuột phải vào vùng trống: cùng kiểu menu với menu của mục (Cài đặt → Menu; Shift → luôn menu cổ điển).
 void MainWindow::ShowBackgroundMenu(POINT screen) {
+    const TabState* tab = ActiveTab();
+    if (!tab || tab->currentPath.Empty()) return;
+    if (!useCompactMenu_ || KeyDown(VK_SHIFT)) {
+        ShowClassicBackgroundMenu(screen);
+        return;
+    }
+    if (ShowCompactBackgroundMenu(screen)) ShowClassicBackgroundMenu(screen);
+}
+
+// Menu gọn cho vùng trống. Trả true nếu người dùng chọn "Show more options" (chỉ có ở This PC: menu của Windows).
+bool MainWindow::ShowCompactBackgroundMenu(POINT screen) {
+    const TabState* tab = ActiveTab();
+    if (!tab) return false;
+    const TabId id = tab->id;
+    const bool thisPc = IsThisPcTab(*tab);
+    const Path dir = tab->currentPath;
+    enum : UINT {
+        kNewFolder = 1, kPaste, kRefresh, kPin, kJump, kCopyPath, kTerminal, kHidden, kDual, kExplorer, kProperties,
+        kView, kMore, kViewBase = 100
+    };
+    const bool pinned = !thisPc && std::find(pinned_.begin(), pinned_.end(), dir) != pinned_.end();
+    const bool canPaste = IsClipboardFormatAvailable(CF_HDROP) != 0;
+
+    std::vector<CompactMenuItem> icons;
+    if (!thisPc) {
+        icons.push_back({kNewFolder, L"New folder (F7)", Glyph::NewFolder});
+        CompactMenuItem paste{kPaste, L"Paste (Ctrl+V)", Glyph::Paste};
+        paste.enabled = canPaste;
+        icons.push_back(std::move(paste));
+    }
+    icons.push_back({kRefresh, L"Refresh (F5)", Glyph::Refresh});
+
+    std::vector<CompactMenuItem> items;
+    auto add = [&](UINT cmdId, std::wstring text, const wchar_t* glyph, std::wstring shortcut = {}, bool sep = false,
+                   bool checked = false) {
+        CompactMenuItem it;
+        it.id = cmdId;
+        it.text = std::move(text);
+        it.glyph = glyph;
+        it.shortcut = std::move(shortcut);
+        it.separatorBefore = sep;
+        it.checked = checked;
+        items.push_back(std::move(it));
+    };
+    add(kView, L"View", Glyph::View);
+    {
+        const wchar_t* names[4] = {L"Details", L"List", L"Small icons", L"Large icons"};
+        const wchar_t* glyphs[4] = {Glyph::ViewDetails, Glyph::ViewList, Glyph::ViewSmallIcons, Glyph::ViewLargeIcons};
+        const wchar_t* keys[4] = {L"Ctrl+Shift+4", L"Ctrl+Shift+3", L"Ctrl+Shift+2", L"Ctrl+Shift+1"};
+        for (UINT i = 0; i < 4; ++i) {
+            CompactMenuItem v{kViewBase + i, names[i], glyphs[i], keys[i]};
+            v.checked = v.bold = static_cast<int>(viewMode_) == static_cast<int>(i);
+            items.back().submenu.push_back(std::move(v));
+        }
+    }
+    bool groupStart = true;
+    auto addExtra = [&](UINT cmdId, std::wstring text, const wchar_t* glyph, std::wstring shortcut = {}) {
+        add(cmdId, std::move(text), glyph, std::move(shortcut), groupStart);
+        groupStart = false;
+    };
+    if (!thisPc) {
+        if (MenuOn(kMenuPinSidebar))
+            addExtra(kPin, pinned ? L"Unpin from sidebar" : L"Pin to sidebar", pinned ? Glyph::Unpin : Glyph::Pin);
+        if (MenuOn(kMenuJumpList))
+            addExtra(kJump, IsJumpShortcut(dir) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list",
+                     Glyph::JumpList);
+        if (MenuOn(kMenuCopyPath)) addExtra(kCopyPath, L"Copy address", Glyph::Link);
+        if (MenuOn(kMenuTerminal)) addExtra(kTerminal, L"Open in Terminal", Glyph::Terminal);
+    }
+    add(kHidden, L"Show hidden files", Glyph::Hidden, L"Ctrl+H", true, showHidden_);
+    add(kDual, L"Two panes", Glyph::OpenPane, L"Ctrl+\\", false, dualPane_);
+    if (!thisPc) add(kExplorer, L"Open in Explorer", Glyph::FolderOpen);
+    add(kProperties, L"Properties", Glyph::Info, {}, true);
+    if (thisPc) add(kMore, L"Show more options", Glyph::More, L"Shift+F10", true);
+
+    edit_.Cancel();
+    const UINT cmd = contextMenu_.Show(hwnd_, screen, icons, items, theme_, dpi_, thisPc ? UINT(kMore) : 0u);
+    if (cmd >= kViewBase && cmd < kViewBase + 4) {
+        SetViewMode(static_cast<ViewMode>(cmd - kViewBase));
+        return false;
+    }
+    switch (cmd) {
+    case kNewFolder: BeginNewFolder(); break;
+    case kPaste: ClipboardPaste(); break;
+    case kRefresh: tabs_->Refresh(id); break;
+    case kPin: pinned ? UnpinFolder(dir) : PinFolder(dir); break;
+    case kJump: ToggleJumpShortcut(dir); break;
+    case kCopyPath: SetClipboardText(hwnd_, DisplayPath(dir)); break;
+    case kTerminal: OpenInTerminal(dir); break;
+    case kHidden: ToggleHidden(); break;
+    case kDual: ToggleDualPane(); break;
+    case kExplorer: OpenInExplorer(*runner_, dir, false); break;
+    case kProperties:
+        if (thisPc) {
+            if (!InvokeShellVerb(hwnd_, {win32::ThisPcPath()}, L"properties"))
+                ShowError(L"Properties isn't available here", L"Use \"Show more options\" for the full Windows menu.");
+        } else {
+            ShowShellProperties(hwnd_, dir);
+        }
+        break;
+    case kMore: return true;
+    default: break;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return false;
+}
+
+void MainWindow::ShowClassicBackgroundMenu(POINT screen) {
     const TabState* tab = ActiveTab();
     if (!tab || tab->currentPath.Empty()) return;
     if (IsThisPcTab(*tab)) {

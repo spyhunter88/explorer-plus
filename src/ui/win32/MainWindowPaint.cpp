@@ -1062,6 +1062,10 @@ void MainWindow::PaintSidebar() {
             continue;
         }
         if (ID2D1Bitmap* icon = icons_->Icon(0, item.path, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
+        // Overlay của Shell (Dropbox, OneDrive...) như ở danh sách chính; This PC là mục ảo, không có overlay.
+        if (item.kind != SidebarItem::Kind::ThisPc && !item.path.Empty())
+            if (ID2D1Bitmap* overlay = icons_->Overlay(item.path, Px(kIcon), renderer_))
+                renderer_.DrawBitmap(overlay, iconRect);
 
         if (item.kind != SidebarItem::Kind::Drive) {
             // "Gần đây": rê chuột → nút × để ẩn mục khỏi danh sách.

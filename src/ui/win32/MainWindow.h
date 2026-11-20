@@ -476,6 +476,8 @@ private:
     void ShowItemMenu(POINT screen);
     void ShowClassicItemMenu(POINT screen);
     void ShowBackgroundMenu(POINT screen);
+    bool ShowCompactBackgroundMenu(POINT screen);   // true: người dùng chọn "Show more options"
+    void ShowClassicBackgroundMenu(POINT screen);
     void ShowSidebarMenu(size_t item, POINT screen);
     void ShowClassicSidebarMenu(size_t item, POINT screen);
 
