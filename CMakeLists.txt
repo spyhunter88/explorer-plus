@@ -19,8 +19,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Mặc định: Windows build cả ứng dụng; OS khác chỉ build core + test (UI macOS chưa có).
-if(WIN32)
+# Mặc định: Windows và macOS build cả ứng dụng; OS khác chỉ build core + test.
+if(WIN32 OR APPLE)
     set(_dnfm_app_default ON)
 else()
     set(_dnfm_app_default OFF)
@@ -155,9 +155,32 @@ if(WIN32)
     )
     set(DNFM_HAS_PLATFORM ON)
 elseif(APPLE)
-    # Chưa có mã nguồn platform macOS (src/platform/macos): chỉ build core + test.
-    message(STATUS "macOS: chưa có src/platform/macos — chỉ build dnfm_core và dnfm_core_tests.")
-    set(DNFM_HAS_PLATFORM OFF)
+    # Objective-C++ (.mm) cho phần gọi Foundation / AppKit / CoreServices; C++ thuần (.cpp) cho phần POSIX.
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    set(CMAKE_OBJCXX_EXTENSIONS OFF)
+    set(PLATFORM_SOURCES
+        src/platform/macos/MacUtil.mm
+        src/platform/macos/MacFileSystem.mm
+        src/platform/macos/MacWatcher.mm
+        src/platform/macos/MacIconProvider.mm
+        src/platform/macos/MacEnvironment.mm
+        src/platform/macos/MacSpotlight.mm
+        src/platform/macos/MacTags.mm
+        src/platform/macos/MacLaneLock.cpp
+    )
+    set(PLATFORM_HEADERS
+        src/platform/macos/MacUtil.h
+        src/platform/macos/MacFileSystem.h
+        src/platform/macos/MacWatcher.h
+        src/platform/macos/MacIconProvider.h
+        src/platform/macos/MacEnvironment.h
+        src/platform/macos/MacSpotlight.h
+        src/platform/macos/MacTags.h
+        src/platform/macos/MacLaneLock.h
+    )
+    set(DNFM_HAS_PLATFORM ON)
 else()
     set(DNFM_HAS_PLATFORM OFF)
 endif()
@@ -176,8 +199,10 @@ if(DNFM_BUILD_PLATFORM)
         target_link_libraries(dnfm_platform PUBLIC shell32 shlwapi ole32 oleaut32 uuid shcore comctl32)
     else()
         target_compile_options(dnfm_platform PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+        set_target_properties(dnfm_platform PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
         target_link_libraries(dnfm_platform PUBLIC
-            "-framework Foundation" "-framework CoreServices" "-framework AppKit" "-framework QuickLookThumbnailing")
+            "-framework Foundation" "-framework CoreServices" "-framework AppKit" "-framework QuickLookThumbnailing"
+            "-framework UniformTypeIdentifiers")
     endif()
 
     if(DNFM_BUILD_TESTS AND WIN32)
@@ -187,6 +212,21 @@ if(DNFM_BUILD_PLATFORM)
             tests/platform/win32/Win32FileSystemTest.cpp
             tests/platform/win32/Win32WatcherTest.cpp
             tests/platform/win32/Win32MiscTest.cpp
+        )
+        target_include_directories(dnfm_platform_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/common
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/core
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform)
+        target_link_libraries(dnfm_platform_tests PRIVATE dnfm_platform)
+        dnfm_set_warnings(dnfm_platform_tests)
+        add_test(NAME dnfm_platform_tests COMMAND dnfm_platform_tests)
+    elseif(DNFM_BUILD_TESTS AND APPLE)
+        add_executable(dnfm_platform_tests
+            tests/common/TestMain.cpp
+            tests/platform/macos/MacUtilTest.cpp
+            tests/platform/macos/MacFileSystemTest.cpp
+            tests/platform/macos/MacWatcherTest.cpp
+            tests/platform/macos/MacMiscTest.cpp
         )
         target_include_directories(dnfm_platform_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/common
@@ -239,7 +279,24 @@ if(WIN32)
     )
     enable_language(RC)   # app.rc: icon ứng dụng (app.ico), VERSIONINFO
 elseif(APPLE)
-    message(FATAL_ERROR "Chưa có UI macOS (src/ui/macos). Build core + test: -DDNFM_BUILD_APP=OFF")
+    set(UI_SOURCES
+        src/ui/macos/main.mm
+        src/ui/macos/AppDelegate.mm
+        src/ui/macos/AppModel.mm
+        src/ui/macos/WindowController.mm
+        src/ui/macos/PaneController.mm
+        src/ui/macos/SidebarController.mm
+        src/ui/macos/TabBarView.mm
+        src/ui/macos/FileViews.mm
+        src/ui/macos/JobsView.mm
+        src/ui/macos/SearchWindow.mm
+        src/ui/macos/SettingsWindow.mm
+        src/ui/macos/Dialogs.mm
+        src/ui/macos/ShellOps.mm
+        src/ui/macos/IconCache.mm
+        src/ui/macos/Format.mm
+        src/ui/macos/MacAppHost.mm
+    )
 else()
     message(FATAL_ERROR "Ứng dụng chỉ hỗ trợ Windows và macOS. Trên OS khác, chỉ build core: -DDNFM_BUILD_APP=OFF")
 endif()
@@ -268,11 +325,32 @@ if(WIN32)
                           setupapi cfgmgr32)   # setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()
+    # ExplorerPlus.app. Info.plist: đăng ký mở thư mục, Services "Open in ExplorerPlus", lời giải thích quyền truy
+    # cập thư mục (src/ui/macos/Info.plist.in).
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${UI_SOURCES})
     target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-    set_target_properties(${PROJECT_NAME} PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
+    set(DNFM_BUNDLE_ID "com.explorerplus.ExplorerPlus" CACHE STRING "CFBundleIdentifier của ExplorerPlus.app")
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/macos/Info.plist.in
+        MACOSX_BUNDLE_GUI_IDENTIFIER ${DNFM_BUNDLE_ID}
+        MACOSX_BUNDLE_BUNDLE_NAME ExplorerPlus
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_ICON_FILE "")
     target_link_libraries(${PROJECT_NAME} PRIVATE
-        "-framework AppKit" "-framework QuartzCore" "-framework CoreText" "-framework Metal")
+        "-framework AppKit" "-framework Quartz" "-framework QuartzCore" "-framework UniformTypeIdentifiers")
+    target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/macos)
+    # Ký ad-hoc ("-") sau mỗi lần build: macOS nhớ quyền truy cập thư mục (TCC) theo chữ ký; Apple Silicon cũng
+    # không chạy mã chưa ký. Đặt DNFM_CODESIGN_IDENTITY="Developer ID Application: …" khi phát hành.
+    set(DNFM_CODESIGN_IDENTITY "-" CACHE STRING "Danh tính codesign cho ExplorerPlus.app (\"-\" = ad-hoc)")
+    if(DNFM_CODESIGN_IDENTITY)
+        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND codesign --force --sign "${DNFM_CODESIGN_IDENTITY}" --timestamp=none
+                    "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>"
+            COMMENT "Codesigning ExplorerPlus.app"
+            VERBATIM)
+    endif()
 endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)

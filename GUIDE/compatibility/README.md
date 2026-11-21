@@ -7,13 +7,40 @@ ExplorerPlus tách thành Core (C++20 chuẩn, dùng chung) và hai tầng riên
 | Thành phần | Windows 10/11 x64 | macOS 13+ (Apple Silicon) | Linux |
 |---|---|---|---|
 | `dnfm_core` + `dnfm_core_tests` | Có, chạy test thường xuyên | Build được theo [MACOS.md](MACOS.md); chưa chạy trên máy Mac thật | Có (chỉ dùng để kiểm tra tính khả chuyển) |
-| `dnfm_platform` (`src/platform/<os>`) | Có | **Chưa có** `src/platform/macos` | Không có kế hoạch |
-| Ứng dụng (`src/ui/<os>`) | Có (`ExplorerPlus.exe`) | **Chưa có** `src/ui/macos` | Không có kế hoạch |
-| Đóng gói (`tools/package.ps1`, Inno Setup) | Có | Không | Không |
+| `dnfm_platform` (`src/platform/<os>`) + test tích hợp | Có | Đã viết (`src/platform/macos`, Objective-C++, `tests/platform/macos`); **chưa biên dịch trên Mac** | Không có kế hoạch |
+| Ứng dụng (`src/ui/<os>`) | Có (`ExplorerPlus.exe`) | Đã viết (`src/ui/macos`, AppKit → `ExplorerPlus.app`); **chưa biên dịch, chưa chạy thử** | Không có kế hoạch |
+| Đóng gói | `tools/package.ps1`, Inno Setup | `.app` ký ad-hoc; chưa có icon, `.dmg`, notarize | Không |
 
-Tóm lại: trên macOS hiện chỉ build và chạy được Core cùng test của nó, chưa có ứng dụng để chạy. CMake tự chọn đúng phần này (`DNFM_BUILD_APP` và `DNFM_BUILD_PLATFORM` mặc định `OFF` ngoài Windows).
+CMake mặc định bật `DNFM_BUILD_APP` và `DNFM_BUILD_PLATFORM` trên Windows và macOS, tắt trên OS khác.
 
 Windows ARM64 chưa được build hay kiểm tra; gói phát hành chỉ có x64.
+
+## Tính năng trên macOS
+
+Giống bản Windows (cùng Core, cùng định dạng file cấu hình): một hoặc hai panel, nhiều tab mỗi panel (kéo tab sang panel kia, sang cửa sổ khác, hoặc ra ngoài thành cửa sổ mới), bốn kiểu xem, kiểu sắp xếp nhớ riêng từng thư mục, ô địa chỉ chia đoạn (chuột phải: thư mục con, copy / sửa địa chỉ), lịch sử Back / Forward (chuột phải), sidebar (Favorites, Pinned, Workspaces, Recent, cây ổ đĩa), panel xem trước, tìm theo tên và nội dung, copy / di chuyển / xoá chạy nền theo hàng đợi từng ổ với Pause / Cancel và hộp thoại trùng tên, cắt / dán (mục đang cắt vẽ mờ), kéo-thả với Finder, nén ZIP / giải nén, Eject ổ USB, Workspaces, menu chuột phải có bật / tắt từng lệnh, Cài đặt dùng chung mọi cửa sổ, gõ để nhảy, đóng cửa sổ khi còn thao tác thì chạy tiếp ở nền.
+
+Phím tắt: F2, F5, ⇧F5, F6, F7, Backspace (lên cấp), Delete (Thùng rác), Tab / ← / → (đổi panel) như Windows; thêm phím của Finder: ⌘↑ / ⌘↓, ⌘[ / ⌘], ⌘⌫, ⇧⌘G, ⇧⌘., ⌥⌘V (di chuyển), ⌥⌘C (copy đường dẫn). ⌘1–⌘4 = Biểu tượng lớn / nhỏ / Danh sách / Chi tiết (thứ tự của Windows Ctrl+Shift+1–4). Danh sách đầy đủ nằm trong menu của app.
+
+Khác vì hệ điều hành:
+
+| Windows | macOS |
+|---|---|
+| This PC | *Computer* (thư mục ảo `mac:computer`: các volume) |
+| Jump list trên taskbar | Menu của icon trên Dock, cùng nhóm: Pinned, Workspaces, Favorites, My Shortcuts |
+| Win+E, "Open with ExplorerPlus", thay Explorer | Services › *Open in ExplorerPlus*, kéo thư mục lên icon Dock, `open -a ExplorerPlus <thư mục>`. macOS không cho thay Finder |
+| Format… | *Erase…* mở Disk Utility |
+| Overlay của Shell (OneDrive...) | Không có; thay bằng chấm màu tag Finder |
+| Menu Explorer đầy đủ (*Show more options*) | Không có tương đương; menu gọn có *Open With*, *Share*, *Show in Finder* |
+| Chế độ hộp thoại copy của Windows | Không có |
+
+Chỉ có trên macOS:
+
+- **Tag Finder**: mục *Tags* ở sidebar (7 tag màu + tag người dùng thêm, lưu ở `tags.txt`). Bấm một tag để xem mọi file mang tag đó (Spotlight, thư mục ảo `mac:tag:<tên>`); thả file lên một tag để gắn; chuột phải › *Tags ▸* để bật / tắt, *New Tag…*, *Remove All Tags*; cột *Tags* và chấm màu cạnh tên. Tag đọc / ghi đúng xattr Finder dùng, nên Finder thấy y như vậy.
+- **Quick Look**: Space mở bảng Quick Look (phóng ra từ icon). Panel xem trước dùng `QLPreviewView`, xem được trang PDF, Office, video.
+- **Spotlight** trong cửa sổ Tìm kiếm (nhanh, tìm cả chữ trong PDF / Office). Mục *Recent* cũng lấy từ Spotlight (file mở trong 30 ngày).
+- **Share** (AirDrop, Mail, Messages...) trong menu chuột phải và toolbar.
+- Biểu tượng proxy trên thanh tiêu đề (kéo thư mục đang mở sang app khác), badge số thao tác đang chạy trên icon Dock, nhận file "hứa hẹn" khi kéo từ Mail / Photos / trình duyệt.
+- Bundle (`.app`, `.framework`, thư viện Photos...) hiện như file, như Finder; mở bằng Enter / nháy đúp.
 
 ## Kết quả kiểm tra tính khả chuyển của Core
 
@@ -28,9 +55,8 @@ Lần kiểm tra gần nhất (2026-11-21):
 
 Chưa kiểm tra: build bằng Apple clang / libc++ trên máy Mac thật. Ai có máy Mac nên chạy [MACOS.md](MACOS.md) và ghi kết quả vào đây.
 
-## Việc cần làm để có ứng dụng macOS
+## Việc còn lại cho macOS
 
-1. `src/platform/macos` (Objective-C++): hiện thực các port trong `src/core/ports/` — `IFileSystem`, `IDirectoryWatcher` (FSEvents), `IIconProvider` (QuickLookThumbnailing / NSWorkspace), `IEnvironment`, `ILaneLock`. Thêm file vào nhánh `elseif(APPLE)` của mục *3. PLATFORM* trong `CMakeLists.txt` (đã sẵn phần link framework và `-fobjc-arc`).
-2. Test tích hợp `tests/platform/macos`, tương tự `tests/platform/win32`.
-3. `src/ui/macos` (AppKit, Metal / CoreText) và danh sách `UI_SOURCES` cho APPLE; CMake đã có sẵn khung `MACOSX_BUNDLE`.
-4. Đóng gói `.app` / `.dmg`, ký và notarize.
+1. Build lần đầu trên Mac thật, sửa lỗi biên dịch, chạy `dnfm_platform_tests`.
+2. Chạy thử bằng tay các tính năng ở trên (kéo-thả, tab giữa các cửa sổ, Quick Look, Eject, quyền truy cập thư mục).
+3. Icon `.icns`, gói `.dmg`, ký Developer ID và notarize.

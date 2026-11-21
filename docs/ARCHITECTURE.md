@@ -1,6 +1,6 @@
 # Kiến trúc ExplorerPlus
 
-> Trạng thái (2026-11-16, sau 0.8.0): mô tả kiến trúc **đang chạy** trên Windows; phần macOS vẫn là thiết kế. Các mục **[QĐ]** là quyết định đã chốt (bảng §15). Chỗ code khác thiết kế ban đầu được ghi ngay tại mục đó; việc còn dở theo dõi ở [docs/plans/architecture-fixes.md](plans/architecture-fixes.md).
+> Trạng thái (2026-11-16, sau 0.8.0): mô tả kiến trúc **đang chạy** trên Windows; phần macOS đã có mã nguồn (§11.3) nhưng chưa biên dịch / chạy trên máy Mac. Các mục **[QĐ]** là quyết định đã chốt (bảng §15). Chỗ code khác thiết kế ban đầu được ghi ngay tại mục đó; việc còn dở theo dõi ở [docs/plans/architecture-fixes.md](plans/architecture-fixes.md).
 > Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../GUIDE/compatibility/Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
 
 ## Mục lục
@@ -111,7 +111,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE dnfm_core dnfm_platform)
 
 Đã hiện thực trong [CMakeLists.txt](../CMakeLists.txt):
 - Target `dnfm_check_core_includes` chạy [cmake/CheckCoreIncludes.cmake](../cmake/CheckCoreIncludes.cmake) mỗi lần build và báo lỗi nếu `src/core` include header OS (`windows.h`, `Foundation/`, `unistd.h`...), `platform/`, `ui/` hoặc `../`.
-- Mặc định build `dnfm_core` + `dnfm_core_tests` (mọi OS); trên Windows thêm `dnfm_platform` + `dnfm_platform_tests` (`DNFM_BUILD_PLATFORM`) và ứng dụng `ExplorerPlus.exe` (`DNFM_BUILD_APP`). Trên macOS hiện chỉ build core + test cho tới khi có mã nguồn platform/UI.
+- Mặc định build `dnfm_core` + `dnfm_core_tests` (mọi OS); trên Windows thêm `dnfm_platform` + `dnfm_platform_tests` (`DNFM_BUILD_PLATFORM`) và ứng dụng `ExplorerPlus.exe` (`DNFM_BUILD_APP`). Trên macOS cũng vậy: `dnfm_platform` (`src/platform/macos`) + `dnfm_platform_tests` và `ExplorerPlus.app` (§11.3).
 
 Bố cục `src/core` hiện tại:
 
@@ -614,6 +614,36 @@ Mục mới của sidebar dùng bit `kSectionWorkspaces = 4` (thêm vào cuối 
 - Mỗi mục là `IShellLink` tới chính exe: thư mục → tham số là đường dẫn (giống "Open with ExplorerPlus"); workspace → `--new-window --workspace=<id>`.
 - Dựng lại (`MainWindow::UpdateJumpListNow`) khi khởi động, sau mỗi lần nạp Quick access (30 giây/lần), khi ghim/bỏ ghim, đổi workspace, đổi Cài đặt — chỉ khi nội dung khác lần trước (so chuỗi chữ ký). Mục người dùng gỡ khỏi jump list (`BeginList` trả về) bị bỏ qua trong lần dựng đó; nếu là mục của *My shortcuts* thì bỏ luôn khỏi danh sách.
 - Không đặt AppUserModelID riêng (giữ ID mặc định theo đường dẫn exe) để không tách nút taskbar / mục ghim sẵn có của người dùng. Nhiều cửa sổ cùng dựng jump list: cửa sổ dựng sau cùng thắng (nhóm *Pinned* lấy theo cửa sổ đó).
+
+### 11.3 Platform và UI macOS ([src/platform/macos](../src/platform/macos), [src/ui/macos](../src/ui/macos))
+
+Trạng thái: đã viết, **chưa biên dịch / chạy trên máy Mac**. Tính năng so với Windows: [GUIDE/compatibility/README.md](../GUIDE/compatibility/README.md).
+
+**Platform** (Objective-C++, ARC):
+
+| File | Vai trò |
+|---|---|
+| `MacUtil` | errno → `FsErrorCode`; `PathKeyOf` (gập hoa/thường + NFD, như APFS); `SortKeyFor` (hai tầng: bỏ dấu rồi có dấu, dãy số mã hoá theo độ dài → `memcmp` cho thứ tự kiểu Finder); `iconClass`; nhận diện bundle; thư mục ảo `mac:computer` / `mac:tag:<tên>`; `ReadWholeFile` / `WriteFileAtomic` |
+| `MacFileSystem` | `readdir` + `fstatat` (bundle báo là file có `EntryFlag_Package`; symlink tới thư mục có cả `Symlink` và `Directory`); `copyfile()` có clone APFS, giữ xattr / ACL / tag, tiến độ + huỷ qua callback; ghi đè = copy ra tên tạm rồi `rename`; `renamex_np(RENAME_EXCL)`; Thùng rác = `-[NSFileManager trashItemAtURL:]`; xoá đệ quy không đi theo symlink, gỡ cờ khoá `uchg`; `GetVolume`: `statfs`, lane theo đĩa vật lý (`/dev/disk3s1` → `disk3`), ổ mạng mỗi share một lane |
+| `MacWatcher` | Một `FSEventStream` (`FileEvents`, `WatchRoot`) mỗi thư mục, chung một dispatch queue tuần tự; chỉ chuyển sự kiện của mục con trực tiếp; so cả đường dẫn firmlink `/System/Volumes/Data/...`; `RootChanged` / không mở được → `overflow` rồi ngừng; `mac:computer` theo dõi `/Volumes` |
+| `MacIconProvider` | `NSWorkspace iconForContentType:` / `iconForFile:`, thumbnail `QLThumbnailGenerator` (chờ có huỷ); bitmap BGRA premultiplied đúng `sizePx`. Không có overlay |
+| `MacEnvironment` | `~/Library/Application Support/ExplorerPlus` (hoặc `$EXPLORERPLUS_DATA_DIR`), thư mục quen thuộc, volume (`mountedVolumeURLs…`; `usb` = tháo được và không phải ổ trong), Gần đây = Spotlight `kMDItemLastUsedDate` 30 ngày |
+| `MacLaneLock` | `flock` trên `$TMPDIR/ExplorerPlus.lanes/lane-<fnv>.lock`; mỗi lần giành là một fd riêng nên hai cửa sổ trong cùng tiến trình cũng loại trừ nhau |
+| `MacSpotlight`, `MacTags` | `MDQuery` đồng bộ; tag Finder qua xattr `com.apple.metadata:_kMDItemUserTags` |
+
+**UI** (AppKit, không dùng nib). Một tiến trình, nhiều cửa sổ; mỗi cửa sổ có `AppController` riêng như bản Windows, nên `MacLaneLock` vẫn cần.
+
+| File | Vai trò |
+|---|---|
+| `main.mm`, `AppDelegate` | Menu chính, Dock menu (= jump list), `application:openURLs:`, Services "Open in ExplorerPlus", khôi phục phiên, badge số job trên Dock, hỏi khi thoát lúc còn thao tác |
+| `AppModel` | Dịch vụ platform dùng chung và dữ liệu mọi cửa sổ: `settings.txt`, `folders.txt`, `workspaces.txt`, `session.txt`, `tags.txt` (đọc lại → sửa → ghi dưới `flock` file `.lock`), sidebar nạp nền; báo thay đổi bằng `kEPModelChangedNotification` |
+| `MacAppHost` | `PostToUI` = `dispatch_async(main)`, `RequestRender` gộp; `Detach` bỏ task của cửa sổ đã đóng |
+| `WindowController` | Bố cục (`NSSplitView`: sidebar · hai panel · xem trước), toolbar, mọi lệnh menu (responder chain), clipboard (cắt = ghi URL + đánh dấu riêng, so `changeCount`), kéo-thả (`DecideDropEffect`: ⌥ = copy, ⌘ = di chuyển; file hứa hẹn qua `NSFilePromiseReceiver`), job + xung đột (sheet), workspace, tag, Quick Look, lưu phiên, chạy nền khi đóng |
+| `PaneController` | Một panel: `EPTabBarView`, hàng điều hướng (`NSPathControl`), banner lỗi, `NSTableView` (Chi tiết) / `NSCollectionView` (ba kiểu lưới), thanh trạng thái. Giữ bản sao `DirectoryView` để số hàng luôn khớp `reloadData`; đồng bộ vùng chọn hai chiều với `TabManager` |
+| `SidebarController` | `NSOutlineView` source list; cây volume nạp nền; thả vào Pinned = ghim, thả lên tag = gắn tag |
+| `TabBarView`, `FileViews`, `JobsView` | View tự vẽ / tuỳ biến: thanh tab (kéo tab qua pasteboard `com.explorerplus.tab`), ô tên có chấm tag, mục lưới, thanh tiến độ job |
+| `IconCache` | Cache icon theo `iconClass` / đường dẫn, thumbnail, tag; nạp nền, báo bằng notification gộp 50 ms |
+| `SearchWindow`, `SettingsWindow`, `Dialogs`, `ShellOps`, `Format` | Tìm kiếm (Core hoặc Spotlight), Cài đặt (áp dụng ngay), `NSAlert`, Open With / Terminal / nén `ditto` · `zip` / giải nén `ditto` · `bsdtar` / Eject, chuỗi hiển thị |
 
 ---
 
