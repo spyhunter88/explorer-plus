@@ -131,13 +131,6 @@ struct JobQueue::ScanTree {
     }
 };
 
-namespace {
-
-// So khớp byte — chỉ dùng cho các đường dẫn Core tự dựng từ cùng một gốc (cùng cách viết).
-bool IsUnder(const Path& child, const Path& parent) { return IsUnderKey(child.Str(), parent.Str()); }
-
-} // namespace
-
 // ---------------------------------------------------------------------------
 // Vòng đời
 // ---------------------------------------------------------------------------

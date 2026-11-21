@@ -14,6 +14,7 @@
 #include <cwctype>
 
 #include "ConflictDialog.h"
+#include "DeviceEject.h"
 #include "DragDrop.h"
 #include "Format.h"
 #include "Archive.h"
@@ -3559,7 +3560,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     enum : UINT {
         kCut = 1, kCopy, kRename, kShare, kDelete,
         kOpen, kNewTab, kOtherPane, kOpenWith, kParent, kPinSidebar, kPinQuick, kJumpList, kCopyPath, kTerminal,
-        kCompress, kExtract, kExtractTo, kExtractHere, kEject, kRemoveRecent, kProperties, kMore
+        kCompress, kExtract, kExtractTo, kExtractHere, kEject, kFormat, kRemoveRecent, kProperties, kMore
     };
     const bool inList = !s.sidebarIndex;
     const Path first = s.paths[0];
@@ -3569,6 +3570,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
                          });
     const DriveInfo* drive = s.drive ? DriveFor(first) : nullptr;
     const bool removable = drive && drive->kind == VolumeKind::Removable;
+    const bool usb = drive && drive->usb && s.paths.size() == 1;   // USB flash, ổ cứng / SSD ngoài
     const bool fileItems = !s.drive && !s.thisPc;   // file / thư mục thật (cắt, xoá, chia sẻ được)
 
     // Hàng icon.
@@ -3624,7 +3626,8 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         items.back().submenu = {{kExtractTo, ExtractToLabel(first), Glyph::NewFolder},
                                 {kExtractHere, L"Extract here", Glyph::FolderOpen}};
     }
-    if (removable) addExtra(kEject, L"Eject", nullptr);
+    if (removable || usb) addExtra(kEject, L"Eject", nullptr);
+    if (usb) addExtra(kFormat, L"Format…", nullptr);
     if (s.recent) addExtra(kRemoveRecent, L"Remove from Recent", Glyph::Cancel);
     add(kProperties, L"Properties", Glyph::Info, L"Alt+Enter", true);
     add(kMore, L"Show more options", Glyph::More, L"Shift+F10", true);
@@ -3710,9 +3713,14 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
     case kExtractTo: ExtractArchiveTo(first, true); break;
     case kExtractHere: ExtractArchiveTo(first, false); break;
     case kEject:
-        shellVerb(L"eject", L"Eject");
-        ReloadPlaces();
+        if (usb) {
+            EjectDrive(first);
+        } else {   // ổ CD, thẻ nhớ trong đầu đọc gắn sẵn: verb của Explorer (đẩy khay / tháo đĩa)
+            shellVerb(L"eject", L"Eject");
+            ReloadPlaces();
+        }
         break;
+    case kFormat: FormatDrive(first); break;
     case kRemoveRecent: HideRecent(first); break;
     case kProperties:
         if (s.paths.size() == 1) ShowShellProperties(hwnd_, first);
@@ -3752,6 +3760,48 @@ void MainWindow::ExtractArchiveTo(const Path& archive, bool subfolder) {
     }
     shellOps_->StartExtract(archive, dest);
     UpdateShutdownBlock();
+}
+
+// Mọi tab (hai panel) đang ở trong ổ `root` chuyển về This PC, chọn sẵn ổ đó: watcher bỏ handle thư mục
+// trên ổ, nên Windows gỡ / format được ổ mà không báo "đang được dùng" vì chính app.
+void MainWindow::LeaveDrive(const Path& root) {
+    if (!tabs_ || root.Str().size() < 2 || root.Str()[1] != ':') return;
+    const std::string drive = root.Str().substr(0, 2);   // "E:"
+    std::vector<TabId> inside;
+    for (int s = 0; s < 2; ++s)
+        for (const auto& t : tabs_->State().Pane(static_cast<PaneSide>(s)).tabs)
+            if (t.currentPath.Str().size() >= 2 && SamePathCI(t.currentPath.Str().substr(0, 2), drive))
+                inside.push_back(t.id);
+    for (TabId id : inside) {
+        tabs_->Navigate(id, win32::ThisPcPath());
+        ExpectSelection(id, drive, win32::ThisPcPath());
+    }
+}
+
+// Gỡ an toàn thiết bị USB của ổ trên luồng nền (có thể mất vài giây); lỗi báo bằng hộp thoại của app.
+void MainWindow::EjectDrive(const Path& root) {
+    const DriveInfo* d = DriveFor(root);
+    if (!d || root.Str().empty()) return;
+    const std::wstring name = win32::Widen(d->displayName);
+    const wchar_t letter = static_cast<wchar_t>(root.Str()[0]);
+    LeaveDrive(root);
+    runner_->Post([this, letter, name] {
+        std::wstring error;
+        const bool ok = EjectUsbDrive(letter, error);
+        host_.PostToUI([this, ok, name, error] {
+            if (!ok) ShowError(L"Couldn't eject " + name, error);
+            ReloadPlaces();
+        });
+    });
+}
+
+// Hộp thoại Format của Windows (verb "format" trong menu Explorer của ổ): giống hệt Explorer, kể cả việc
+// tự xin quyền quản trị với ổ cứng USB.
+void MainWindow::FormatDrive(const Path& root) {
+    LeaveDrive(root);
+    if (!InvokeShellVerb(hwnd_, {root}, L"format"))
+        ShowError(L"Format isn't available here", L"Use \"Show more options\" for the full Windows menu.");
+    ReloadPlaces();
 }
 
 // Windows Terminal nếu có, ngược lại PowerShell — mở tại thư mục `dir`.

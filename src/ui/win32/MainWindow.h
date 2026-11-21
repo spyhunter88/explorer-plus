@@ -502,6 +502,11 @@ private:
     void ExtractArchiveTo(const Path& archive, bool subfolder);
     std::wstring ExtractToLabel(const Path& archive) const;   // Extract to "photos\"
     AppMenuItem  ArchiveMenuItem(UINT toFolderId, UINT hereId, const Path& archive) const;
+    // Ổ USB (DriveInfo::usb): Eject / Format từ menu gọn. Cả hai đưa các tab đang ở trong ổ về This PC trước,
+    // để handle theo dõi thư mục của app không giữ ổ lại.
+    void LeaveDrive(const Path& root);
+    void EjectDrive(const Path& root);
+    void FormatDrive(const Path& root);
     void ShowHistoryMenu(PaneSide side, bool back, POINT screen);
     void ShowViewMenu(POINT screen);
     void ShowHeaderMenu(PaneSide side, std::optional<int> column, POINT screen);

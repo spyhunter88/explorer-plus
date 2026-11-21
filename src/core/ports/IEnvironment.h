@@ -22,6 +22,9 @@ struct DriveInfo {
     uint64_t   totalBytes = 0;
     uint64_t   freeBytes = 0;
     bool       ready = false;   // false: ổ CD trống, ổ mạng mất kết nối...
+    // Gắn qua USB (USB flash, ổ cứng / SSD ngoài, đầu đọc thẻ USB) và không phải ổ hệ thống:
+    // menu có Eject (gỡ thiết bị an toàn) và Format.
+    bool       usb = false;
 };
 
 class IEnvironment {

@@ -233,6 +233,7 @@ if(WIN32)
         src/ui/win32/SearchWindow.cpp
         src/ui/win32/Workspaces.cpp
         src/ui/win32/JumpList.cpp
+        src/ui/win32/DeviceEject.cpp
         src/ui/win32/app.manifest
         src/ui/win32/app.rc
     )
@@ -263,7 +264,8 @@ if(WIN32)
         EXPLORERPLUS_VERSION_MINOR=${PROJECT_VERSION_MINOR}
         EXPLORERPLUS_VERSION_PATCH=${PROJECT_VERSION_PATCH}
         EXPLORERPLUS_VERSION_STRING="${PROJECT_VERSION}")
-    target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32 uxtheme)
+    target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32 uxtheme
+                          setupapi cfgmgr32)   # setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${UI_SOURCES})

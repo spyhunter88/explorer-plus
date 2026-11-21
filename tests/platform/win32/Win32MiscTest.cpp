@@ -158,6 +158,7 @@ TEST(Win32Environment_KnownPlacesAndDrives) {
             CHECK(d.ready);
             CHECK(d.totalBytes > 0);
             CHECK(d.freeBytes <= d.totalBytes);
+            CHECK(!d.usb);   // ổ hệ thống không bao giờ có Eject / Format, kể cả Windows To Go
         }
     }
     CHECK(found);

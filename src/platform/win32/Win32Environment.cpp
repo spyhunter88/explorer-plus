@@ -6,9 +6,11 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <winioctl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cwctype>
 
 using Microsoft::WRL::ComPtr;
@@ -37,6 +39,25 @@ Utf8 DisplayName(const Path& path) {
     }
     const std::string_view fallback = path.FileName();
     return fallback.empty() ? path.Str() : Utf8(fallback);
+}
+
+// Ổ `letter` nằm trên thiết bị gắn qua USB? Mở volume với quyền truy cập 0 (không cần quyền quản trị,
+// không đọc đĩa) rồi hỏi loại bus của thiết bị lưu trữ. Ổ cứng / SSD USB báo DRIVE_FIXED nên phải hỏi bus.
+bool IsUsbVolume(wchar_t letter) {
+    const wchar_t device[] = {L'\\', L'\\', L'.', L'\\', letter, L':', L'\0'};
+    win32::UniqueHandle volume(CreateFileW(device, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                                           nullptr));
+    if (!volume.Valid()) return false;
+    STORAGE_PROPERTY_QUERY query{};
+    query.PropertyId = StorageDeviceProperty;
+    query.QueryType = PropertyStandardQuery;
+    STORAGE_DEVICE_DESCRIPTOR descriptor{};   // chỉ cần phần đầu (BusType); các chuỗi phía sau bị cắt cũng được
+    DWORD bytes = 0;
+    if (!DeviceIoControl(volume.Get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &descriptor,
+                         sizeof(descriptor), &bytes, nullptr) ||
+        bytes < offsetof(STORAGE_DEVICE_DESCRIPTOR, BusType) + sizeof(descriptor.BusType))
+        return false;
+    return descriptor.BusType == BusTypeUsb;
 }
 
 } // namespace
@@ -170,6 +191,9 @@ std::vector<DriveInfo> Win32Environment::Drives() const {
     SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
 
     std::vector<DriveInfo> out;
+    wchar_t windowsDir[MAX_PATH] = {};
+    const wchar_t systemLetter =
+        GetSystemWindowsDirectoryW(windowsDir, MAX_PATH) ? static_cast<wchar_t>(towupper(windowsDir[0])) : L'C';
     const DWORD mask = GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if (!(mask & (1u << i))) continue;
@@ -186,6 +210,9 @@ std::vector<DriveInfo> Win32Environment::Drives() const {
         case DRIVE_RAMDISK: d.kind = VolumeKind::Virtual; break;
         default: d.kind = VolumeKind::Unknown; break;
         }
+        // Ổ hệ thống (Windows To Go) không bao giờ được coi là ổ USB rút ra được.
+        if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE) && towupper(root[0]) != systemLetter)
+            d.usb = IsUsbVolume(root[0]);
 
         ULARGE_INTEGER freeForUser{}, total{};
         d.ready = GetDiskFreeSpaceExW(root, &freeForUser, &total, nullptr) != FALSE;

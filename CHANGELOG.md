@@ -6,6 +6,8 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- Menu gọn của **ổ USB** (USB flash, ổ cứng / SSD gắn ngoài, đầu đọc thẻ USB; ở sidebar và trong This PC): **Eject** gỡ thiết bị an toàn như *Safely Remove Hardware*, kể cả ổ cứng USB mà Windows coi là ổ cố định; **Format…** mở hộp thoại Format của Windows. Trước khi gỡ / format, tab đang ở trong ổ chuyển về This PC để app không giữ ổ; ổ đang bị chương trình khác dùng thì báo lỗi rõ. Ổ hệ thống không có hai mục này.
+- Hướng dẫn build Core trên macOS (Apple Silicon) và trang tình trạng tương thích nền tảng: `GUIDE/compatibility/`.
 - **Kiểu sắp xếp nhớ theo từng thư mục**: bấm tiêu đề cột là lưu cho riêng thư mục đó (file `folders.txt`, dùng chung mọi cửa sổ), lần sau mở lại đúng thứ tự ngay từ lần vẽ đầu; thư mục chưa đổi gì vẫn theo mặc định (Tên tăng, thư mục trước) như Explorer. Danh sách là cache 500 thư mục: thư mục được ghi nhận từ lần đầu mở, khi đầy thì giữ lại Quick access + thư mục đã ghim trước, rồi tới các thư mục hay dùng / dùng gần đây nhất.
 - Thả được file **kéo từ WinRAR, 7-Zip** (và đính kèm mail, ảnh từ trình duyệt) vào panel, tab, ô địa chỉ hay thư mục trong danh sách. Những nguồn này chỉ dựng nội dung lúc thả nên app không đọc được đường dẫn: app xác định thư mục nhận rồi giao cho `IDropTarget` của chính thư mục đó, tiến trình và xử lý trùng tên là của Windows (không đi qua hàng đợi job của app).
 - Mục vừa **Ctrl+X (cắt)** được vẽ mờ như File Explorer, kể cả khi cắt từ Explorer; Esc hoặc clipboard đổi thì hết mờ.
@@ -20,6 +22,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Như Explorer: bấm vào phần trống của một hàng (ngoài icon + tên — ví dụ cột ngày, loại, kích thước) thì nhả chuột = chọn hàng đó, còn kéo = khung chọn; bấm vào icon / tên thì vẫn chọn ngay và kéo là kéo-thả file (Chi tiết, Danh sách, Biểu tượng nhỏ).
 
 ### Đổi
+- Tài liệu: README tách thành `GUIDE/FEATURES.md` (tính năng, cách dùng), `GUIDE/DEVELOPMENT.md` (phát triển, build, cài đặt), `GUIDE/VERSION.md` (thông tin phiên bản); `Huong_Dan_Kien_Truc_Dual_Native.md` chuyển vào `GUIDE/compatibility/`.
 - Chế độ Chi tiết: khung chọn / hover của một hàng rộng đúng bằng cụm cột đang hiện, nên chữ ở cột cuối không còn dính mép phải của khung và khung phủ đúng phần bấm được của hàng.
 - Kiểu sắp xếp không còn theo tab: đi tới thư mục khác là lấy kiểu sắp xếp của thư mục đó (xem phần Thêm).
 - Shortcut (`.lnk`) luôn hiện tên không có đuôi trong danh sách, kể cả khi đang bật *File name extensions* — như Explorer. Các loại file khác vẫn theo công tắc đó.
@@ -29,6 +32,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
 
 ### Sửa
+- Test Core build ngoài Windows: hai test khoá lane của JobQueue chỉ qua trên Windows (dựa vào việc `sleep_for` làm tròn lên ~15,6ms), và cảnh báo `-Wunused-function` của GCC / clang trong `JobQueue.cpp`.
 - Kéo file từ cửa sổ WinRAR thả vào app báo "không tìm thấy đường dẫn": WinRAR chỉ đưa tên trần (`a.txt`) lúc bắt đầu kéo, tới lúc thả mới giải nén vào `%TEMP%\Rar$DRa…` và đưa đường dẫn đầy đủ. App giờ đọc lại danh sách file lúc thả (và luôn copy, không move bản tạm của nguồn).
 - Menu con của menu gọn (*Extract*) chỉ chớp rồi tắt: menu con coi con trỏ còn nằm trên mục cha là "rê về menu cha" nên đóng ngay. Giờ chỉ đóng khi chuột sang mục khác của menu cha; bấm lại mục cha cũng không đóng menu con.
 

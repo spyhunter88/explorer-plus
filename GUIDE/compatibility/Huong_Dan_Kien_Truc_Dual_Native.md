@@ -1,6 +1,8 @@
 # Hướng dẫn Kiến trúc Dual-Native cho File Manager
 
-> Tài liệu kiến trúc chi tiết (threading, ownership, encoding, luồng dữ liệu, xử lý lỗi, mục tiêu hiệu năng) nằm ở [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Interface ở mục 2 dưới đây đã được thay bằng thiết kế trong §7 của tài liệu đó.
+> Tài liệu kiến trúc chi tiết (threading, ownership, encoding, luồng dữ liệu, xử lý lỗi, mục tiêu hiệu năng) nằm ở [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md). Interface ở mục 2 dưới đây đã được thay bằng thiết kế trong §7 của tài liệu đó.
+>
+> Tình trạng tương thích hiện tại của từng nền tảng: [README.md](README.md) trong thư mục này. Lệnh build mới nhất: [Windows](../DEVELOPMENT.md), [macOS](MACOS.md); các lệnh ở mục 3 dưới đây là bản gốc, giữ lại để tham khảo.
 
 Dự án này sử dụng kiến trúc kết hợp **C++20 (Core)** và **Dual UI (Direct2D cho Windows, AppKit/Metal cho macOS)** để đạt được tốc độ cao nhất (ngang File Pilot).
 

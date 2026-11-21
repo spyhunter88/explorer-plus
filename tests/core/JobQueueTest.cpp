@@ -641,7 +641,10 @@ struct TwoQueues {
         fs.AddDir("/dst");
         fs.AddDir("/other");
         fs.SetVolume("/other", "disk1", "vol1");
-        fs.SetCopySpeed(10, 3ms);
+        // 40 chunk × 15ms ≈ 600ms mỗi job, trên mọi OS: các test dưới cần job A còn chạy sau ~150ms.
+        // (3ms chỉ đủ chậm trên Windows, nơi sleep_for làm tròn lên ~15,6ms; Linux / macOS ngủ đúng 3ms
+        // nên job xong trong ~120ms.)
+        fs.SetCopySpeed(10, 15ms);
         a = std::make_unique<JobQueue>(fs, host, &lanes);
         b = std::make_unique<JobQueue>(fs, host, &lanes);
     }

@@ -1,7 +1,7 @@
 # Kiến trúc ExplorerPlus
 
 > Trạng thái (2026-11-16, sau 0.8.0): mô tả kiến trúc **đang chạy** trên Windows; phần macOS vẫn là thiết kế. Các mục **[QĐ]** là quyết định đã chốt (bảng §15). Chỗ code khác thiết kế ban đầu được ghi ngay tại mục đó; việc còn dở theo dõi ở [docs/plans/architecture-fixes.md](plans/architecture-fixes.md).
-> Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
+> Tài liệu này bổ sung cho [Huong_Dan_Kien_Truc_Dual_Native.md](../GUIDE/compatibility/Huong_Dan_Kien_Truc_Dual_Native.md). Khi hai tài liệu mâu thuẫn, tài liệu này được ưu tiên.
 
 ## Mục lục
 
