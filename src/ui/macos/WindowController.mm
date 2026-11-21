@@ -944,7 +944,7 @@ constexpr NSInteger kViewTagBase = 100;   // menu Kiểu xem: tag = 100 + ViewMo
     const Path dir = [self activeDir];
     [self newTab:[self activeSide] path:dir.Empty() ? AppModel::Get().env.HomeDirectory() : dir activate:YES];
 }
-- (IBAction)closeTab:(id)sender {
+- (IBAction)closeActiveTab:(id)sender {
     if (const TabState* t = [self activeTab:[self activeSide]]) [self closeTab:t->id];
 }
 - (IBAction)nextTab:(id)sender { [self cycleTab:1]; }

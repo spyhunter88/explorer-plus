@@ -317,7 +317,7 @@ constexpr NSEventModifierFlags kCmdOpt = NSEventModifierFlagCommand | NSEventMod
     Add(file, @"Open in New Tab", @selector(openInNewTab:), FKey(NSDownArrowFunctionKey), kCmdOpt);
     Add(file, @"Quick Look", @selector(quickLook:), @"y");
     [file addItem:[NSMenuItem separatorItem]];
-    Add(file, @"Close Tab", @selector(closeTab:), @"w");
+    Add(file, @"Close Tab", @selector(closeActiveTab:), @"w");
     Add(file, @"Close Window", @selector(performClose:), @"w", kCmdShift);
     [file addItem:[NSMenuItem separatorItem]];
     Add(file, @"Get Info", @selector(getInfo:), @"i");

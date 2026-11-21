@@ -15,6 +15,7 @@
 #include "UiTypes.h"
 #include "macos/MacUtil.h"
 
+#import "BreadcrumbView.h"
 #import "Dialogs.h"
 #import "FileViews.h"
 #import "IconCache.h"
@@ -75,24 +76,6 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 
 } // namespace
 
-// Ô địa chỉ: chuột phải một đoạn → danh sách thư mục con + Copy / Edit Address.
-@interface EPPathControl : NSPathControl
-@property(nonatomic, copy) NSMenu* (^menuProvider)(NSPathControlItem* item, NSEvent* event);
-@end
-
-@implementation EPPathControl
-- (NSMenu*)menuForEvent:(NSEvent*)event {
-    NSPathControlItem* hit = nil;
-    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    NSPathCell* cell = (NSPathCell*)self.cell;
-    if ([cell isKindOfClass:[NSPathCell class]]) {
-        NSPathComponentCell* c = [cell pathComponentCellAtPoint:p withFrame:self.bounds inView:self];
-        for (NSPathControlItem* item in self.pathItems)
-            if (c && [item.title isEqualToString:c.title]) hit = item;
-    }
-    return self.menuProvider ? self.menuProvider(hit, event) : nil;
-}
-@end
 
 @interface EPPaneController () <NSTableViewDataSource, NSTableViewDelegate, NSCollectionViewDataSource,
                                 NSCollectionViewDelegate, NSCollectionViewDelegateFlowLayout, EPFileListHost,
@@ -108,7 +91,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     NSButton* _forward;
     NSButton* _up;
     NSButton* _reload;
-    EPPathControl* _pathControl;
+    EPBreadcrumbView* _pathControl;
     NSTextField* _pathField;
     NSView* _banner;
     NSTextField* _bannerText;
@@ -174,20 +157,13 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     _forward.menu = [[NSMenu alloc] initWithTitle:@"forward"];
     _forward.menu.delegate = self;
 
-    _pathControl = [[EPPathControl alloc] initWithFrame:NSZeroRect];
+    _pathControl = [[EPBreadcrumbView alloc] initWithFrame:NSZeroRect];
     _pathControl.translatesAutoresizingMaskIntoConstraints = NO;
-    _pathControl.pathStyle = NSPathStyleStandard;
-    _pathControl.focusRingType = NSFocusRingTypeNone;
-    _pathControl.target = self;
-    _pathControl.action = @selector(pathClicked:);
-    _pathControl.backgroundColor = NSColor.controlBackgroundColor;
-    _pathControl.wantsLayer = YES;
-    _pathControl.layer.cornerRadius = 5;
-    [_pathControl registerForDraggedTypes:@[]];   // không cho kéo thả làm đổi đường dẫn
     __weak EPPaneController* weakSelf = self;
-    _pathControl.menuProvider = ^NSMenu*(NSPathControlItem* item, NSEvent* event) {
-        return [weakSelf pathMenuFor:item event:event];
-    };
+    _pathControl.onNavigate = ^(EPCrumb* c) { [weakSelf crumbNavigate:c]; };
+    _pathControl.onEdit = ^{ [weakSelf crumbEdit]; };
+    _pathControl.childrenMenu = ^NSMenu*(EPCrumb* c) { return [weakSelf crumbChildrenMenu:c]; };
+    _pathControl.contextMenu = ^NSMenu*(EPCrumb* c, NSEvent* e) { return [weakSelf pathMenuFor:c event:e]; };
     [_pathControl setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [_pathControl setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                            forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -200,10 +176,13 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 
     NSStackView* nav = [NSStackView stackViewWithViews:@[ _back, _forward, _up, _pathControl, _pathField, _reload ]];
     nav.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    nav.spacing = 2;
-    nav.edgeInsets = NSEdgeInsetsMake(3, 6, 3, 6);
+    nav.spacing = 4;
+    nav.distribution = NSStackViewDistributionFill;
+    nav.edgeInsets = NSEdgeInsetsMake(4, 8, 4, 8);
+    for (NSView* v in @[ _back, _forward, _up, _reload ])
+        [v setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     nav.translatesAutoresizingMaskIntoConstraints = NO;
-    [_pathControl.heightAnchor constraintEqualToConstant:24].active = YES;
+    [_pathControl.heightAnchor constraintEqualToConstant:26].active = YES;
 
     // Banner: thư mục không còn truy cập được / không mở được.
     _banner = [[NSView alloc] init];
@@ -255,7 +234,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
         [column.topAnchor constraintEqualToAnchor:root.topAnchor],
         [column.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
         [_tabBar.widthAnchor constraintEqualToAnchor:column.widthAnchor],
-        [_tabBar.heightAnchor constraintEqualToConstant:30],
+        [_tabBar.heightAnchor constraintEqualToConstant:34],
         [nav.widthAnchor constraintEqualToAnchor:column.widthAnchor],
         [_banner.widthAnchor constraintEqualToAnchor:column.widthAnchor],
         [_listHost.widthAnchor constraintEqualToAnchor:column.widthAnchor],
@@ -497,17 +476,27 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 }
 
 - (void)updatePathControl:(const Path&)path {
+    NSMutableArray<EPCrumb*>* crumbs = [NSMutableArray array];
     if (macos::IsVirtual(path) || path.Empty()) {
-        NSPathControlItem* item = [[NSPathControlItem alloc] init];
-        item.title = DisplayPath(path);
-        item.image = macos::IsComputer(path) ? [NSImage imageNamed:NSImageNameComputer]
-                                             : [NSImage imageWithSystemSymbolName:@"tag" accessibilityDescription:nil];
-        _pathControl.pathItems = @[ item ];
-        return;
+        EPCrumb* c = [[EPCrumb alloc] init];
+        c.title = DisplayPath(path);
+        c.path = @"";
+        c.icon = macos::IsComputer(path) ? [NSImage imageNamed:NSImageNameComputer]
+                                         : [NSImage imageWithSystemSymbolName:@"tag" accessibilityDescription:nil];
+        [crumbs addObject:c];
+    } else {
+        NSArray<NSString*>* comps = NS(path.Str()).pathComponents;   // "/", "Users", "mac", …
+        for (NSUInteger i = 0; i < comps.count; ++i) {
+            EPCrumb* c = [[EPCrumb alloc] init];
+            c.path = [NSString pathWithComponents:[comps subarrayWithRange:NSMakeRange(0, i + 1)]];
+            c.title = i == 0 ? [[NSFileManager defaultManager] displayNameAtPath:@"/"] : comps[i];
+            c.hasChildren = YES;
+            if (i == 0 || i + 1 == comps.count) c.icon = [[EPIconCache shared] iconForPath:Path(U8(c.path)) directory:YES size:16];
+            [crumbs addObject:c];
+        }
     }
-    _pathControl.URL = [NSURL fileURLWithFileSystemRepresentation:path.Str().c_str() isDirectory:YES relativeToURL:nil];
+    _pathControl.crumbs = crumbs;
 }
-
 - (void)updateBanner:(const TabState*)tab {
     NSString* text = nil;
     BOOL parent = NO, close = NO;
@@ -1219,62 +1208,70 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     AppModel::Get().ReloadPlaces();
 }
 
-- (void)pathClicked:(id)sender {
+- (void)crumbNavigate:(EPCrumb*)crumb {
     [_owner activatePane:_side];
-    NSPathControlItem* item = _pathControl.clickedPathItem;
     const TabState* tab = [self tab];
-    if (!item || !tab) return;
-    // Bấm đoạn cuối (thư mục đang mở) → sửa đường dẫn, như bấm vùng trống ô địa chỉ của Windows.
-    if (item == _pathControl.pathItems.lastObject) {
-        [self beginEditPath];
-        return;
-    }
-    const Path p = PathFromURL(item.URL);
+    if (!tab) return;
+    const Path p(U8(crumb.path));
     if (!p.Empty()) [_owner navigate:tab->id to:p];
 }
-
-- (NSMenu*)pathMenuFor:(NSPathControlItem*)item event:(NSEvent*)event {
+- (void)crumbEdit {
+    [_owner activatePane:_side];
+    [self beginEditPath];
+}
+// Menu thả xuống của mũi tên ›: thư mục con của đoạn tương ứng.
+- (NSMenu*)crumbChildrenMenu:(EPCrumb*)crumb {
+    const TabState* tab = [self tab];
+    if (!tab || !crumb.path.length) return nil;
+    [_owner activatePane:_side];
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+    [self fillSubfoldersOf:Path(U8(crumb.path)) into:menu tabId:tab->id];
+    return menu;
+}
+// Điền danh sách thư mục con vào menu: hiện "Loading…" ngay, liệt kê trên luồng nền rồi cập nhật.
+- (void)fillSubfoldersOf:(const Path&)dirRef into:(NSMenu*)children tabId:(TabId)tabId {
+    const Path dir = dirRef;
+    NSMenuItem* loading = [children addItemWithTitle:@"Loading…" action:nil keyEquivalent:@""];
+    loading.enabled = NO;
+    // Chạy trong mọi run loop mode để menu đang mở vẫn kịp cập nhật.
+    __weak EPPaneController* weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto snap = AppModel::Get().fs.Enumerate(dir, CancellationToken{});
+        auto names = std::make_shared<std::vector<std::string>>();
+        if (snap) {
+            std::vector<uint32_t> order = BuildOrder(*snap, SortSpec{}, FilterSpec{});
+            for (uint32_t i : order) {
+                const FileEntry& e = snap->entries[i];
+                if (e.IsDirectory() && !e.IsHidden()) names->emplace_back(snap->Name(e));
+                if (names->size() >= 60) break;
+            }
+        }
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+          [children removeAllItems];
+          if (names->empty()) [children addItemWithTitle:@"No subfolders" action:nil keyEquivalent:@""].enabled = NO;
+          for (const std::string& n : *names) {
+              NSMenuItem* mi = [children addItemWithTitle:NS(n) action:@selector(menuNavigate:) keyEquivalent:@""];
+              mi.target = weakSelf;
+              mi.representedObject = NS(dir.Join(n).Str());
+              mi.tag = static_cast<NSInteger>(tabId);
+              mi.image = [[EPIconCache shared] iconForPath:dir.Join(n) directory:YES size:16];
+          }
+        });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    });
+}
+- (NSMenu*)pathMenuFor:(EPCrumb*)crumb event:(NSEvent*)event {
     const TabState* tab = [self tab];
     if (!tab) return nil;
-    const Path dir = item && item.URL ? PathFromURL(item.URL) : tab->currentPath;
+    const Path dir = crumb.path.length ? Path(U8(crumb.path)) : tab->currentPath;
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
     if (!macos::IsVirtual(dir)) {
         NSMenuItem* sub = [menu addItemWithTitle:[NSString stringWithFormat:@"Subfolders of “%@”", TabTitle(dir)]
                                           action:nil
                                    keyEquivalent:@""];
         NSMenu* children = [[NSMenu alloc] initWithTitle:@""];
-        NSMenuItem* loading = [children addItemWithTitle:@"Loading…" action:nil keyEquivalent:@""];
-        loading.enabled = NO;
         sub.submenu = children;
-        // Liệt kê trên luồng nền; menu con được điền khi xong (chạy trong mọi run loop mode để kịp cập nhật
-        // trong lúc menu đang mở).
-        __weak EPPaneController* weakSelf = self;
-        const TabId tabId = tab->id;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            auto snap = AppModel::Get().fs.Enumerate(dir, CancellationToken{});
-            auto names = std::make_shared<std::vector<std::string>>();
-            if (snap) {
-                std::vector<uint32_t> order = BuildOrder(*snap, SortSpec{}, FilterSpec{});
-                for (uint32_t i : order) {
-                    const FileEntry& e = snap->entries[i];
-                    if (e.IsDirectory() && !e.IsHidden()) names->emplace_back(snap->Name(e));
-                    if (names->size() >= 60) break;
-                }
-            }
-            CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
-              [children removeAllItems];
-              if (names->empty()) [children addItemWithTitle:@"No subfolders" action:nil keyEquivalent:@""].enabled = NO;
-              for (const std::string& n : *names) {
-                  NSMenuItem* mi = [children addItemWithTitle:NS(n) action:@selector(menuNavigate:) keyEquivalent:@""];
-                  mi.target = weakSelf;
-                  mi.representedObject = NS(dir.Join(n).Str());
-                  mi.tag = static_cast<NSInteger>(tabId);
-                  NSImage* icon = [[EPIconCache shared] iconForPath:dir.Join(n) directory:YES size:16];
-                  mi.image = icon;
-              }
-            });
-            CFRunLoopWakeUp(CFRunLoopGetMain());
-        });
+        [self fillSubfoldersOf:dir into:children tabId:tab->id];
         [menu addItem:[NSMenuItem separatorItem]];
     }
     NSMenuItem* copy = [menu addItemWithTitle:@"Copy Address" action:@selector(copyAddress:) keyEquivalent:@""];

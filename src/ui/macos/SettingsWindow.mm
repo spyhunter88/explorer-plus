@@ -11,7 +11,7 @@
 
 namespace {
 
-NSStackView* Column(NSArray<NSView*>* views) {
+NSStackView* SettingsColumn(NSArray<NSView*>* views) {
     NSStackView* s = [NSStackView stackViewWithViews:views];
     s.orientation = NSUserInterfaceLayoutOrientationVertical;
     s.alignment = NSLayoutAttributeLeading;
@@ -157,7 +157,7 @@ const MenuToggle kMenuToggles[] = {
 
 - (NSView*)generalPage {
     _confirmTrash = [NSButton checkboxWithTitle:@"Ask before moving items to the Trash" target:self action:@selector(changed:)];
-    return Column(@[
+    return SettingsColumn(@[
         Heading(@"File operations"), _confirmTrash,
         Note(@"Permanent delete (⌥⌘⌫ or ⇧ Forward Delete) always asks."),
         Heading(@"macOS integration"),
@@ -179,7 +179,7 @@ const MenuToggle kMenuToggles[] = {
         [views addObject:b];
     }
     [views addObject:Note(@"Applies to every open window. Column order and widths: drag the column headers.")];
-    return Column(views);
+    return SettingsColumn(views);
 }
 
 - (NSView*)recentPage {
@@ -212,7 +212,7 @@ const MenuToggle kMenuToggles[] = {
     NSButton* clear = [NSButton buttonWithTitle:@"Show Items I Removed Again" target:self action:@selector(clearHiddenRecent:)];
     NSStackView* countRow = [NSStackView stackViewWithViews:@[ [NSTextField labelWithString:@"Show at most"], _recentCount, _recentStepper,
                                                                [NSTextField labelWithString:@"items"] ]];
-    return Column(@[
+    return SettingsColumn(@[
         Heading(@"Recent in the sidebar"), _recentShow, countRow,
         Heading(@"Ignore items inside these folders (one per line, ~ and $HOME work)"), pathsScroll,
         Heading(@"Ignore these file types"), _recentTypes, clear,
@@ -242,7 +242,7 @@ const MenuToggle kMenuToggles[] = {
     ]];
     NSStackView* maxRow = [NSStackView stackViewWithViews:@[ [NSTextField labelWithString:@"At most"], _wsMax, _wsStepper,
                                                              [NSTextField labelWithString:@"tabs per workspace"] ]];
-    return Column(@[ _wsEnabled, maxRow, Heading(@"Workspaces (untick to hide one from the sidebar and Dock menu)"), scroll, buttons ]);
+    return SettingsColumn(@[ _wsEnabled, maxRow, Heading(@"Workspaces (untick to hide one from the sidebar and Dock menu)"), scroll, buttons ]);
 }
 
 - (NSView*)dockPage {
@@ -266,7 +266,7 @@ const MenuToggle kMenuToggles[] = {
            ]]];
     [views addObject:Note(@"Right-click the ExplorerPlus icon in the Dock to use this menu. You can also right-click a folder › "
                           @"Add to Dock Menu.")];
-    return Column(views);
+    return SettingsColumn(views);
 }
 
 - (NSView*)menuPage {
@@ -277,14 +277,14 @@ const MenuToggle kMenuToggles[] = {
         [_menuBoxes addObject:b];
         [views addObject:b];
     }
-    return Column(views);
+    return SettingsColumn(views);
 }
 
 - (NSView*)tagsPage {
     _tagTable = [[NSTableView alloc] init];
     _tagTable.dataSource = self;
     _tagTable.delegate = self;
-    return Column(@[
+    return SettingsColumn(@[
         Heading(@"Tags in the sidebar"), ListScroll(_tagTable, 240),
         [NSButton buttonWithTitle:@"Remove from Sidebar" target:self action:@selector(tagRemove:)],
         Note(@"Tags are Finder tags: ExplorerPlus and Finder see the same ones. The seven color tags always stay. Tags "

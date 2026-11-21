@@ -288,6 +288,7 @@ elseif(APPLE)
         src/ui/macos/SidebarController.mm
         src/ui/macos/TabBarView.mm
         src/ui/macos/FileViews.mm
+        src/ui/macos/BreadcrumbView.mm
         src/ui/macos/JobsView.mm
         src/ui/macos/SearchWindow.mm
         src/ui/macos/SettingsWindow.mm
@@ -327,7 +328,10 @@ if(WIN32)
 else()
     # ExplorerPlus.app. Info.plist: đăng ký mở thư mục, Services "Open in ExplorerPlus", lời giải thích quyền truy
     # cập thư mục (src/ui/macos/Info.plist.in).
-    add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${UI_SOURCES})
+    # app.icns: icon ứng dụng, sinh bằng tools/make-app-icon-mac.swift.
+    set(DNFM_APP_ICON ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/macos/app.icns)
+    set_source_files_properties(${DNFM_APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${UI_SOURCES} ${DNFM_APP_ICON})
     target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     set(DNFM_BUNDLE_ID "com.explorerplus.ExplorerPlus" CACHE STRING "CFBundleIdentifier của ExplorerPlus.app")
     set_target_properties(${PROJECT_NAME} PROPERTIES
@@ -337,7 +341,7 @@ else()
         MACOSX_BUNDLE_BUNDLE_NAME ExplorerPlus
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
         MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
-        MACOSX_BUNDLE_ICON_FILE "")
+        MACOSX_BUNDLE_ICON_FILE app.icns)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         "-framework AppKit" "-framework Quartz" "-framework QuartzCore" "-framework UniformTypeIdentifiers")
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/macos)

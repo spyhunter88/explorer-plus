@@ -14,6 +14,7 @@
 #import "IconCache.h"
 #import "ShellOps.h"
 #import "WindowController.h"
+#import "PaneController.h"
 
 typedef NS_ENUM(NSInteger, EPNodeKind) {
     EPNodeHeader,

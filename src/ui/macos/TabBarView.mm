@@ -11,7 +11,7 @@ NSPasteboardType const EPTabPasteboardType = @"com.explorerplus.tab";
 
 namespace {
 
-constexpr CGFloat kMinTab = 96, kMaxTab = 220, kPlusW = 26, kListW = 40, kPad = 6, kCloseSize = 14;
+constexpr CGFloat kMinTab = 96, kMaxTab = 220, kPlusW = 30, kListW = 40, kPad = 6, kCloseSize = 14;
 
 struct TabRect {
     NSUInteger index;   // vị trí trong items
@@ -46,7 +46,7 @@ struct TabRect {
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
-- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 30); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 34); }
 
 - (void)setItems:(NSArray<EPTabItem*>*)items {
     _items = [items copy];
@@ -97,12 +97,12 @@ struct TabRect {
     for (NSUInteger i = first; i < n && i < first + fit; ++i) {
         TabRect t;
         t.index = i;
-        t.rect = NSMakeRect(x, 3, w - 2, h - 3);
+        t.rect = NSMakeRect(x, 4, w - 3, h - 8);
         t.close = NSMakeRect(NSMaxX(t.rect) - kCloseSize - 7, (h - kCloseSize) / 2 + 1.5, kCloseSize, kCloseSize);
         _rects.push_back(t);
         x += w;
     }
-    _plus = NSMakeRect(x + 2, (h - 22) / 2 + 1.5, kPlusW - 4, 22);
+    _plus = NSMakeRect(x + 2, (h - 24) / 2, 26, 24);
     _list = n > 1 ? NSMakeRect(self.bounds.size.width - kListW - 2, (h - 22) / 2 + 1.5, kListW, 22) : NSZeroRect;
 }
 
@@ -118,15 +118,14 @@ struct TabRect {
     for (const TabRect& t : _rects) {
         EPTabItem* item = _items[t.index];
         const BOOL hover = _hover == static_cast<NSInteger>(t.index) || _dropTab == static_cast<NSInteger>(t.index);
-        NSBezierPath* shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(t.rect, 0, 0) xRadius:6 yRadius:6];
+        NSBezierPath* shape = [NSBezierPath bezierPathWithRoundedRect:t.rect xRadius:7 yRadius:7];
         if (item.active) {
-            [NSColor.controlBackgroundColor setFill];
+            [[NSColor.labelColor colorWithAlphaComponent:_paneActive ? 0.12 : 0.08] setFill];
             [shape fill];
-            [NSColor.separatorColor setStroke];
-            [shape stroke];
             if (_paneActive) {
                 [NSColor.controlAccentColor setFill];
-                NSRectFill(NSMakeRect(NSMinX(t.rect) + 8, NSMinY(t.rect) + 1, NSWidth(t.rect) - 16, 2));
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMinX(t.rect) + 10, NSMaxY(t.rect) - 2, NSWidth(t.rect) - 20, 2)
+                                                 xRadius:1 yRadius:1] fill];
             }
         } else if (hover) {
             [[NSColor.labelColor colorWithAlphaComponent:0.07] setFill];
@@ -170,11 +169,18 @@ struct TabRect {
     }
 
     // [+]
-    NSDictionary* glyph = @{
-        NSFontAttributeName : [NSFont systemFontOfSize:15 weight:NSFontWeightLight],
-        NSForegroundColorAttributeName : NSColor.secondaryLabelColor
-    };
-    [@"+" drawInRect:NSOffsetRect(_plus, 6, -1) withAttributes:glyph];
+    {
+        const NSPoint c = NSMakePoint(NSMidX(_plus), NSMidY(_plus));
+        NSBezierPath* plus = [NSBezierPath bezierPath];
+        [plus moveToPoint:NSMakePoint(c.x - 5, c.y)];
+        [plus lineToPoint:NSMakePoint(c.x + 5, c.y)];
+        [plus moveToPoint:NSMakePoint(c.x, c.y - 5)];
+        [plus lineToPoint:NSMakePoint(c.x, c.y + 5)];
+        plus.lineWidth = 1.4;
+        plus.lineCapStyle = NSLineCapStyleRound;
+        [NSColor.secondaryLabelColor setStroke];
+        [plus stroke];
+    }
     // [▾ N]
     if (!NSIsEmptyRect(_list)) {
         NSString* label = [NSString stringWithFormat:@"▾ %lu", (unsigned long)_items.count];
