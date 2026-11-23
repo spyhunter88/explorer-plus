@@ -6,6 +6,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 ## [Chưa phát hành]
 
 ### Thêm
+- **Bản portable giữ dữ liệu cạnh exe**: đặt file `ExplorerPlus.datadir` cạnh `ExplorerPlus.exe` (trống = dữ liệu nằm ngay thư mục exe, hoặc dòng đầu là đường dẫn tuyệt đối / tương đối so với exe). `EXPLORERPLUS_DATA_DIR` vẫn ưu tiên hơn.
 - Menu gọn của **ổ USB** (USB flash, ổ cứng / SSD gắn ngoài, đầu đọc thẻ USB; ở sidebar và trong This PC): **Eject** gỡ thiết bị an toàn như *Safely Remove Hardware*, kể cả ổ cứng USB mà Windows coi là ổ cố định; **Format…** mở hộp thoại Format của Windows. Trước khi gỡ / format, tab đang ở trong ổ chuyển về This PC để app không giữ ổ; ổ đang bị chương trình khác dùng thì báo lỗi rõ. Ổ hệ thống không có hai mục này.
 - Hướng dẫn build Core trên macOS (Apple Silicon) và trang tình trạng tương thích nền tảng: `GUIDE/compatibility/`.
 - **Kiểu sắp xếp nhớ theo từng thư mục**: bấm tiêu đề cột là lưu cho riêng thư mục đó (file `folders.txt`, dùng chung mọi cửa sổ), lần sau mở lại đúng thứ tự ngay từ lần vẽ đầu; thư mục chưa đổi gì vẫn theo mặc định (Tên tăng, thư mục trước) như Explorer. Danh sách là cache 500 thư mục: thư mục được ghi nhận từ lần đầu mở, khi đầy thì giữ lại Quick access + thư mục đã ghim trước, rồi tới các thư mục hay dùng / dùng gần đây nhất.
@@ -32,6 +33,8 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
 
 ### Sửa
+- Menu gọn: **Open with…** báo "isn't available here" với loại file đã có ứng dụng gợi ý (menu Shell chỉ có menu con "Open with" dựng lười, không có verb `openas`). Giờ mở thẳng hộp thoại *Open with* của Windows (`SHOpenWithDialog`).
+- Win+E: sau khi khoá máy / đăng xuất rồi đăng nhập lại, gõ phím E bình thường cũng mở ExplorerPlus cho tới khi bấm phím Windows một lần. Agent nền tự nhớ trạng thái phím Windows nên bị kẹt khi lỡ sự kiện nhả phím; giờ đọc trạng thái phím từ hệ thống.
 - Test Core build ngoài Windows: hai test khoá lane của JobQueue chỉ qua trên Windows (dựa vào việc `sleep_for` làm tròn lên ~15,6ms), và cảnh báo `-Wunused-function` của GCC / clang trong `JobQueue.cpp`.
 - Kéo file từ cửa sổ WinRAR thả vào app báo "không tìm thấy đường dẫn": WinRAR chỉ đưa tên trần (`a.txt`) lúc bắt đầu kéo, tới lúc thả mới giải nén vào `%TEMP%\Rar$DRa…` và đưa đường dẫn đầy đủ. App giờ đọc lại danh sách file lúc thả (và luôn copy, không move bản tạm của nguồn).
 - Menu con của menu gọn (*Extract*) chỉ chớp rồi tắt: menu con coi con trỏ còn nằm trên mục cha là "rê về menu cha" nên đóng ngay. Giờ chỉ đóng khi chuột sang mục khác của menu cha; bấm lại mục cha cũng không đóng menu con.

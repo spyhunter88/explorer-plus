@@ -73,8 +73,8 @@ Exe link CRT tĩnh nên chỉ cần Windows 10 1703+ / Windows 11 x64, không c�
 
 ## Cài đặt và gỡ cài đặt
 
-- **Portable**: giải nén zip vào thư mục bất kỳ rồi chạy `ExplorerPlus.exe`.
+- **Portable**: giải nén zip vào thư mục bất kỳ rồi chạy `ExplorerPlus.exe`. Muốn dữ liệu đi theo thư mục app thay vì nằm ở `%APPDATA%`, đặt file `ExplorerPlus.datadir` cạnh exe: file trống = dữ liệu nằm ngay cạnh exe; hoặc ghi một đường dẫn ở dòng đầu (tuyệt đối, hoặc tương đối so với thư mục exe; dòng bắt đầu bằng `#` bị bỏ qua). Biến môi trường `EXPLORERPLUS_DATA_DIR` vẫn được ưu tiên hơn.
 - **Bộ cài**: cài cho người dùng hiện tại (không cần quyền quản trị) vào `%LOCALAPPDATA%\Programs\ExplorerPlus`.
 - **Gỡ cài đặt**: bộ gỡ chạy `ExplorerPlus.exe --unregister` (xoá menu chuột phải, "Replace default", Win+E, jump list), giữ lại dữ liệu ở `%APPDATA%\ExplorerPlus`. Với bản portable, chạy lệnh đó bằng tay trước khi xoá thư mục.
 
-Dữ liệu người dùng: `%APPDATA%\ExplorerPlus\` (`session.txt`, `settings.txt`, `folders.txt`, `workspaces.txt`).
+Dữ liệu người dùng: `%APPDATA%\ExplorerPlus\`, hoặc thư mục do `ExplorerPlus.datadir` chỉ ra (`session.txt`, `settings.txt`, `folders.txt`, `workspaces.txt`).

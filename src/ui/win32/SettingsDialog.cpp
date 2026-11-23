@@ -10,6 +10,8 @@
 
 #include "DialogTemplate.h"
 #include "WinEAgent.h"
+#include "win32/Win32Environment.h"
+#include "win32/Win32Util.h"
 
 namespace {
 
@@ -609,8 +611,12 @@ void MigrateLegacyInstall() {
         const std::wstring oldDir = std::wstring(roaming) + L"\\DualNativeFileManager";
         const std::wstring newDir = std::wstring(roaming) + L"\\ExplorerPlus";
         CoTaskMemFree(roaming);
+        // Bản portable / EXPLORERPLUS_DATA_DIR không dùng %APPDATA%\ExplorerPlus: đừng tạo lại thư mục đó.
+        const std::wstring dataDir = win32::ToShellPath(Win32Environment().UserDataDirectory());
+        const bool usesAppData = _wcsicmp(dataDir.c_str(), newDir.c_str()) == 0;
         const DWORD oldAttr = GetFileAttributesW(oldDir.c_str());
-        if (GetFileAttributesW(newDir.c_str()) == INVALID_FILE_ATTRIBUTES && oldAttr != INVALID_FILE_ATTRIBUTES &&
+        if (usesAppData && GetFileAttributesW(newDir.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            oldAttr != INVALID_FILE_ATTRIBUTES &&
             (oldAttr & FILE_ATTRIBUTE_DIRECTORY) && CreateDirectoryW(newDir.c_str(), nullptr)) {
             WIN32_FIND_DATAW fd;
             HANDLE find = FindFirstFileW((oldDir + L"\\*").c_str(), &fd);

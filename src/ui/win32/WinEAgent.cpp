@@ -14,7 +14,6 @@ constexpr UINT kLaunchMessage = WM_APP + 1;
 constexpr WORD kMaskKey = 0xE8;
 
 HWND g_window = nullptr;
-bool g_lwin = false, g_rwin = false;
 bool g_swallowing = false;   // đang nuốt phím E (từ lúc nhấn tới lúc nhả)
 
 std::wstring RunCommand() {
@@ -71,16 +70,19 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM wp, LPARAM lp) {
         // Không bỏ qua phím injected: bàn phím ảo, Remote Desktop cũng gửi Win+E theo cách đó.
         // Phím mặt nạ của chính agent (kMaskKey) không phải Win/E nên đi qua bình thường.
         {
-            if (k->vkCode == VK_LWIN) g_lwin = down;
-            else if (k->vkCode == VK_RWIN) g_rwin = down;
-            else if (k->vkCode == 'E') {
+            if (k->vkCode == 'E') {
                 if (!down && g_swallowing) {   // nhả E (kể cả khi đã nhả Windows trước)
                     g_swallowing = false;
                     return 1;
                 }
+                // Đọc trạng thái phím Windows từ hệ thống thay vì tự theo dõi bằng cờ: hook có thể lỡ sự kiện
+                // nhả phím (Win+L / màn hình khoá, UAC, đăng nhập lại, hook bị bỏ qua vì quá LowLevelHooksTimeout)
+                // khiến cờ kẹt ở "đang giữ" và mọi lần gõ E đều mở app.
+                const bool winHeld = GetAsyncKeyState(VK_LWIN) < 0 || GetAsyncKeyState(VK_RWIN) < 0;
                 const bool otherModifiers = GetAsyncKeyState(VK_CONTROL) < 0 || GetAsyncKeyState(VK_SHIFT) < 0 ||
                                             GetAsyncKeyState(VK_MENU) < 0;
-                if (down && (g_lwin || g_rwin) && !otherModifiers) {
+                if (down && !winHeld) g_swallowing = false;   // lỡ sự kiện nhả E trước đó: đừng nuốt lần nhả sau
+                if (down && winHeld && !otherModifiers) {
                     if (!g_swallowing) {   // lặp phím khi giữ: không mở thêm cửa sổ
                         g_swallowing = true;
                         SendMaskKey();

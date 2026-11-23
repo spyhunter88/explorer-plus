@@ -39,6 +39,10 @@ void ShowShellProperties(HWND hwnd, const Path& item);
 // "properties", "openas", "pintohome", "unpinfromhome", "eject", "Windows.ModernShare"...
 // Trả false nếu menu của các mục không có verb đó.
 bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* verb);
+// Hộp thoại "Open with" của Windows (chọn ứng dụng, tuỳ chọn "Always use this app") cho một file, rồi mở file.
+// Không đi qua verb "openas": khi loại file đã có ứng dụng gợi ý, menu Shell chỉ có menu con "Open with" do
+// handler dựng lười (IContextMenu3, lúc menu con mở ra) nên không tìm được verb. Huỷ hộp thoại vẫn trả true.
+bool ShowOpenWithDialog(HWND hwnd, const Path& file);
 // Nén các mục (cùng thư mục cha) thành file .zip cạnh chúng, bằng engine zip của Windows — như
 // "Send to → Compressed (zipped) folder": Windows đặt tên theo mục đầu tiên, tự hiện tiến trình, chạy nền.
 bool CompressToZip(HWND hwnd, const std::vector<Path>& items);

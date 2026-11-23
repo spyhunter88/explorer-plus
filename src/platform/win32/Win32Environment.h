@@ -3,9 +3,19 @@
 
 #include "ports/IEnvironment.h"
 
+#include <string>
+#include <string_view>
+
 class Win32Environment final : public IEnvironment {
 public:
-    Path UserDataDirectory() const override;   // %APPDATA%\ExplorerPlus
+    // Thứ tự ưu tiên: $EXPLORERPLUS_DATA_DIR → file kDataDirConfigFile cạnh exe (bản portable) →
+    // %APPDATA%\ExplorerPlus.
+    Path UserDataDirectory() const override;
+    // File cấu hình thư mục dữ liệu, đặt cạnh ExplorerPlus.exe. Dòng đầu không trống (bỏ dòng '#') là đường dẫn:
+    // tuyệt đối, hoặc tương đối so với thư mục exe; file trống = chính thư mục exe.
+    static constexpr const wchar_t* kDataDirConfigFile = L"ExplorerPlus.datadir";
+    // Phân tích nội dung file cấu hình (UTF-8). Trả Path rỗng nếu đường dẫn không hợp lệ.
+    static Path ResolveDataDirConfig(const std::wstring& exeDir, std::string_view config);
     Path HomeDirectory() const override;       // %USERPROFILE%
 
     // Home, Desktop, Downloads, Documents, Pictures, Music, Videos — tên theo ngôn ngữ Windows.

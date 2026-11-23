@@ -257,6 +257,15 @@ bool InvokeShellVerb(HWND hwnd, const std::vector<Path>& items, const wchar_t* v
     return ok;
 }
 
+bool ShowOpenWithDialog(HWND hwnd, const Path& file) {
+    const std::wstring path = win32::ToShellPath(file);
+    OPENASINFO info{};
+    info.pcszFile = path.c_str();
+    info.oaifInFlags = OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC;
+    const HRESULT hr = SHOpenWithDialog(hwnd, &info);
+    return SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+}
+
 bool CompressToZip(HWND hwnd, const std::vector<Path>& items) {
     if (items.empty()) return false;
     PidlList pidls;

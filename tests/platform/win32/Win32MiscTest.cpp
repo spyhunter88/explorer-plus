@@ -136,6 +136,16 @@ TEST(Win32Environment_Directories) {
     CHECK((home->flags & EntryFlag_Directory) != 0);
 }
 
+TEST(Win32Environment_DataDirConfig) {
+    const std::wstring exe = L"D:\\Portables\\ExplorerPlus";
+    auto resolve = [&](std::string_view s) { return Win32Environment::ResolveDataDirConfig(exe, s).Str(); };
+    CHECK(resolve("") == "D:/Portables/ExplorerPlus");
+    CHECK(resolve("\xEF\xBB\xBF\r\n  \r\n") == "D:/Portables/ExplorerPlus");
+    CHECK(resolve("# comment\r\ndata\r\n") == "D:/Portables/ExplorerPlus/data");
+    CHECK(resolve("..\\Shared\\") == "D:/Portables/Shared");
+    CHECK(resolve("  \"E:\\My Data\"  ") == "E:/My Data");
+    CHECK(resolve("E:/x/y/") == "E:/x/y");
+}
 TEST(Win32Environment_KnownPlacesAndDrives) {
     Win32Environment env;
     const auto places = env.KnownPlaces();

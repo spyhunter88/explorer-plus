@@ -3688,7 +3688,9 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         if (const TabState* t = ActiveTab(Other(ActiveSide()))) tabs_->Navigate(t->id, first);
         break;
     }
-    case kOpenWith: shellVerb(L"openas", L"\"Open with\""); break;
+    case kOpenWith:
+        if (!ShowOpenWithDialog(hwnd_, first)) shellVerb(L"openas", L"\"Open with\"");
+        break;
     case kParent:
         NavigateActive(*first.Parent());
         if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(first.FileName()), *first.Parent());

@@ -62,13 +62,63 @@ bool IsUsbVolume(wchar_t letter) {
 
 } // namespace
 
+static std::wstring ExeDirectory() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (n == 0) return {};
+        if (n < path.size()) {
+            path.resize(n);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring{} : path.substr(0, slash);
+}
+
 Path Win32Environment::UserDataDirectory() const {
     // Chạy thử bản dev / kiểm thử tay mà không đụng dữ liệu của bản đang dùng hằng ngày.
     wchar_t custom[MAX_PATH] = {};
     const DWORD n = GetEnvironmentVariableW(L"EXPLORERPLUS_DATA_DIR", custom, MAX_PATH);
     if (n > 0 && n < MAX_PATH) return win32::FromNativePath(custom);
+    // Bản portable: file cấu hình cạnh exe chỉ ra thư mục dữ liệu.
+    if (const std::wstring exeDir = ExeDirectory(); !exeDir.empty()) {
+        std::string config;
+        if (win32::ReadWholeFile(win32::FromNativePath(exeDir + L"\\" + kDataDirConfigFile), config))
+            if (Path p = ResolveDataDirConfig(exeDir, config); !p.Empty()) return p;
+    }
     Path base = KnownFolder(FOLDERID_RoamingAppData);
     return base.Empty() ? base : base.Join("ExplorerPlus");
+}
+
+Path Win32Environment::ResolveDataDirConfig(const std::wstring& exeDir, std::string_view config) {
+    if (config.substr(0, 3) == "\xEF\xBB\xBF") config.remove_prefix(3);   // BOM UTF-8 (Notepad)
+    // Dòng đầu tiên không trống và không bắt đầu bằng '#'.
+    std::string_view line;
+    while (!config.empty()) {
+        const size_t eol = config.find('\n');
+        std::string_view l = config.substr(0, eol);
+        config = eol == std::string_view::npos ? std::string_view{} : config.substr(eol + 1);
+        while (!l.empty() && (l.front() == ' ' || l.front() == '\t')) l.remove_prefix(1);
+        while (!l.empty() && (l.back() == ' ' || l.back() == '\t' || l.back() == '\r')) l.remove_suffix(1);
+        if (!l.empty() && l.front() != '#') {
+            line = l;
+            break;
+        }
+    }
+    if (line.size() >= 2 && line.front() == '"' && line.back() == '"') line = line.substr(1, line.size() - 2);
+    std::wstring dir = win32::Widen(line);
+    if (dir.empty()) dir = exeDir;   // file trống: dữ liệu nằm ngay cạnh exe
+    else if (const bool absolute = (dir.size() >= 2 && dir[1] == L':') || dir.front() == L'\\' || dir.front() == L'/';
+             !absolute)
+        dir = exeDir + L"\\" + dir;
+    wchar_t full[MAX_PATH];
+    const DWORD n = GetFullPathNameW(dir.c_str(), MAX_PATH, full, nullptr);   // chuẩn hoá ".." / '/'
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::wstring out(full, n);
+    while (out.size() > 3 && (out.back() == L'\\' || out.back() == L'/')) out.pop_back();
+    return win32::FromNativePath(out);
 }
 
 Path Win32Environment::HomeDirectory() const {
