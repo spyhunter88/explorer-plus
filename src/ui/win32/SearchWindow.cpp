@@ -149,7 +149,7 @@ bool SearchWindow::PreTranslate(MSG& msg) {
     return false;
 }
 
-void SearchWindow::Show(HWND owner, const Path& root) {
+void SearchWindow::Show(HWND owner, const Path& root, const std::wstring* prefill) {
     if (!hwnd_) {
         INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_UPDOWN_CLASS | ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&icc);
@@ -189,6 +189,7 @@ void SearchWindow::Show(HWND owner, const Path& root) {
         if (!hwnd_) return;
     }
     if (!running_) SetRoot(root);
+    if (!running_ && prefill && !prefill->empty()) SetDlgItemTextW(hwnd_, kIdName, prefill->c_str());
     if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);

@@ -36,8 +36,10 @@
 #include "D2DRenderer.h"
 #include "IconCache.h"
 #include "InlineEdit.h"
+#include "MediaPreview.h"
 #include "JobQueue.h"
 #include "ProgressDialog.h"
+#include "QuickSearch.h"
 #include "SearchWindow.h"
 #include "Session.h"
 #include "Settings.h"
@@ -102,6 +104,10 @@ enum class HitKind {
     BannerClose,
     Preview,
     PreviewSplitter,
+    PreviewPlay,      // nút Play giữa ảnh xem trước (video, GIF, WebP): bắt đầu phát
+    PreviewPlayPause, // nút phát / tạm dừng, hoặc bấm vào khung hình đang phát
+    PreviewSeek,      // thanh thời gian của video (bấm / kéo để tua)
+    PreviewMute,
     JobPause,      // id = JobId
     JobCancel,
 };
@@ -431,8 +437,13 @@ private:
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
     void ShowSettings(int page = -1);   // page: thẻ mở sẵn (-1: thẻ lần trước)
     void BroadcastSettingsChanged();    // cài đặt dùng chung vừa ghi vào file phiên: báo các instance khác
-    void ShowSearch();   // cửa sổ Tìm kiếm (Ctrl+F / F3), gốc = thư mục của tab đang hoạt động
-    void OpenWithShell(const Path& file);   // mở file bằng ứng dụng mặc định (luồng nền)
+    void ShowSearch(const std::wstring* name = nullptr);   // cửa sổ Tìm kiếm (F3 / Ctrl+E), gốc = thư mục của tab đang hoạt động
+    void ShowQuickSearch();   // Tìm nhanh kiểu Spotlight (Ctrl+F): file hay dùng + tìm theo tên
+    void OpenWithShell(const Path& file);   // mở file bằng ứng dụng mặc định (luồng nền); ghi vào usage.txt
+    // Các file đã mở (usage.txt — persist/FileUsage.h): nguồn của danh sách hay dùng trong Tìm nhanh.
+    Path UsageFile() const;
+    void RecordFileUse(const Path& file);
+    void ForgetFileUse(const Path& file);
     void NextTab(int direction);
     void ToggleHidden();
     void ToggleExtensions();
@@ -454,6 +465,8 @@ private:
     void ShowPreviewTextMenu(POINT screen);
     void ScrollPreviewText(float dy);
     void ResetPreviewTextView();
+    void StartPreviewMedia();          // nút Play: phát previewMediaPath_ ngay trong panel xem trước
+    void SeekPreviewMedia(float x);    // x trên previewSeek_
     void ClipboardCopy(bool cut);
     void ClipboardPaste();
     // Mục đang nằm trên clipboard dạng "cắt" được vẽ mờ (như File Explorer). Dấu mờ theo clipboard của cả
@@ -654,6 +667,12 @@ private:
     bool          previewFocus_ = false;       // lần bấm cuối ở văn bản xem trước: Ctrl+C / Ctrl+A đi tới đây
     D2D1_RECT_F   previewTextRect_{};          // vùng văn bản đang vẽ (rỗng: không có văn bản)
     D2D1_POINT_2F previewTextOrigin_{};
+    // Phát video / ảnh động trong panel xem trước (MediaPreview.h). Các vùng bấm do PaintPreview đặt mỗi frame.
+    std::unique_ptr<MediaPreview> media_;
+    Path               previewMediaPath_;   // mục đang xem trước có thể phát (rỗng: không)
+    MediaPreview::Kind previewMediaKind_ = MediaPreview::Kind::None;
+    D2D1_RECT_F        previewPlay_{}, previewPlayPause_{}, previewSeek_{}, previewMute_{}, previewMediaBox_{};
+    bool               mediaSeeking_ = false;   // đang kéo thanh thời gian
     bool  windowActive_ = true;
     float sidebarScroll_ = 0;
     size_t tabFirst_[2] = {0, 0};   // tab đầu tiên đang vẽ trên thanh tab (khi thiếu chỗ)
@@ -692,6 +711,7 @@ private:
     bool               backgroundMode_ = false;
     ProgressDialog     progress_;
     SearchWindow       search_;
+    QuickSearch        quick_;
     std::map<JobId, std::wstring> jobTitles_;   // "Moving 3 items from A to B"
     std::map<JobId, ULONGLONG>    jobSeen_;     // lúc thấy job chưa xong lần đầu (độ trễ hiện hộp thoại)
     bool               shutdownBlocked_ = false;

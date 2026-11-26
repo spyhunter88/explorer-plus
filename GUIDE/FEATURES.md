@@ -9,8 +9,9 @@ Phím tắt đầy đủ: [docs/ARCHITECTURE.md §11.1](../docs/ARCHITECTURE.md#
 - Một hoặc hai panel (Ctrl+\\), mỗi panel nhiều tab; kéo tab sang panel kia, sang cửa sổ khác, hoặc thả ra ngoài để tách cửa sổ.
 - Bốn kiểu xem: Chi tiết, Danh sách, Biểu tượng nhỏ, Biểu tượng lớn (thumbnail ảnh / video / PDF); cột Name / Type / Size / Date modified; kiểu sắp xếp nhớ riêng cho từng thư mục.
 - Ô địa chỉ chia đoạn kiểu Explorer, lịch sử Back / Forward (chuột phải để nhảy thẳng), trang *This PC*.
-- Panel xem trước (Alt+P): thumbnail lớn hoặc nội dung văn bản.
-- Tìm kiếm theo tên và nội dung (Ctrl+F).
+- Panel xem trước (Alt+P): thumbnail lớn hoặc nội dung văn bản. Video và GIF / WebP động có nút ▶ để phát ngay trong panel (tạm dừng, tua, tắt tiếng).
+- Tìm nhanh (Ctrl+F): khung kiểu Spotlight, liệt kê file hay dùng nhất, gõ để lọc theo tên (không phân biệt dấu) trong thư mục hiện tại. Enter mở, Ctrl+Enter mở thư mục chứa, Shift+Del bỏ khỏi danh sách.
+- Tìm kiếm đầy đủ theo tên và nội dung (F3 / Ctrl+E).
 
 ## Sidebar
 
@@ -48,4 +49,4 @@ Chỉ ghi HKCU, không cần quyền quản trị: Win+E mở ExplorerPlus, mụ
 
 ## Dữ liệu người dùng
 
-`%APPDATA%\ExplorerPlus\`: `session.txt` (tab, cửa sổ), `settings.txt`, `folders.txt` (kiểu sắp xếp từng thư mục), `workspaces.txt`. Gỡ cài đặt không xoá thư mục này.
+`%APPDATA%\ExplorerPlus\`: `session.txt` (tab, cửa sổ), `settings.txt`, `folders.txt` (kiểu sắp xếp từng thư mục), `usage.txt` (file đã mở, cho Tìm nhanh), `workspaces.txt`. Gỡ cài đặt không xoá thư mục này.

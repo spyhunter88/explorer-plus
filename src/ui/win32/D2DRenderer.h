@@ -88,6 +88,9 @@ public:
     void EndFrame();
 
     uint64_t DeviceGeneration() const { return generation_; }
+    // Cho MediaPreview (video bằng GPU). nullptr khi chưa có thiết bị.
+    ID3D11Device*       D3DDevice() const { return d3d_.Get(); }
+    ID2D1DeviceContext* Context() const { return dc_.Get(); }
     Microsoft::WRL::ComPtr<ID2D1Bitmap> CreateBitmap(const Bitmap& bitmap);
 
     // Tiện ích vẽ (chỉ dùng giữa BeginFrame/EndFrame).

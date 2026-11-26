@@ -9,6 +9,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <ctime>
 #include <iterator>
 #include <cmath>
 #include <cwctype>
@@ -786,6 +787,7 @@ void MainWindow::OnDestroy() {
         dropTarget_ = nullptr;
     }
     edit_.Cancel();
+    media_.reset();   // trước renderer: giữ thiết bị D3D11 và texture của nó
     KillTimer(hwnd_, kJobTimer);
     KillTimer(hwnd_, kClearJobsTimer);
     KillTimer(hwnd_, kDrivesTimer);
@@ -804,6 +806,7 @@ void MainWindow::OnDestroy() {
         ShowWindow(hwnd_, SW_HIDE);
         ShutdownWatchdog watchdog(kShutdownGraceMs);
         search_.Shutdown();
+        quick_.Shutdown();
         tabs_ = nullptr;
         app_.reset();
         icons_.reset();
@@ -1281,6 +1284,10 @@ bool MainWindow::OnSetCursor() {
     case HitKind::Crumb:
     case HitKind::CrumbChevron:
     case HitKind::CrumbOverflow:
+    case HitKind::PreviewPlay:
+    case HitKind::PreviewPlayPause:
+    case HitKind::PreviewSeek:
+    case HitKind::PreviewMute:
         SetCursor(LoadCursorW(nullptr, IDC_HAND));
         return true;
     default:
@@ -1351,6 +1358,14 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
         edit_.Cancel();
         previewDrag_ = PreviewDrag{x, previewArea_.right - previewArea_.left};
         SetCapture(hwnd_);
+        break;
+    case HitKind::PreviewPlay: StartPreviewMedia(); break;
+    case HitKind::PreviewPlayPause: if (media_) media_->TogglePause(); break;
+    case HitKind::PreviewMute: if (media_) media_->ToggleMute(); break;
+    case HitKind::PreviewSeek:
+        mediaSeeking_ = true;
+        SetCapture(hwnd_);
+        SeekPreviewMedia(x);
         break;
     case HitKind::Crumb:
         ActivatePane(hit.pane);
@@ -1488,6 +1503,10 @@ void MainWindow::OnLButtonUp() {
         previewSelecting_ = false;
         ReleaseCapture();
     }
+    if (mediaSeeking_) {
+        mediaSeeking_ = false;
+        ReleaseCapture();
+    }
     if (dragCandidate_) {
         const DragCandidate c = *dragCandidate_;
         dragCandidate_.reset();
@@ -1525,6 +1544,14 @@ void MainWindow::OnLButtonDblClk(float x, float y) {
 
 void MainWindow::OnMouseMove(float x, float y) {
     if (!tabs_) return;
+    if (mediaSeeking_) {
+        if (KeyDown(VK_LBUTTON)) {
+            SeekPreviewMedia(x);
+            return;
+        }
+        mediaSeeking_ = false;   // nhả chuột ở ngoài / mất capture
+        if (GetCapture() == hwnd_) ReleaseCapture();
+    }
     if (previewDrag_) {
         RECT rc;
         GetClientRect(hwnd_, &rc);
@@ -1880,7 +1907,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         case 'W': CloseActiveTab(); return true;
         case 'R': RefreshActive(); return true;
         case 'H': ToggleHidden(); return true;
-        case 'F':
+        case 'F': ShowQuickSearch(); return true;
         case 'E': ShowSearch(); return true;
         case 'L': BeginEditPath(ActiveSide()); return true;
         case 'N': if (shift) BeginNewFolder(); return true;
@@ -2110,6 +2137,7 @@ void MainWindow::OpenRow(PaneSide side, size_t row, bool inNewTab) {
 }
 
 void MainWindow::OpenWithShell(const Path& path) {
+    RecordFileUse(path);
     // Mở bằng ứng dụng mặc định trên luồng nền (Shell có thể chậm với file trên mạng).
     HWND owner = hwnd_;
     runner_->Post([path, owner] {
@@ -3062,7 +3090,7 @@ void MainWindow::CloseTab(TabId id) {
     else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
 }
 
-void MainWindow::ShowSearch() {
+void MainWindow::ShowSearch(const std::wstring* name) {
     edit_.Cancel();
     SearchWindow::Callbacks cb;
     cb.openFile = [this](const Path& p) { OpenWithShell(p); };
@@ -3081,7 +3109,67 @@ void MainWindow::ShowSearch() {
     };
     search_.SetCallbacks(std::move(cb));
     const TabState* tab = ActiveTab();
-    search_.Show(hwnd_, tab && !tab->currentPath.Empty() ? tab->currentPath : env_.HomeDirectory());
+    search_.Show(hwnd_, tab && !tab->currentPath.Empty() ? tab->currentPath : env_.HomeDirectory(), name);
+}
+
+void MainWindow::ShowQuickSearch() {
+    edit_.Cancel();
+    QuickSearch::Callbacks cb;
+    cb.usedItems = [this] {
+        // File: usage.txt theo frecency. Thư mục: số lần mở trong folders.txt (chỉ hiện khi gõ chữ).
+        std::vector<QuickSearch::UsedItem> out;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        const FileUsage usage = LoadFileUsage(UsageFile(), FolderKeyFn());
+        for (const FileUse* f : RankByFrecency(usage, now, FileUsage::kMaxItems))
+            out.push_back({f->path, false, FrecencyScore(*f, now), f->opens});
+        std::vector<QuickSearch::UsedItem> folders;
+        for (const FolderPref& p : folderPrefs_.items)
+            if (p.opens > 0 && !p.path.Empty() && !win32::IsThisPc(p.path) && !p.path.IsRoot())
+                folders.push_back({p.path, true, static_cast<double>(p.opens) * 30.0, p.opens});
+        std::stable_sort(folders.begin(), folders.end(),
+                         [](const auto& a, const auto& b) { return a.weight > b.weight; });
+        out.insert(out.end(), folders.begin(), folders.end());
+        return out;
+    };
+    cb.openFile = [this](const Path& p) { OpenWithShell(p); };
+    cb.openFolder = [this](const Path& p) { NavigateActive(p); };
+    cb.reveal = [this](const Path& p) {
+        const auto parent = p.Parent();
+        if (!parent) return;
+        NavigateActive(*parent);
+        if (const TabState* t = ActiveTab()) ExpectSelection(t->id, Utf8(p.FileName()), *parent);
+    };
+    cb.forget = [this](const Path& p) { ForgetFileUse(p); };
+    cb.advancedSearch = [this](const std::wstring& q) { ShowSearch(&q); };
+    cb.thisPcRoots = [this] {
+        std::vector<Path> roots;
+        for (const DriveInfo& d : drives_)
+            if (d.ready && d.kind != VolumeKind::Network) roots.push_back(d.root);
+        return roots;
+    };
+    quick_.SetCallbacks(std::move(cb));
+    const TabState* tab = ActiveTab();
+    quick_.Show(hwnd_, tab && !tab->currentPath.Empty() ? tab->currentPath : env_.HomeDirectory(), theme_);
+}
+
+Path MainWindow::UsageFile() const { return env_.UserDataDirectory().Join("usage.txt"); }
+
+void MainWindow::RecordFileUse(const Path& file) {
+    if (file.Empty() || win32::IsThisPc(file)) return;
+    const Path dir = env_.UserDataDirectory();
+    if (dir.Empty()) return;
+    (void)fs_.MakeDirectory(dir);
+    const Utf8 key = fs_.PathKey(file);
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    UpdateFileUsage(UsageFile(), FolderKeyFn(), [&](FileUsage& u) {
+        u.NoteOpen(file, key, now);
+        u.Prune(now);
+    });
+}
+
+void MainWindow::ForgetFileUse(const Path& file) {
+    const Utf8 key = fs_.PathKey(file);
+    UpdateFileUsage(UsageFile(), FolderKeyFn(), [&](FileUsage& u) { u.Remove(key); });
 }
 
 void MainWindow::ShowSettings(int page) {
@@ -3376,6 +3464,18 @@ void MainWindow::LoadPreviewSvg(const Path& path) {
             InvalidateRect(hwnd_, nullptr, FALSE);
         });
     });
+}
+
+void MainWindow::StartPreviewMedia() {
+    if (previewMediaPath_.Empty() || previewMediaKind_ == MediaPreview::Kind::None) return;
+    if (!media_) media_ = std::make_unique<MediaPreview>([this] { InvalidateRect(hwnd_, nullptr, FALSE); });
+    media_->Start(previewMediaPath_, previewMediaKind_, renderer_.D3DDevice(), renderer_.DeviceGeneration());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::SeekPreviewMedia(float x) {
+    if (!media_ || previewSeek_.right <= previewSeek_.left) return;
+    media_->SeekTo((x - previewSeek_.left) / (previewSeek_.right - previewSeek_.left));
 }
 
 void MainWindow::ResetPreviewTextView() {

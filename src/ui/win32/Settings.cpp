@@ -55,6 +55,23 @@ FolderPrefs UpdateFolderPrefs(const Path& file, const PathKeyFn& key,
     return prefs;
 }
 
+FileUsage LoadFileUsage(const Path& file, const PathKeyFn& key) {
+    std::string text;
+    if (!win32::ReadWholeFile(file, text)) return {};
+    return ParseFileUsage(text, key);
+}
+
+FileUsage UpdateFileUsage(const Path& file, const PathKeyFn& key, const std::function<void(FileUsage&)>& edit) {
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\ExplorerPlus.Usage");
+    const DWORD wait = mutex ? WaitForSingleObject(mutex, 2000) : WAIT_FAILED;
+    const bool locked = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+    FileUsage usage = LoadFileUsage(file, key);
+    edit(usage);
+    (void)win32::WriteFileAtomic(file, SerializeFileUsage(usage));
+    if (locked) ReleaseMutex(mutex);
+    if (mutex) CloseHandle(mutex);
+    return usage;
+}
 void BroadcastSettingsChanged(HWND self, const wchar_t* windowClass) {
     struct Ctx {
         HWND           self;

@@ -375,6 +375,7 @@ SearchEnd RunFileSearch(IFileSystem& fs, const SearchOptions& options, const Can
                 folded.assign(name);
                 FoldCaseUtf8(folded);
                 if (!MatchFolded(folded, patterns)) continue;
+                if (options.nameFilter && !options.nameFilter(name)) continue;
 
                 SearchHit hit;
                 hit.path = path;

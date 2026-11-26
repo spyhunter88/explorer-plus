@@ -22,6 +22,9 @@ struct SearchOptions {
     // Mẫu tên: nhiều mẫu cách nhau bởi ';'. Có '*' hoặc '?' → so khớp wildcard với cả tên;
     // không có → tên chứa chuỗi đó. Không phân biệt hoa thường. Rỗng → mọi tên (khi chỉ tìm nội dung).
     Utf8 namePattern;
+    // Lọc thêm theo tên (sau namePattern), gọi trên luồng tìm kiếm. Rỗng → không lọc thêm.
+    // Dùng cho Tìm nhanh (Ctrl+F): so khớp không phân biệt dấu do UI chuẩn hoá theo hệ điều hành.
+    std::function<bool(std::string_view name)> nameFilter;
     // Chuỗi cần tìm trong nội dung file (UTF-8). Rỗng → không tìm theo nội dung.
     Utf8 contentText;
     bool caseSensitive = false;     // chỉ áp dụng cho nội dung

@@ -76,8 +76,14 @@ bool D2DRenderer::Initialize(HWND hwnd, float dpi) {
 bool D2DRenderer::CreateDevice() {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
                                         D3D_FEATURE_LEVEL_10_0};
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                   levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d_.GetAddressOf(), nullptr, nullptr);
+    // VIDEO_SUPPORT: Media Foundation giải mã video bằng GPU trên chính thiết bị này (MediaPreview). Driver không hỗ trợ
+    // thì tạo lại không có cờ đó (video vẫn thử phát, có thể báo lỗi).
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
+                                   ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d_.GetAddressOf(), nullptr, nullptr);
+    if (FAILED(hr))
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                               ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d_.GetAddressOf(), nullptr, nullptr);
     if (FAILED(hr))   // không có GPU phù hợp (máy ảo, Remote Desktop cũ): dùng WARP
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
                                ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d_.GetAddressOf(), nullptr, nullptr);

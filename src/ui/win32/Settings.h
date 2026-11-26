@@ -11,6 +11,7 @@
 
 #include <functional>
 
+#include "persist/FileUsage.h"
 #include "persist/FolderPrefs.h"
 #include "persist/SharedSettings.h"
 
@@ -29,6 +30,9 @@ FolderPrefs LoadFolderPrefs(const Path& file, const PathKeyFn& key);
 FolderPrefs UpdateFolderPrefs(const Path& file, const PathKeyFn& key,
                               const std::function<void(FolderPrefs&)>& edit);
 
+// --- usage.txt — các file đã mở từ app (Tìm nhanh, Ctrl+F), dùng chung mọi cửa sổ ---
+FileUsage LoadFileUsage(const Path& file, const PathKeyFn& key);
+FileUsage UpdateFileUsage(const Path& file, const PathKeyFn& key, const std::function<void(FileUsage&)>& edit);
 // Báo mọi cửa sổ của app (trừ `self`) đọc lại settings.txt (và folders.txt).
 extern const UINT kSettingsChangedMessage;
 void BroadcastSettingsChanged(HWND self, const wchar_t* windowClass);

@@ -81,6 +81,15 @@ bool HasVisualThumbnail(std::string_view name) {
     return false;
 }
 
+// Thời gian video: "1:05", "1:02:03".
+std::wstring Clock(double seconds) {
+    const long long t = seconds > 0 ? static_cast<long long>(seconds) : 0;
+    wchar_t buf[32];
+    if (t >= 3600) swprintf_s(buf, L"%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+    else swprintf_s(buf, L"%lld:%02lld", t / 60, t % 60);
+    return buf;
+}
+
 // Vẽ bitmap vừa khung, giữ tỉ lệ, căn giữa.
 D2D1_RECT_F FitRect(ID2D1Bitmap* bmp, const D2D1_RECT_F& box) {
     const D2D1_SIZE_U s = bmp->GetPixelSize();
@@ -294,7 +303,7 @@ void MainWindow::LayoutToolbar() {
                           L"Settings (Ctrl+,)", false, true});
     if (right - 74 > x + 8)
         tools_.push_back({ToolCommand::Search, D2D1::RectF(right - 74, top, right - 38, bottom), Glyph::Search, L"",
-                          L"Search files and contents (Ctrl+F)", false, true});
+                          L"Search files and contents (F3)", false, true});
 }
 
 void MainWindow::LayoutItems(PaneLayout& L, const TabState* tab) {
@@ -1404,6 +1413,17 @@ void MainWindow::PaintDriveTile(const TabState& tab, const FileEntry& e, const D
 
 void MainWindow::PaintPreview() {
     previewTextRect_ = D2D1_RECT_F{};   // chỉ có giá trị khi frame này vẽ văn bản (dùng cho hit-test)
+    previewPlay_ = previewPlayPause_ = previewSeek_ = previewMute_ = previewMediaBox_ = D2D1_RECT_F{};
+    previewMediaPath_ = Path();
+    previewMediaKind_ = MediaPreview::Kind::None;
+    // Đang phát mà frame này không còn hiện file đó (đổi mục chọn, đóng panel...): dừng.
+    struct MediaGuard {
+        MainWindow* w;
+        ~MediaGuard() {
+            if (w->media_ && w->media_->IsOpen() && !(w->media_->CurrentPath() == w->previewMediaPath_))
+                w->media_->Stop();
+        }
+    } mediaGuard{this};
     if (!showPreview_) return;
     renderer_.Fill(previewArea_, theme_.pane);
     const bool splitterHot = previewDrag_ || hover_.kind == HitKind::PreviewSplitter;
@@ -1444,7 +1464,68 @@ void MainWindow::PaintPreview() {
 
     if (!e.IsDirectory()) {
         const uint32_t px = std::min<uint32_t>(1024, (Px(boxW) + 63) / 64 * 64);   // làm tròn để dùng lại cache
-        if (ID2D1Bitmap* thumb = icons_->Thumbnail(path, px, renderer_)) {
+        // Video / ảnh động: chỉ vẽ thumbnail kèm nút Play (nhẹ); bấm Play mới phát ngay tại đây.
+        previewMediaKind_ = MediaPreview::KindFor(snap.Name(e));
+        if (previewMediaKind_ != MediaPreview::Kind::None) previewMediaPath_ = path;
+        if (media_ && media_->IsOpen(path)) {
+            const MediaPreview::State st = media_->GetState();
+            const bool video = media_->CurrentKind() == MediaPreview::Kind::Video;
+            if (video) renderer_.FillRounded(imageBox, 6, Rgb(0x000000));
+            const D2D1_COLOR_F onBox = video ? Rgb(0xE6E6E6) : theme_.textDim;
+            if (ID2D1Bitmap* frame = media_->Frame(renderer_.Context(), renderer_.DeviceGeneration())) {
+                renderer_.DrawBitmap(frame, FitRect(frame, imageBox));
+            } else if (!st.failed) {
+                if (ID2D1Bitmap* thumb = icons_->Thumbnail(path, px, renderer_))   // chờ khung đầu: giữ ảnh cũ
+                    renderer_.DrawBitmap(thumb, FitRect(thumb, imageBox), 0.6f);
+                if (st.loading || !st.hasVideo)
+                    renderer_.Text(st.hasVideo ? L"Loading…" : L"Audio only", imageBox, onBox, TextStyle::Center);
+            }
+            if (st.failed)
+                renderer_.Text(st.error, Inset(imageBox, 12, 12), onBox, TextStyle::CenterWrap);
+            if (media_->IsOpen(path)) {   // Frame() có thể vừa dừng (mất thiết bị)
+                previewMediaBox_ = imageBox;
+                // Thanh điều khiển: [▶/⏸] [──●──────] 0:12 / 1:30 [🔊]
+                const float barTop = imageBox.bottom + 8, barH = 28;
+                auto button = [&](D2D1_RECT_F& rect, const D2D1_RECT_F& r, const wchar_t* glyph, HitKind kind) {
+                    rect = r;
+                    if (hover_.kind == kind) renderer_.FillRounded(r, 4, theme_.hover);
+                    renderer_.Text(glyph, r, theme_.text, TextStyle::Icon);
+                };
+                button(previewPlayPause_, D2D1::RectF(inner.left, barTop, inner.left + barH, barTop + barH),
+                       st.playing ? L"\uE769" : L"\uE768", HitKind::PreviewPlayPause);   // Pause / Play
+                float right = inner.right;
+                if (video) {
+                    button(previewMute_, D2D1::RectF(right - barH, barTop, right, barTop + barH),
+                           st.muted ? L"\uE74F" : L"\uE767", HitKind::PreviewMute);   // Mute / Volume
+                    right -= barH + 6;
+                    const std::wstring time = Clock(st.position) + L" / " + Clock(st.duration);
+                    const float tw = renderer_.MeasureText(time, TextStyle::Small) + 2;
+                    renderer_.Text(time, D2D1::RectF(right - tw, barTop, right, barTop + barH), theme_.textDim,
+                                   TextStyle::Small);
+                    right -= tw + 10;
+                    const float left = inner.left + barH + 8;
+                    if (right - left > 20) {
+                        previewSeek_ = D2D1::RectF(left, barTop, right, barTop + barH);
+                        const float cy = barTop + barH / 2;
+                        renderer_.FillRounded(D2D1::RectF(left, cy - 2, right, cy + 2), 2, theme_.progressTrack);
+                        const float ratio = st.duration > 0
+                                                ? static_cast<float>(std::clamp(st.position / st.duration, 0.0, 1.0))
+                                                : 0.0f;
+                        const float kx = left + (right - left) * ratio;
+                        renderer_.FillRounded(D2D1::RectF(left, cy - 2, kx, cy + 2), 2, theme_.accent);
+                        const float k = hover_.kind == HitKind::PreviewSeek || mediaSeeking_ ? 7.0f : 5.0f;
+                        renderer_.FillRounded(D2D1::RectF(kx - k, cy - k, kx + k, cy + k), k, theme_.accent);
+                    }
+                } else if (st.frameCount > 0) {
+                    const std::wstring text = L"Frame " + std::to_wstring(st.frame + 1) + L" / " +
+                                              std::to_wstring(st.frameCount) + (st.allFrames ? L"" : L"…");
+                    renderer_.Text(text, D2D1::RectF(inner.left + barH + 8, barTop, right, barTop + barH),
+                                   theme_.textDim, TextStyle::Small);
+                }
+                metaTop = barTop + barH + 14;
+                drawn = true;
+            }
+        } else if (ID2D1Bitmap* thumb = icons_->Thumbnail(path, px, renderer_)) {
             renderer_.DrawBitmap(thumb, FitRect(thumb, imageBox));
             drawn = true;
         } else if (icons_->ThumbnailUnavailable(path, px)) {
@@ -1537,6 +1618,15 @@ void MainWindow::PaintPreview() {
         const D2D1_RECT_F box = D2D1::RectF(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2);
         if (ID2D1Bitmap* icon = icons_->Icon(e.iconClass, path, Px(s), renderer_)) renderer_.DrawBitmap(icon, box);
         if (ID2D1Bitmap* overlay = icons_->Overlay(path, Px(s), renderer_)) renderer_.DrawBitmap(overlay, box);
+    }
+    // Nút Play giữa ảnh (chưa phát).
+    if (previewMediaKind_ != MediaPreview::Kind::None && !(media_ && media_->IsOpen(path))) {
+        previewPlay_ = imageBox;
+        const float cx = (imageBox.left + imageBox.right) / 2, cy = (imageBox.top + imageBox.bottom) / 2, r = 26;
+        const D2D1_RECT_F circle = D2D1::RectF(cx - r, cy - r, cx + r, cy + r);
+        renderer_.FillRounded(circle, r, Rgb(0x000000, hover_.kind == HitKind::PreviewPlay ? 0.72f : 0.5f));
+        renderer_.Text(L"\uE768", D2D1::RectF(circle.left + 3, circle.top, circle.right + 3, circle.bottom),
+                       Rgb(0xFFFFFF), TextStyle::IconLarge);
     }
 
     // Thông tin.
@@ -1704,7 +1794,11 @@ Hit MainWindow::HitTest(float x, float y) const {
     }
 
     if (showPreview_ && Contains(previewArea_, x, y)) {
-        hit.kind = previewLayout_ && Contains(previewTextRect_, x, y) ? HitKind::PreviewText : HitKind::Preview;
+        if (Contains(previewPlay_, x, y)) hit.kind = HitKind::PreviewPlay;
+        else if (Contains(previewPlayPause_, x, y) || Contains(previewMediaBox_, x, y)) hit.kind = HitKind::PreviewPlayPause;
+        else if (Contains(previewSeek_, x, y)) hit.kind = HitKind::PreviewSeek;
+        else if (Contains(previewMute_, x, y)) hit.kind = HitKind::PreviewMute;
+        else hit.kind = previewLayout_ && Contains(previewTextRect_, x, y) ? HitKind::PreviewText : HitKind::Preview;
         return hit;
     }
 

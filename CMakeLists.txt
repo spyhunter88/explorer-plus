@@ -49,9 +49,11 @@ set(CORE_HEADERS
     src/core/Archive.h
     src/core/DropPolicy.h
     src/core/RecentFilter.h
+    src/core/QuickMatch.h
     src/core/AppController.h
     src/core/persist/KeyValue.h
     src/core/persist/FolderPrefs.h
+    src/core/persist/FileUsage.h
     src/core/persist/SessionFile.h
     src/core/persist/SharedSettings.h
     src/core/persist/WorkspaceStore.h
@@ -82,8 +84,10 @@ set(CORE_SOURCES
     src/core/Archive.cpp
     src/core/DropPolicy.cpp
     src/core/RecentFilter.cpp
+    src/core/QuickMatch.cpp
     src/core/AppController.cpp
     src/core/persist/FolderPrefs.cpp
+    src/core/persist/FileUsage.cpp
     src/core/persist/SessionFile.cpp
     src/core/persist/SharedSettings.cpp
     src/core/persist/WorkspaceStore.cpp
@@ -122,6 +126,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/FileNamesDropTest.cpp
         tests/core/ArchiveTest.cpp
         tests/core/PersistTest.cpp
+        tests/core/QuickSearchTest.cpp
         tests/core/AppControllerTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
@@ -271,6 +276,8 @@ if(WIN32)
         src/ui/win32/AnimatedProgress.cpp
         src/ui/win32/CompactMenu.cpp
         src/ui/win32/SearchWindow.cpp
+        src/ui/win32/QuickSearch.cpp
+        src/ui/win32/MediaPreview.cpp
         src/ui/win32/Workspaces.cpp
         src/ui/win32/JumpList.cpp
         src/ui/win32/DeviceEject.cpp
@@ -323,7 +330,7 @@ if(WIN32)
         EXPLORERPLUS_VERSION_PATCH=${PROJECT_VERSION_PATCH}
         EXPLORERPLUS_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32 uxtheme
-                          setupapi cfgmgr32)   # setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
+                          setupapi cfgmgr32 normaliz mfplat mfuuid windowscodecs)   # mfplat, mfuuid, windowscodecs: phát video / ảnh động (MediaPreview.cpp); normaliz: NormalizeString (QuickSearch.cpp); setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()
     # ExplorerPlus.app. Info.plist: đăng ký mở thư mục, Services "Open in ExplorerPlus", lời giải thích quyền truy

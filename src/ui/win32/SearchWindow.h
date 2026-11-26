@@ -1,5 +1,5 @@
 #pragma once
-// Cửa sổ Tìm kiếm (modeless, thuộc cửa sổ chính; Ctrl+F / F3 / nút kính lúp trên toolbar).
+// Cửa sổ Tìm kiếm (modeless, thuộc cửa sổ chính; F3 / Ctrl+E / nút kính lúp trên toolbar; Tìm nhanh Ctrl+F: QuickSearch.h trên toolbar).
 //
 //   Look in:     [C:\Users\me\Documents                ] [Browse…]
 //   File name:   [report; *.pdf                                 ]
@@ -45,7 +45,8 @@ public:
 
     void SetCallbacks(Callbacks callbacks) { callbacks_ = std::move(callbacks); }
     // Mở (hoặc đưa lên trước) với thư mục gốc `root`. Đang tìm thì giữ nguyên thư mục cũ.
-    void Show(HWND owner, const Path& root);
+    // `name` (khác rỗng): điền sẵn ô File name (từ Tìm nhanh, F3).
+    void Show(HWND owner, const Path& root, const std::wstring* name = nullptr);
     void Destroy();
     // Huỷ mọi lần tìm và chờ luồng của chúng kết thúc (có thể lâu nếu đang kẹt ở ổ mạng — xem
     // MainWindow::OnDestroy, gọi trong vùng có canh giờ).
