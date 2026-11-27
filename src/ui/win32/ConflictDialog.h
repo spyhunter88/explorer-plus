@@ -8,4 +8,8 @@
 #include "JobQueue.h"
 
 // Modal. Đóng hộp thoại (Esc, ✕) = huỷ cả job.
-ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Path& target, JobType type);
+//   avoid:    cửa sổ không được che (hộp thoại tiến độ) — hộp thoại này tự xếp lên trên nó.
+//   openHwnd: nếu khác null, nhận HWND của hộp thoại trong lúc nó mở (và null khi đóng) để hộp thoại
+//             tiến độ hiện sau cũng biết tránh chỗ.
+ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Path& target, JobType type,
+                                        HWND avoid = nullptr, HWND* openHwnd = nullptr);

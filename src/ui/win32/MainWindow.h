@@ -104,7 +104,7 @@ enum class HitKind {
     BannerClose,
     Preview,
     PreviewSplitter,
-    PreviewPlay,      // nút Play giữa ảnh xem trước (video, GIF, WebP): bắt đầu phát
+    PreviewPlay,      // nút Play dưới ảnh xem trước (video, GIF, WebP) hoặc chính ảnh đó: bắt đầu phát
     PreviewPlayPause, // nút phát / tạm dừng, hoặc bấm vào khung hình đang phát
     PreviewSeek,      // thanh thời gian của video (bấm / kéo để tua)
     PreviewMute,
@@ -672,6 +672,7 @@ private:
     Path               previewMediaPath_;   // mục đang xem trước có thể phát (rỗng: không)
     MediaPreview::Kind previewMediaKind_ = MediaPreview::Kind::None;
     D2D1_RECT_F        previewPlay_{}, previewPlayPause_{}, previewSeek_{}, previewMute_{}, previewMediaBox_{};
+    D2D1_RECT_F        previewPlayThumb_{};   // ảnh tĩnh của media chưa phát: bấm vào cũng là Play
     bool               mediaSeeking_ = false;   // đang kéo thanh thời gian
     bool  windowActive_ = true;
     float sidebarScroll_ = 0;
@@ -706,6 +707,7 @@ private:
     std::map<TabId, uint64_t>      dismissedError_;
     std::deque<PendingConflict>    conflicts_;
     bool conflictDialogOpen_ = false;
+    HWND conflictHwnd_ = nullptr;   // hộp thoại trùng tên trong lúc nó mở (progress_ tránh che nó)
     // Người dùng đóng cửa sổ khi còn thao tác đang chạy và chọn chạy tiếp: cửa sổ chính bị ẩn,
     // progress_ chuyển sang chế độ nền; xong hết thì DestroyWindow.
     bool               backgroundMode_ = false;

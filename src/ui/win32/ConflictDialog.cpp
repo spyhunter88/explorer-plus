@@ -34,6 +34,8 @@ struct Context {
     const Path* source;
     const Path* target;
     JobType     type;
+    HWND        avoid = nullptr;
+    HWND*       openHwnd = nullptr;
     ItemInfo    src, dst;
     HFONT       titleFont = nullptr;
     HFONT       nameFont = nullptr;
@@ -122,6 +124,8 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowPos(dlg, nullptr, o.left + ((o.right - o.left) - w) / 2, o.top + ((o.bottom - o.top) - h) / 2, 0,
                          0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        KeepDialogClear(dlg, ctx->avoid, true);   // không che hộp thoại tiến độ: xếp lên trên nó
+        if (ctx->openHwnd) *ctx->openHwnd = dlg;
         SetForegroundWindow(dlg);
         return TRUE;
     }
@@ -151,6 +155,7 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DESTROY:
         if (ctx) {
+            if (ctx->openHwnd) *ctx->openHwnd = nullptr;
             if (ctx->titleFont) DeleteObject(ctx->titleFont);
             if (ctx->nameFont) DeleteObject(ctx->nameFont);
             if (ctx->src.icon) DestroyIcon(ctx->src.icon);
@@ -164,7 +169,8 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
 } // namespace
 
-ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Path& target, JobType type) {
+ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Path& target, JobType type,
+                                        HWND avoid, HWND* openHwnd) {
     constexpr DWORD kText = SS_LEFT | SS_NOPREFIX;
     constexpr DWORD kName = SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS;
     constexpr DWORD kPush = BS_PUSHBUTTON | WS_TABSTOP;
@@ -187,7 +193,7 @@ ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Pa
     t.Add(DialogTemplate::kButton, kPush, 165, 125, 74, 15, kIdSkip, L"&Skip");
     t.Add(DialogTemplate::kButton, kPush, 249, 125, 74, 15, IDCANCEL, L"Cancel");
 
-    Context ctx{&source, &target, type};
+    Context ctx{&source, &target, type, avoid, openHwnd};
     DialogBoxIndirectParamW(GetModuleHandleW(nullptr), t.Get(), owner, DialogProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.result;
 }

@@ -87,6 +87,7 @@ bool ProgressDialog::Create(HWND owner) {
         SetWindowPos(hwnd_, nullptr, o.left + ((o.right - o.left) - w) / 2, o.top + (o.bottom - o.top) / 2, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    KeepDialogClear(hwnd_, avoid_, false);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);   // không lấy focus khỏi danh sách file
     return true;
 }
@@ -188,9 +189,12 @@ void ProgressDialog::Layout(size_t rows, bool note) {
     AdjustWindowRectExForDpi(&client, style, FALSE, ex, GetDpiForWindow(hwnd_));
     RECT now{};
     GetWindowRect(hwnd_, &now);
-    if (now.bottom - now.top != client.bottom - client.top || now.right - now.left != client.right - client.left)
+    if (now.bottom - now.top != client.bottom - client.top || now.right - now.left != client.right - client.left) {
         SetWindowPos(hwnd_, nullptr, 0, 0, client.right - client.left, client.bottom - client.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Thêm dòng job làm cửa sổ cao thêm (giãn xuống): kiểm lại để không trùm lên hộp thoại xung đột.
+        KeepDialogClear(hwnd_, avoid_, false);
+    }
 }
 
 void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map<JobId, std::wstring>& titles,

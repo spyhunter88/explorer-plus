@@ -40,6 +40,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Test Core build ngoài Windows: hai test khoá lane của JobQueue chỉ qua trên Windows (dựa vào việc `sleep_for` làm tròn lên ~15,6ms), và cảnh báo `-Wunused-function` của GCC / clang trong `JobQueue.cpp`.
 - Kéo file từ cửa sổ WinRAR thả vào app báo "không tìm thấy đường dẫn": WinRAR chỉ đưa tên trần (`a.txt`) lúc bắt đầu kéo, tới lúc thả mới giải nén vào `%TEMP%\Rar$DRa…` và đưa đường dẫn đầy đủ. App giờ đọc lại danh sách file lúc thả (và luôn copy, không move bản tạm của nguồn).
 - Menu con của menu gọn (*Extract*) chỉ chớp rồi tắt: menu con coi con trỏ còn nằm trên mục cha là "rê về menu cha" nên đóng ngay. Giờ chỉ đóng khi chuột sang mục khác của menu cha; bấm lại mục cha cũng không đóng menu con.
+- Hộp thoại trùng tên (*Replace / Keep both / Skip*) nằm đè lên hộp thoại tiến độ: cả hai đều căn giữa cửa sổ chính nên che nhau. Giờ hộp thoại trùng tên xếp phía trên hộp thoại tiến độ (và ngược lại nếu hộp thoại tiến độ hiện sau), không đủ chỗ trên màn hình thì giữ nguyên.
 
 ## [0.8.0] — 2026-11-16
 

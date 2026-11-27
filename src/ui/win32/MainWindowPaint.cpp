@@ -1413,7 +1413,8 @@ void MainWindow::PaintDriveTile(const TabState& tab, const FileEntry& e, const D
 
 void MainWindow::PaintPreview() {
     previewTextRect_ = D2D1_RECT_F{};   // chỉ có giá trị khi frame này vẽ văn bản (dùng cho hit-test)
-    previewPlay_ = previewPlayPause_ = previewSeek_ = previewMute_ = previewMediaBox_ = D2D1_RECT_F{};
+    previewPlay_ = previewPlayThumb_ = previewPlayPause_ = previewSeek_ = previewMute_ = previewMediaBox_ =
+        D2D1_RECT_F{};
     previewMediaPath_ = Path();
     previewMediaKind_ = MediaPreview::Kind::None;
     // Đang phát mà frame này không còn hiện file đó (đổi mục chọn, đóng panel...): dừng.
@@ -1619,14 +1620,16 @@ void MainWindow::PaintPreview() {
         if (ID2D1Bitmap* icon = icons_->Icon(e.iconClass, path, Px(s), renderer_)) renderer_.DrawBitmap(icon, box);
         if (ID2D1Bitmap* overlay = icons_->Overlay(path, Px(s), renderer_)) renderer_.DrawBitmap(overlay, box);
     }
-    // Nút Play giữa ảnh (chưa phát).
+    // Nút Play (chưa phát): ô vuông ngay dưới ảnh, đúng chỗ nút phát/tạm dừng của thanh điều khiển
+    // lúc đang phát, nên bố cục không nhảy khi bắt đầu phát. Bấm vào ảnh cũng phát.
     if (previewMediaKind_ != MediaPreview::Kind::None && !(media_ && media_->IsOpen(path))) {
-        previewPlay_ = imageBox;
-        const float cx = (imageBox.left + imageBox.right) / 2, cy = (imageBox.top + imageBox.bottom) / 2, r = 26;
-        const D2D1_RECT_F circle = D2D1::RectF(cx - r, cy - r, cx + r, cy + r);
-        renderer_.FillRounded(circle, r, Rgb(0x000000, hover_.kind == HitKind::PreviewPlay ? 0.72f : 0.5f));
-        renderer_.Text(L"\uE768", D2D1::RectF(circle.left + 3, circle.top, circle.right + 3, circle.bottom),
-                       Rgb(0xFFFFFF), TextStyle::IconLarge);
+        constexpr float barH = 28;
+        const float barTop = metaTop - 8;   // metaTop mặc định = đáy ảnh + 16
+        previewPlay_ = D2D1::RectF(inner.left, barTop, inner.left + barH, barTop + barH);
+        previewPlayThumb_ = previewTextRect_.right > previewTextRect_.left ? D2D1_RECT_F{} : imageBox;
+        renderer_.FillRounded(previewPlay_, 4, hover_.kind == HitKind::PreviewPlay ? theme_.hover : theme_.button);
+        renderer_.Text(L"\uE768", previewPlay_, theme_.text, TextStyle::Icon);
+        metaTop = barTop + barH + 14;
     }
 
     // Thông tin.
@@ -1794,7 +1797,7 @@ Hit MainWindow::HitTest(float x, float y) const {
     }
 
     if (showPreview_ && Contains(previewArea_, x, y)) {
-        if (Contains(previewPlay_, x, y)) hit.kind = HitKind::PreviewPlay;
+        if (Contains(previewPlay_, x, y) || Contains(previewPlayThumb_, x, y)) hit.kind = HitKind::PreviewPlay;
         else if (Contains(previewPlayPause_, x, y) || Contains(previewMediaBox_, x, y)) hit.kind = HitKind::PreviewPlayPause;
         else if (Contains(previewSeek_, x, y)) hit.kind = HitKind::PreviewSeek;
         else if (Contains(previewMute_, x, y)) hit.kind = HitKind::PreviewMute;

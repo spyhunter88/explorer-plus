@@ -473,6 +473,7 @@ void MainWindow::UpdateProgressDialog() {
         progress_.Destroy();
         return;
     }
+    progress_.SetAvoid(conflictHwnd_);   // hộp thoại trùng tên đang mở: xếp dưới nó
     if (!progress_.Visible()) {
         ProgressDialog::Callbacks cb;
         cb.pause = [this](JobId id, bool pause) {
@@ -4450,7 +4451,8 @@ void MainWindow::ProcessConflicts() {
 
         const bool nameConflict = r.IsNameConflict();
         if (nameConflict) {   // hộp thoại so sánh hai mục cạnh nhau
-            c.reply(ShowNameConflictDialog(DialogOwner(), r.source, r.target, type));
+            c.reply(ShowNameConflictDialog(DialogOwner(), r.source, r.target, type, progress_.Hwnd(),
+                                           &conflictHwnd_));
             continue;
         }
         std::wstring instruction = nameConflict ? L"\"" + TabTitle(r.target) + L"\" already exists in the destination"

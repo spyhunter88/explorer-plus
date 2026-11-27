@@ -2,9 +2,11 @@
 // Template hộp thoại dựng trong bộ nhớ (DLGTEMPLATE + DLGITEMTEMPLATE), font Segoe UI 9pt.
 // Dùng cho các hộp thoại Win32 của app (Cài đặt, xung đột tên, tiến độ...) mà không cần file .rc.
 // Toạ độ tính bằng đơn vị hộp thoại (DLU), nên tự co giãn theo font và DPI.
+// Kèm KeepDialogClear(): xếp hai hộp thoại cùng mở sao cho không che nhau.
 
 #include <windows.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <vector>
 
@@ -63,3 +65,24 @@ private:
     std::vector<WORD> data_;
     size_t            count_ = 0;
 };
+
+// Dời `dlg` theo chiều dọc để không che `avoid` (hộp thoại khác đang mở). Gọi sau khi đã tự đặt vị trí.
+// above = ưu tiên xếp lên trên `avoid`; ngược lại ưu tiên xuống dưới (chọn cho hộp thoại có thể cao thêm,
+// vì nó giãn xuống nên vẫn không chạm vào cái ở trên). Không đủ chỗ trên màn hình thì giữ nguyên.
+inline void KeepDialogClear(HWND dlg, HWND avoid, bool above) {
+    RECT d{}, a{};
+    if (!dlg || !avoid || !IsWindow(avoid) || !IsWindowVisible(avoid)) return;
+    if (!GetWindowRect(dlg, &d) || !GetWindowRect(avoid, &a)) return;
+    if (d.left >= a.right || d.right <= a.left || d.top >= a.bottom || d.bottom <= a.top) return;   // đã rời nhau
+
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    constexpr LONG kGap = 8;
+    const LONG h = d.bottom - d.top;
+    const LONG up = a.top - kGap - h, down = a.bottom + kGap;
+    const bool fitsUp = up >= mi.rcWork.top, fitsDown = down + h <= mi.rcWork.bottom;
+    if (!fitsUp && !fitsDown) return;
+    LONG y = above ? (fitsUp ? up : down) : (fitsDown ? down : up);
+    y = std::clamp(y, mi.rcWork.top, std::max(mi.rcWork.top, mi.rcWork.bottom - h));
+    if (y != d.top) SetWindowPos(dlg, nullptr, d.left, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}

@@ -32,6 +32,10 @@ public:
     ProgressDialog& operator=(const ProgressDialog&) = delete;
 
     void SetCallbacks(Callbacks callbacks) { callbacks_ = std::move(callbacks); }
+
+    // Hộp thoại xung đột tên đang mở (hoặc null): hộp thoại này xếp xuống dưới nó để không che nhau.
+    void SetAvoid(HWND dialog) { avoid_ = dialog; }
+
     bool Create(HWND owner);
     void Destroy();
     HWND Hwnd() const { return hwnd_; }
@@ -57,6 +61,7 @@ private:
 
     HWND             hwnd_ = nullptr;
     HWND             note_ = nullptr;
+    HWND             avoid_ = nullptr;
     HFONT            boldFont_ = nullptr;
     Callbacks        callbacks_;
     std::vector<Row> rows_;
