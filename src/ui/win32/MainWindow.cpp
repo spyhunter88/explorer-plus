@@ -3720,6 +3720,8 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
                  Glyph::JumpList);
     if (!s.thisPc && MenuOn(kMenuCopyPath)) addExtra(kCopyPath, L"Copy as path", Glyph::Link, L"Ctrl+Shift+C");
     if (folder && MenuOn(kMenuTerminal)) addExtra(kTerminal, L"Open in Terminal", Glyph::Terminal);
+    else if (fileItems && s.allFiles && s.paths.size() == 1 && first.Parent() && MenuOn(kMenuTerminal))
+        addExtra(kTerminal, L"Open Terminal Here", Glyph::Terminal);
     if (fileItems && MenuOn(kMenuCompress)) addExtra(kCompress, L"Compress to ZIP file", Glyph::Zip);
     // Một file nén: "Extract" với menu con (thư mục con theo tên file / ngay tại đây).
     if (fileItems && s.allFiles && s.paths.size() == 1 && IsArchiveName(first.FileName()) && MenuOn(kMenuExtract)) {
@@ -3808,7 +3810,10 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         SetClipboardText(hwnd_, text);
         break;
     }
-    case kTerminal: OpenInTerminal(first); break;
+    case kTerminal:
+        if (s.allFiles && first.Parent()) OpenInTerminal(*first.Parent());
+        else OpenInTerminal(first);
+        break;
     case kCompress:
         if (!CompressToZip(hwnd_, s.paths))
             ShowError(L"Couldn't create the ZIP file", L"Windows' built-in ZIP support isn't available here.");
@@ -3944,6 +3949,8 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
         if (MenuOn(kMenuJumpList))
             top.push_back({kJump, IsJumpShortcut(paths[0]) ? L"Remove from taskbar jump list" : L"Add to taskbar jump list"});
         if (MenuOn(kMenuTerminal)) top.push_back({kTerminal, L"Open in Terminal"});
+    } else if (singleFile && paths[0].Parent() && MenuOn(kMenuTerminal)) {
+        top.push_back({kTerminal, L"Open Terminal Here"});
     }
     if (singleFile && IsArchiveName(paths[0].FileName()) && MenuOn(kMenuExtract))
         top.push_back(ArchiveMenuItem(kExtractTo, kExtractHere, paths[0]));
@@ -3969,7 +3976,10 @@ void MainWindow::ShowClassicItemMenu(POINT screen) {
     }
     case kPin: pinned ? UnpinFolder(first) : PinFolder(first); break;
     case kJump: ToggleJumpShortcut(first); break;
-    case kTerminal: OpenInTerminal(first); break;
+    case kTerminal:
+        if (singleFile && first.Parent()) OpenInTerminal(*first.Parent());
+        else OpenInTerminal(first);
+        break;
     case kExtractTo: ExtractArchiveTo(first, true); break;
     case kExtractHere: ExtractArchiveTo(first, false); break;
     default: break;

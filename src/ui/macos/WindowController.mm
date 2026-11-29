@@ -1201,6 +1201,8 @@ constexpr NSInteger kViewTagBase = 100;   // menu Kiểu xem: tag = 100 + ViewMo
             [self item:menu title:inDock ? @"Remove from Dock Menu" : @"Add to Dock Menu" action:@selector(menuToggleDock:) rep:rep];
         }
         if ([self menuOn:kMenuTerminal]) [self item:menu title:@"Open in Terminal" action:@selector(menuTerminal:) rep:rep];
+    } else if (single && !allDirs && !macos::IsVirtual(first) && [self menuOn:kMenuTerminal]) {
+        [self item:menu title:@"Open Terminal Here" action:@selector(menuTerminal:) rep:rep];
     }
     [self item:menu title:@"Show in Finder" action:@selector(menuReveal:) rep:rep];
     if (volume) {
@@ -1292,7 +1294,13 @@ constexpr NSInteger kViewTagBase = 100;   // menu Kiểu xem: tag = 100 + ViewMo
 - (void)menuReveal:(NSMenuItem*)item { EPRevealInFinder(PathsOf(item.representedObject)); }
 - (void)menuTerminal:(NSMenuItem*)item {
     auto paths = PathsOf(item.representedObject);
-    if (!paths.empty()) EPOpenInTerminal(paths.front());
+    if (paths.empty()) return;
+    // Với file thì mở Terminal tại thư mục chứa nó.
+    if (IsDir(paths.front())) {
+        EPOpenInTerminal(paths.front());
+    } else if (auto parent = paths.front().Parent()) {
+        EPOpenInTerminal(*parent);
+    }
 }
 - (void)menuPin:(NSMenuItem*)item {
     for (const Path& p : PathsOf(item.representedObject)) [self pinFolder:p];
