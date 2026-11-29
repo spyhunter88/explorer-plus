@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <vector>
 
+#include "BuildInfo.h"   // sinh khi build: phiên bản, ngày build, commit (cmake/BuildInfo.cmake)
 #include "DialogTemplate.h"
+#include "ShellIntegration.h"
 #include "WinEAgent.h"
 #include "win32/Win32Environment.h"
 #include "win32/Win32Util.h"
@@ -72,14 +74,15 @@ enum : WORD {
     kIdJumpRemove,
     kIdJumpUp,
     kIdJumpDown,
+    kIdAboutCopy,
     kIdMenuItemFirst,   // kMenuItemCount ô chọn liền nhau, theo thứ tự bit kMenu*
     kIdFirstLabel = 1000,   // nhãn / ghi chú: mỗi cái một id để ẩn / hiện theo trang
 };
 
 // Các trang (tab) của hộp thoại.
 constexpr const wchar_t* kPageNames[] = {L"General", L"Windows integration", L"View", L"Recent", L"Workspaces",
-                                         L"Taskbar", L"Menu"};
-constexpr int kPageCount = 7;
+                                         L"Taskbar", L"Menu", L"About"};
+constexpr int kPageCount = 8;
 
 // Nhãn các ô chọn của trang Menu, theo thứ tự bit kMenu* (SettingsDialog.h).
 constexpr const wchar_t* kMenuItemNames[kMenuItemCount] = {
@@ -285,6 +288,21 @@ void ReportError(HWND dlg, const std::wstring& error) {
     MessageBoxW(dlg, error.c_str(), L"Settings", MB_OK | MB_ICONERROR);
 }
 
+// --- About ---
+
+// Ngày của commit, rỗng nếu build ngoài repo git (BuildInfo.h để trống).
+std::wstring CommitLine() {
+    std::wstring s = EXPLORERPLUS_COMMIT_W;
+    if (*EXPLORERPLUS_COMMIT_DATE_W) s += L"  (" EXPLORERPLUS_COMMIT_DATE_W L")";
+    return s;
+}
+
+// Nội dung nút "Copy details": dán nguyên vào báo lỗi.
+std::wstring AboutText() {
+    return L"ExplorerPlus " EXPLORERPLUS_VERSION_W L"\r\nBuild date: " EXPLORERPLUS_BUILD_DATE_W L"\r\nCommit: " +
+           CommitLine() + L"\r\n";
+}
+
 INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     auto* ctx = reinterpret_cast<DialogContext*>(GetWindowLongPtrW(dlg, DWLP_USER));
     switch (msg) {
@@ -443,6 +461,9 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             FillShortcuts(dlg, *ctx->values, j);
             return TRUE;
         }
+        case kIdAboutCopy:
+            SetClipboardText(dlg, AboutText());
+            return TRUE;
         case IDOK:
         case IDCANCEL:
             ctx->values->confirmTrash = IsDlgButtonChecked(dlg, kIdConfirmTrash) == BST_CHECKED;
@@ -817,6 +838,23 @@ void ShowSettingsDialog(HWND owner, SettingsValues& values, int startPage) {
         L"Open, Cut, Copy, Rename, Delete, Properties and \"Show more options\" are always shown. "
         L"Unticking a command only hides it from the menu; its keyboard shortcut, if any, still works. "
         L"The menu style (compact or classic) is on the General tab.");
+
+    // --- About ---
+    page = 7;
+    constexpr short kValueX = L + 64;   // cột giá trị, thẳng hàng cho cả ba dòng
+    const std::wstring commit = CommitLine();
+    add(DialogTemplate::kStatic, kNote, L, 30, W, 10, 0xFFFF, L"ExplorerPlus — two-pane file manager for Windows");
+    add(DialogTemplate::kStatic, kNote, L, 50, 60, 10, 0xFFFF, L"Version:");
+    add(DialogTemplate::kStatic, kNote, kValueX, 50, W - 64, 10, 0xFFFF, EXPLORERPLUS_VERSION_W);
+    add(DialogTemplate::kStatic, kNote, L, 64, 60, 10, 0xFFFF, L"Build date:");
+    add(DialogTemplate::kStatic, kNote, kValueX, 64, W - 64, 10, 0xFFFF, EXPLORERPLUS_BUILD_DATE_W);
+    add(DialogTemplate::kStatic, kNote, L, 78, 60, 10, 0xFFFF, L"Commit:");
+    add(DialogTemplate::kStatic, kNote, kValueX, 78, W - 64, 10, 0xFFFF, commit.c_str());
+    add(DialogTemplate::kButton, BS_PUSHBUTTON | WS_TABSTOP, L, 96, 70, 14, kIdAboutCopy, L"Copy details");
+    add(DialogTemplate::kStatic, kNote, L, 120, W, 44, 0xFFFF,
+        L"The commit hash is the exact source this build came from; \"-dirty\" means it was built with "
+        L"uncommitted local changes. Copy these three lines into a bug report. "
+        L"What changed in each version: CHANGELOG.md next to the app.");
 
     // Ngoài thẻ: nút đóng (không thuộc trang nào).
     t.Add(DialogTemplate::kButton, BS_DEFPUSHBUTTON | WS_TABSTOP, kW - 67, kH - 21, 60, 14, IDOK, L"Close");

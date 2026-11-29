@@ -11,6 +11,9 @@
 //
 // Thẻ Workspaces (bật/tắt tính năng, số tab tối đa, sắp xếp / bật / tắt / xoá từng workspace) và Taskbar
 // (nhóm nào hiện trong jump list, danh sách thư mục riêng) chỉ sửa SettingsValues; MainWindow áp dụng khi đóng.
+//
+// Thẻ About chỉ hiển thị: phiên bản, ngày build, commit hash — lấy từ BuildInfo.h sinh lúc build
+// (cmake/BuildInfo.cmake).
 
 #include <windows.h>
 
@@ -95,5 +98,5 @@ struct SettingsValues {
 };
 
 // Hộp thoại modal. Tích hợp Windows áp dụng ngay khi bấm; `values` được cập nhật khi đóng.
-// page: thẻ mở sẵn (0..6), -1: thẻ lần trước.
+// page: thẻ mở sẵn (0..7), -1: thẻ lần trước.
 void ShowSettingsDialog(HWND owner, SettingsValues& values, int page = -1);

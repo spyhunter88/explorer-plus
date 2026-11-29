@@ -1,0 +1,15 @@
+#pragma once
+// FILE SINH TỰ ĐỘNG — đừng sửa tay, đừng commit (nằm trong thư mục build).
+// Nguồn: cmake/BuildInfo.h.in + cmake/BuildInfo.cmake, chạy lại mỗi lần build.
+// Dùng cho thẻ About của màn Cài đặt (src/ui/win32/SettingsDialog.cpp, src/ui/macos/SettingsWindow.mm).
+
+// Bản hẹp (char) cho macOS / log; bản *_W (wchar_t) cho Win32.
+#define EXPLORERPLUS_VERSION       "@APP_VERSION@"
+#define EXPLORERPLUS_BUILD_DATE    "@EP_BUILD_DATE@"
+#define EXPLORERPLUS_COMMIT        "@EP_COMMIT@"
+#define EXPLORERPLUS_COMMIT_DATE   "@EP_COMMIT_DATE@"
+
+#define EXPLORERPLUS_VERSION_W     L"@APP_VERSION@"
+#define EXPLORERPLUS_BUILD_DATE_W  L"@EP_BUILD_DATE@"
+#define EXPLORERPLUS_COMMIT_W      L"@EP_COMMIT@"
+#define EXPLORERPLUS_COMMIT_DATE_W L"@EP_COMMIT_DATE@"

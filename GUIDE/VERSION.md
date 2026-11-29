@@ -19,6 +19,7 @@
 
 - `app.rc` ghi VERSIONINFO vào exe (Properties → Details; bộ cài / updater đọc để so phiên bản).
 - `tools/package.ps1` đặt tên gói `ExplorerPlus-x.y.z-win-x64.zip` / `-setup.exe`.
+- `cmake/BuildInfo.cmake` sinh `BuildInfo.h` (thư mục build) ở mỗi lần build: phiên bản, **ngày build** và **commit hash** — Cài đặt → *About* hiện ba thông tin này, kèm nút *Copy details*. Hash lấy bằng `git rev-parse --short=10 HEAD`, thêm `-dirty` nếu còn thay đổi chưa commit; không có git / không phải repo thì là `unknown`.
 
 ## Nâng phiên bản
 

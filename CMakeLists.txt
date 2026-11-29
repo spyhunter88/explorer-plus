@@ -367,3 +367,25 @@ endif()
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 target_link_libraries(${PROJECT_NAME} PRIVATE dnfm_core dnfm_platform)
 dnfm_set_warnings(${PROJECT_NAME})
+
+# BuildInfo.h cho thẻ Cài đặt → About: phiên bản, ngày build, commit hash. Sinh ở lúc configure (để IDE /
+# clangd thấy header) và trước mỗi lần build app (để hash khớp commit đang checkout).
+set(DNFM_BUILD_INFO_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(DNFM_BUILD_INFO_CMD ${CMAKE_COMMAND}
+    -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.h.in
+    -DOUT_FILE=${DNFM_BUILD_INFO_DIR}/BuildInfo.h
+    -DAPP_VERSION=${PROJECT_VERSION}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.cmake)
+execute_process(COMMAND ${DNFM_BUILD_INFO_CMD} RESULT_VARIABLE _build_info_rc)
+if(NOT _build_info_rc EQUAL 0)
+    message(FATAL_ERROR "Không sinh được BuildInfo.h (cmake/BuildInfo.cmake)")
+endif()
+add_custom_target(dnfm_build_info
+    COMMAND ${DNFM_BUILD_INFO_CMD}
+    BYPRODUCTS ${DNFM_BUILD_INFO_DIR}/BuildInfo.h
+    COMMENT "Generating BuildInfo.h (version, build date, commit)"
+    VERBATIM
+)
+add_dependencies(${PROJECT_NAME} dnfm_build_info)
+target_include_directories(${PROJECT_NAME} PRIVATE ${DNFM_BUILD_INFO_DIR})

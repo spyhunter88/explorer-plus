@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "AppModel.h"
+#include "BuildInfo.h"   // sinh khi build: phiên bản, ngày build, commit (cmake/BuildInfo.cmake)
 #include "Format.h"
 #include "UiTypes.h"
 
@@ -90,6 +91,8 @@ const MenuToggle kMenuToggles[] = {
     NSMutableArray<NSButton*>* _menuBoxes;
     // Tags
     NSTableView* _tagTable;
+    // About
+    NSString* _aboutText;
     BOOL _loading;
 }
 
@@ -128,6 +131,7 @@ const MenuToggle kMenuToggles[] = {
     [self addPage:@"Dock Menu" view:[self dockPage]];
     [self addPage:@"Context Menu" view:[self menuPage]];
     [self addPage:@"Tags" view:[self tagsPage]];
+    [self addPage:@"About" view:[self aboutPage]];
     [window.contentView addSubview:_tabs];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(load)
@@ -293,6 +297,31 @@ const MenuToggle kMenuToggles[] = {
     ]);
 }
 
+// Chỉ hiển thị: phiên bản, ngày build, commit hash (BuildInfo.h, sinh lúc build).
+- (NSView*)aboutPage {
+    NSString* version = [NSString stringWithUTF8String:EXPLORERPLUS_VERSION];
+    NSString* buildDate = [NSString stringWithUTF8String:EXPLORERPLUS_BUILD_DATE];
+    NSString* commit = [NSString stringWithUTF8String:EXPLORERPLUS_COMMIT];
+    NSString* commitDate = [NSString stringWithUTF8String:EXPLORERPLUS_COMMIT_DATE];
+    if (commitDate.length) commit = [NSString stringWithFormat:@"%@  (%@)", commit, commitDate];
+    _aboutText = [NSString stringWithFormat:@"ExplorerPlus %@\nBuild date: %@\nCommit: %@\n", version, buildDate, commit];
+
+    NSGridView* grid = [NSGridView gridViewWithViews:@[
+        @[ [NSTextField labelWithString:@"Version"], [NSTextField labelWithString:version] ],
+        @[ [NSTextField labelWithString:@"Build date"], [NSTextField labelWithString:buildDate] ],
+        @[ [NSTextField labelWithString:@"Commit"], [NSTextField labelWithString:commit] ],
+    ]];
+    grid.columnSpacing = 14;
+    grid.rowSpacing = 6;
+    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    return SettingsColumn(@[
+        Heading(@"ExplorerPlus — two-pane file manager"), grid,
+        [NSButton buttonWithTitle:@"Copy Details" target:self action:@selector(copyAbout:)],
+        Note(@"The commit hash is the exact source this build came from; “-dirty” means it was built with "
+             @"uncommitted local changes. Copy these three lines into a bug report."),
+    ]);
+}
+
 // ---------------------------------------------------------------------------
 // Đọc / ghi
 // ---------------------------------------------------------------------------
@@ -434,6 +463,14 @@ const MenuToggle kMenuToggles[] = {
     AppModel::Get().EditShared([&](SharedSettings& s) {
         if (row < static_cast<NSInteger>(s.jumpShortcuts.size())) s.jumpShortcuts.erase(s.jumpShortcuts.begin() + row);
     });
+}
+
+// --- About ---
+
+- (void)copyAbout:(id)sender {
+    NSPasteboard* pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb setString:_aboutText forType:NSPasteboardTypeString];
 }
 
 // --- Tags ---

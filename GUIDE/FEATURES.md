@@ -47,6 +47,10 @@ Chuột phải một ổ USB (USB flash, ổ cứng / SSD gắn ngoài, đầu �
 
 Chỉ ghi HKCU, không cần quyền quản trị: Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định. Bật / tắt trong Cài đặt.
 
+## Phiên bản đang chạy
+
+Cài đặt → *About*: phiên bản, ngày build, commit hash của đúng bản exe đang chạy; *Copy details* copy cả ba dòng để dán vào báo lỗi.
+
 ## Dữ liệu người dùng
 
 `%APPDATA%\ExplorerPlus\`: `session.txt` (tab, cửa sổ), `settings.txt`, `folders.txt` (kiểu sắp xếp từng thư mục), `usage.txt` (file đã mở, cho Tìm nhanh), `workspaces.txt`. Gỡ cài đặt không xoá thư mục này.
