@@ -71,8 +71,19 @@ struct SyncRoot {
     Path path;
     Utf8 displayName;   // "Hoài Linh's S25 Ultra", "OneDrive - Personal"...
     Utf8 providerId;    // phần đầu tên khoá: "CrossDevice", "OneDrive", "ownCloud"...
+    Utf8 namespaceClsid;   // "{96ADD616-...}" (chữ hoa): mục của nó trong khung điều hướng Explorer, nếu có
 };
 std::vector<SyncRoot> ReadSyncRoots();
+// Mục cấp cao nhất của khung điều hướng Explorer có đường dẫn thật (cùng cấp với This PC): điện thoại qua
+// Phone Link, OneDrive... Đọc Desktop\NameSpace của HKCU và HKLM, chỉ lấy mục đang ghim
+// (System.IsPinnedToNameSpaceTree ≠ 0) và có Instance\InitPropertyBag\TargetFolderPath. Không chạm ổ đĩa.
+struct NavigationPaneFolder {
+    Utf8 clsid;          // chữ hoa
+    Path target;
+    Utf8 displayName;
+    int  sortOrder = 0;  // SortOrderIndex: Explorer xếp tăng dần (This PC ≈ 0x50)
+};
+std::vector<NavigationPaneFolder> ReadNavigationPaneFolders();
 // Khoá (PathKeyOf) của thư mục đồng bộ chứa `pathKey` (một PathKeyOf), "" nếu không thuộc thư mục nào. Bảng đọc
 // từ ReadSyncRoots, giữ trong bộ nhớ và đọc lại sau mỗi 30 giây; an toàn đa luồng, gọi được trên UI thread.
 Utf8 SyncRootKeyOf(std::string_view pathKey);

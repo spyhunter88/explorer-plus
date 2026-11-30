@@ -43,6 +43,12 @@ struct LocationInfo {
     Utf8         provider;      // Cloud: "OneDrive", "CrossDevice" (Phone Link)...
     Utf8         remote;        // NetworkDrive: "\\server\share"
     bool         connected = true;
+    // Cloud: mục cấp cao nhất của khung điều hướng (cùng cấp với This PC, như Explorer); thứ tự tăng dần theo
+    // sortOrder, mục có sortOrder < kThisPcSortOrder đứng trên This PC.
+    int          sortOrder = 0;
+    static constexpr int kThisPcSortOrder = 0x50;
+    // Đường dẫn ảo chỉ để lấy icon giống Explorer (Windows: "::{CLSID}"). Rỗng: icon của `path`.
+    Path         iconPath;
 };
 
 class IEnvironment {

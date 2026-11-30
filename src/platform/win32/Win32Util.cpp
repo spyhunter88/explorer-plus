@@ -5,6 +5,7 @@
 #include <shlwapi.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <mutex>
 
 #include "model/FileEntry.h"
@@ -234,9 +235,76 @@ std::vector<SyncRoot> ReadSyncRoots() {
         root.path = FromNativePath(path);
         root.providerId = Narrow(full.substr(0, full.find(L'!')));
         root.displayName = display.empty() ? Utf8(root.path.FileName()) : Narrow(display);
+        std::wstring clsid = RegString(manager, name, L"NamespaceCLSID");
+        for (auto& c : clsid) c = static_cast<wchar_t>(towupper(c));
+        root.namespaceClsid = Narrow(clsid);
         out.push_back(std::move(root));
     }
     RegCloseKey(manager);
+    return out;
+}
+
+namespace {
+
+// DWORD của CLSID: HKCU\Software\Classes trước (theo người dùng), rồi HKLM. nullopt nếu không có ở đâu.
+std::optional<DWORD> ClsidDword(const std::wstring& clsid, const wchar_t* value) {
+    const std::wstring sub = L"Software\\Classes\\CLSID\\" + clsid;
+    for (HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        DWORD v = 0, size = sizeof(v);
+        if (RegGetValueW(hive, sub.c_str(), value, RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS) return v;
+    }
+    return std::nullopt;
+}
+
+std::wstring ClsidString(const std::wstring& clsid, const wchar_t* subKey, const wchar_t* value) {
+    const std::wstring sub = L"Software\\Classes\\CLSID\\" + clsid + (subKey ? std::wstring(L"\\") + subKey : L"");
+    for (HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE})
+        if (std::wstring s = RegString(hive, sub.c_str(), value); !s.empty()) return s;
+    return {};
+}
+
+} // namespace
+
+std::vector<NavigationPaneFolder> ReadNavigationPaneFolders() {
+    std::vector<NavigationPaneFolder> out;
+    for (HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        HKEY ns = nullptr;
+        if (RegOpenKeyExW(hive, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace", 0,
+                          KEY_READ, &ns) != ERROR_SUCCESS)
+            continue;
+        for (DWORD i = 0;; ++i) {
+            wchar_t name[128];
+            DWORD len = ARRAYSIZE(name);
+            const LSTATUS st = RegEnumKeyExW(ns, i, name, &len, nullptr, nullptr, nullptr, nullptr);
+            if (st == ERROR_NO_MORE_ITEMS) break;
+            if (st != ERROR_SUCCESS || name[0] != L'{') continue;
+            std::wstring clsid = name;
+            for (auto& c : clsid) c = static_cast<wchar_t>(towupper(c));
+            if (std::any_of(out.begin(), out.end(), [&](const NavigationPaneFolder& f) { return f.clsid == Narrow(clsid); }))
+                continue;   // có ở cả HKCU và HKLM
+            // Explorer chỉ hiện mục được ghim vào khung điều hướng.
+            if (ClsidDword(clsid, L"System.IsPinnedToNameSpaceTree").value_or(0) == 0) continue;
+            std::wstring target = ClsidString(clsid, L"Instance\\InitPropertyBag", L"TargetFolderPath");
+            if (target.size() < 3) continue;   // thư mục ảo của Shell (Network, Linux...): không có đường dẫn
+            wchar_t expanded[MAX_PATH * 2] = {};
+            const DWORD n = ExpandEnvironmentStringsW(target.c_str(), expanded, ARRAYSIZE(expanded));
+            if (n > 0 && n <= ARRAYSIZE(expanded)) target = expanded;
+            std::wstring display = ClsidString(clsid, nullptr, nullptr);
+            if (!display.empty() && display[0] == L'@') {
+                wchar_t loaded[512] = {};
+                display = SUCCEEDED(SHLoadIndirectString(display.c_str(), loaded, ARRAYSIZE(loaded), nullptr)) ? loaded : L"";
+            }
+            NavigationPaneFolder f;
+            f.clsid = Narrow(clsid);
+            f.target = FromNativePath(target);
+            f.displayName = display.empty() ? Utf8(f.target.FileName()) : Narrow(display);
+            f.sortOrder = static_cast<int>(ClsidDword(clsid, L"SortOrderIndex").value_or(0x42));
+            out.push_back(std::move(f));
+        }
+        RegCloseKey(ns);
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const NavigationPaneFolder& a, const NavigationPaneFolder& b) { return a.sortOrder < b.sortOrder; });
     return out;
 }
 

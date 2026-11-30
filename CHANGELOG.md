@@ -5,6 +5,11 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.1] — 2026-11-30
+
+### Thay đổi
+- Sidebar xếp điện thoại (Phone Link), OneDrive... giống khung điều hướng của Explorer: ở cấp cao nhất, cùng cấp với This PC, theo `SortOrderIndex` (điện thoại đứng trên This PC), với icon Explorer dùng. Chỉ hiện mục Explorer cũng hiện (đăng ký trong `Desktop\NameSpace` và đang ghim — `System.IsPinnedToNameSpaceTree`); sync root không đăng ký mục nào (ví dụ hai thư mục ownCloud) không còn hiện. Ổ mạng chưa nối lại và network location vẫn nằm trong This PC.
+
 ## [0.10.0] — 2026-11-30
 
 ### Thêm

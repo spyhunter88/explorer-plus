@@ -156,7 +156,9 @@ Result<Bitmap> Win32IconProvider::GetClassIcon(uint32_t iconClass, const Path& s
 Result<Bitmap> Win32IconProvider::GetIcon(const Path& path, uint32_t sizePx) {
     ComScope com;
     SHFILEINFOW info{};
-    if (IsThisPc(path)) {   // vị trí ảo: SHGetFileInfo chỉ nhận qua PIDL
+    // Vị trí ảo (This PC, "::{CLSID}" của mục trong khung điều hướng như điện thoại qua Phone Link): SHGetFileInfo
+    // chỉ nhận qua PIDL; icon là icon Explorer hiện (DefaultIcon của CLSID), không phải icon thư mục đích.
+    if (IsThisPc(path) || path.Str().rfind("::{", 0) == 0) {
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (FAILED(SHParseDisplayName(ToShellPath(path).c_str(), nullptr, &pidl, 0, nullptr)) || !pidl)
             return NotSupported(path, "Couldn't get the icon");

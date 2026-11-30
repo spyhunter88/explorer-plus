@@ -145,12 +145,8 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
     for (const auto& r : recent_) add(Kind::Recent, kSectionRecent, win32::Widen(r.name), r.path, r.directory);
     if (recent_.empty()) add(Kind::Hint, kSectionRecent, L"Nothing yet");
 
-    // Cây This PC (giống khung điều hướng của Explorer): This PC → ổ đĩa → thư mục, mở bằng nút ›.
+    // Cây giống khung điều hướng của Explorer: [điện thoại, OneDrive... cấp cao nhất] → This PC → ổ đĩa → thư mục.
     const bool pcOpen = !(sidebarCollapsed_ & (1u << kSectionComputer));
-    add(Kind::ThisPc, kSectionComputer, L"This PC", win32::ThisPcPath());
-    items.back().expandable = true;
-    items.back().expanded = pcOpen;
-    if (!pcOpen) return items;
     // Thêm thư mục con của `dir` (đã nạp) ở độ sâu `depth`, đệ quy vào nút đang mở.
     std::function<void(const Path&, int)> addChildren = [&](const Path& dir, int depth) {
         const auto it = treeChildren_.find(TreeKey(dir));
@@ -170,7 +166,25 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
             if (node.expanded && depth < 40) addChildren(child, depth + 1);
         }
     };
-    for (const auto& d : drives_) {
+    auto addLocation = [&](const LocationInfo& l, int depth) {
+        add(Kind::Location, kSectionComputer, win32::Widen(l.displayName), l.path);
+        SidebarItem& node = items.back();
+        node.location = l;
+        node.depth = depth;
+        const Utf8 key = TreeKey(l.path);
+        const auto loaded = treeChildren_.find(key);
+        node.expandable = l.connected && (loaded == treeChildren_.end() || !loaded->second.empty());
+        node.expanded = node.expandable && treeExpanded_.count(key) > 0;
+        if (node.expanded) addChildren(l.path, depth + 1);
+    };
+    // Mục cấp cao nhất của Explorer (Cloud) xếp theo SortOrderIndex quanh This PC: điện thoại đứng trên, ...
+    for (const auto& l : locations_)
+        if (l.kind == LocationKind::Cloud && l.sortOrder < LocationInfo::kThisPcSortOrder) addLocation(l, 0);
+    add(Kind::ThisPc, kSectionComputer, L"This PC", win32::ThisPcPath());
+    items.back().expandable = true;
+    items.back().expanded = pcOpen;
+    // Con của This PC (khi mở): ổ đĩa, rồi ổ mạng chưa nối lại / network location.
+    for (const auto& d : pcOpen ? drives_ : std::vector<DriveInfo>{}) {
         add(Kind::Drive, kSectionComputer, win32::Widen(d.displayName), d.root);
         SidebarItem& node = items.back();
         node.drive = d;
@@ -181,18 +195,12 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
         node.expanded = node.expandable && treeExpanded_.count(key) > 0;
         if (node.expanded) addChildren(d.root, 2);
     }
-    // Điện thoại (Phone Link), OneDrive, Google Drive..., ổ mạng chưa nối lại, network location: cùng cấp với ổ đĩa.
-    for (const auto& l : locations_) {
-        add(Kind::Location, kSectionComputer, win32::Widen(l.displayName), l.path);
-        SidebarItem& node = items.back();
-        node.location = l;
-        node.depth = 1;
-        const Utf8 key = TreeKey(l.path);
-        const auto loaded = treeChildren_.find(key);
-        node.expandable = l.connected && (loaded == treeChildren_.end() || !loaded->second.empty());
-        node.expanded = node.expandable && treeExpanded_.count(key) > 0;
-        if (node.expanded) addChildren(l.path, 2);
-    }
+    if (pcOpen)
+        for (const auto& l : locations_)
+            if (l.kind != LocationKind::Cloud) addLocation(l, 1);
+    // ... OneDrive và các mục khác có SortOrderIndex lớn hơn đứng dưới This PC.
+    for (const auto& l : locations_)
+        if (l.kind == LocationKind::Cloud && l.sortOrder >= LocationInfo::kThisPcSortOrder) addLocation(l, 0);
     return items;
 }
 
@@ -548,14 +556,18 @@ void MainWindow::ComputeLayout() {
         };
         constexpr float kTreeGap = 10;   // khoảng cách phía trên gốc cây This PC (thay cho tiêu đề mục)
         float contentH = 8;
-        for (const auto& it : sidebarItems_)
-            if (shown(it)) contentH += rowHeight(it.kind) + (it.kind == SidebarItem::Kind::ThisPc ? kTreeGap : 0);
+        // Khoảng cách trước mục đầu tiên của cây (điện thoại / OneDrive ở cấp cao nhất có thể đứng trên This PC).
+        auto treeStart = [&](size_t i) {
+            return sidebarItems_[i].section == kSectionComputer && (i == 0 || sidebarItems_[i - 1].section != kSectionComputer);
+        };
+        for (size_t i = 0; i < sidebarItems_.size(); ++i)
+            if (shown(sidebarItems_[i])) contentH += rowHeight(sidebarItems_[i].kind) + (treeStart(i) ? kTreeGap : 0);
         const float maxScroll = std::max(0.0f, contentH - (sidebarArea_.bottom - sidebarArea_.top));
         sidebarScroll_ = std::clamp(sidebarScroll_, 0.0f, maxScroll);
         float y = sidebarArea_.top + 4 - sidebarScroll_;
         for (size_t i = 0; i < sidebarItems_.size(); ++i) {
             if (!shown(sidebarItems_[i])) continue;
-            if (sidebarItems_[i].kind == SidebarItem::Kind::ThisPc) y += kTreeGap;
+            if (treeStart(i)) y += kTreeGap;
             const float rowH = rowHeight(sidebarItems_[i].kind);
             sidebarRows_.push_back({i, D2D1::RectF(sidebarArea_.left + 6, y, sidebarArea_.right - 6, y + rowH)});
             y += rowH;
@@ -1133,7 +1145,10 @@ void MainWindow::PaintSidebar() {
             renderer_.Text(count, D2D1::RectF(r.right - 28, r.top, r.right - 8, r.bottom), theme_.textDim, TextStyle::Small);
             continue;
         }
-        if (ID2D1Bitmap* icon = icons_->Icon(0, item.path, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
+        const Path& iconPath = item.kind == SidebarItem::Kind::Location && !item.location.iconPath.Empty()
+                                   ? item.location.iconPath   // điện thoại / OneDrive: icon như Explorer
+                                   : item.path;
+        if (ID2D1Bitmap* icon = icons_->Icon(0, iconPath, Px(kIcon), renderer_)) renderer_.DrawBitmap(icon, iconRect);
         // Overlay của Shell (Dropbox, OneDrive...) như ở danh sách chính; This PC là mục ảo, không có overlay.
         if (item.kind != SidebarItem::Kind::ThisPc && !item.path.Empty())
             if (ID2D1Bitmap* overlay = icons_->Overlay(item.path, Px(kIcon), renderer_))

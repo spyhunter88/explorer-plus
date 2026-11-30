@@ -317,20 +317,21 @@ std::vector<LocationInfo> Win32Environment::Locations() const {
     SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
     std::vector<LocationInfo> out;
 
-    // 1. Thư mục đồng bộ cloud / điện thoại. Chúng nằm trên ổ cục bộ: kiểm tra tồn tại không chạm mạng.
-    std::vector<win32::SyncRoot> roots = win32::ReadSyncRoots();
-    for (const win32::SyncRoot& r : roots) {
-        const DWORD a = GetFileAttributesW(win32::ToNativePath(r.path).c_str());
+    // 1. Điện thoại (Phone Link), OneDrive, Google Drive...: đúng những mục Explorer hiện ở cấp cao nhất của khung
+    //    điều hướng (đã ghim, có đường dẫn thật). Sync root không đăng ký mục nào (ownCloud...) thì Explorer cũng
+    //    không hiện — ẩn theo. Thư mục nằm trên ổ cục bộ: kiểm tra tồn tại không chạm mạng.
+    const std::vector<win32::SyncRoot> roots = win32::ReadSyncRoots();
+    for (const win32::NavigationPaneFolder& f : win32::ReadNavigationPaneFolders()) {
+        const DWORD a = GetFileAttributesW(win32::ToNativePath(f.target).c_str());
         if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) continue;
         LocationInfo l;
         l.kind = LocationKind::Cloud;
-        l.path = r.path;
-        l.provider = r.providerId;
-        l.displayName = r.displayName;
-        // Hai thư mục cùng tên hiển thị (ownCloud: "Personal" và "Shares"): thêm tên thư mục để phân biệt.
-        const auto same = std::count_if(roots.begin(), roots.end(),
-                                        [&](const win32::SyncRoot& o) { return o.displayName == r.displayName; });
-        if (same > 1) l.displayName += " - " + Utf8(r.path.FileName());
+        l.path = f.target;
+        l.displayName = f.displayName;
+        l.sortOrder = f.sortOrder;
+        l.iconPath = Path("::" + f.clsid);   // icon điện thoại / OneDrive như Explorer
+        for (const win32::SyncRoot& r : roots)
+            if (r.namespaceClsid == f.clsid) l.provider = r.providerId;
         out.push_back(std::move(l));
     }
 
