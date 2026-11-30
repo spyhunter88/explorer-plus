@@ -334,15 +334,32 @@ constexpr NSInteger kViewTagBase = 100;   // menu Kiểu xem: tag = 100 + ViewMo
     if (_showSidebar) [_mainSplit setPosition:200 ofDividerAtIndex:0];
     if (_showPreview) {
         const CGFloat w = std::clamp<CGFloat>(_previewWidth, 200, total * 0.6);
-        [_mainSplit setPosition:total - w ofDividerAtIndex:1];
+        [_mainSplit setPosition:total - w ofDividerAtIndex:_mainSplit.arrangedSubviews.count - 2];
     }
     if (_dualPane) [_paneSplit setPosition:_paneSplit.bounds.size.width / 2 ofDividerAtIndex:0];
 }
 
+// Panel đang tắt được gỡ hẳn khỏi NSSplitView thay vì chỉ đặt `hidden`: trên macOS 15 divider là một CALayer
+// riêng (zPosition cao) không được cập nhật khi subview bị ẩn từ bên ngoài, để lại vạch dọc mờ; kéo divider
+// của subview ẩn còn làm nó hiện lại.
+static void EPSetArranged(NSSplitView* split, NSView* view, BOOL shown, NSInteger index) {
+    const BOOL arranged = [split.arrangedSubviews containsObject:view];
+    if (shown && !arranged) {
+        view.hidden = NO;
+        [split insertArrangedSubview:view atIndex:std::min<NSInteger>(index, split.arrangedSubviews.count)];
+    } else if (!shown && arranged) {
+        [split removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+}
+
 - (void)applyLayoutVisibility {
-    _sidebar.view.hidden = !_showSidebar;
-    _previewHost.hidden = !_showPreview;
-    _panes[1].view.hidden = !_dualPane;
+    EPSetArranged(_mainSplit, _sidebar.view, _showSidebar, 0);
+    EPSetArranged(_mainSplit, _previewHost, _showPreview, _mainSplit.arrangedSubviews.count);
+    EPSetArranged(_paneSplit, _panes[1].view, _dualPane, 1);
+    NSArray<NSView*>* views = _mainSplit.arrangedSubviews;
+    for (NSUInteger i = 0; i < views.count; ++i)
+        [_mainSplit setHoldingPriority:(views[i] == _paneSplit ? 200 : 260) forSubviewAtIndex:i];
     [_mainSplit adjustSubviews];
     [_paneSplit adjustSubviews];
     [self applySplitPositions];
@@ -351,22 +368,33 @@ constexpr NSInteger kViewTagBase = 100;   // menu Kiểu xem: tag = 100 + ViewMo
     if (_showPreview) [self selectionChanged:[self activeSide]];
 }
 
-// NSSplitViewDelegate: giới hạn độ rộng sidebar / xem trước.
+// NSSplitViewDelegate: giới hạn độ rộng sidebar / xem trước. `index` là chỉ số divider; số divider thay đổi theo
+// panel nào đang hiện nên xác định bằng view kề bên.
+- (BOOL)isSidebarDivider:(NSInteger)index {
+    NSArray<NSView*>* v = _mainSplit.arrangedSubviews;
+    return index >= 0 && index < (NSInteger)v.count && v[index] == _sidebar.view;
+}
+
+- (BOOL)isPreviewDivider:(NSInteger)index {
+    NSArray<NSView*>* v = _mainSplit.arrangedSubviews;
+    return index >= 0 && index + 1 < (NSInteger)v.count && v[index + 1] == _previewHost;
+}
+
 - (CGFloat)splitView:(NSSplitView*)splitView constrainMinCoordinate:(CGFloat)proposed ofSubviewAt:(NSInteger)index {
-    if (splitView == _mainSplit && index == 0) return 140;
+    if (splitView == _mainSplit && [self isSidebarDivider:index]) return 140;
     if (splitView == _paneSplit) return 260;
     return proposed + 300;
 }
 
 - (CGFloat)splitView:(NSSplitView*)splitView constrainMaxCoordinate:(CGFloat)proposed ofSubviewAt:(NSInteger)index {
-    if (splitView == _mainSplit && index == 0) return 420;
-    if (splitView == _mainSplit && index == 1) return proposed - 200;
+    if (splitView == _mainSplit && [self isSidebarDivider:index]) return 420;
+    if (splitView == _mainSplit && [self isPreviewDivider:index]) return proposed - 200;
     if (splitView == _paneSplit) return proposed - 260;
     return proposed;
 }
 
 - (void)splitViewDidResizeSubviews:(NSNotification*)note {
-    if (note.object == _mainSplit && _showPreview && !_previewHost.hidden && _previewHost.frame.size.width >= 200)
+    if (note.object == _mainSplit && _showPreview && _previewHost.superview && _previewHost.frame.size.width >= 200)
         _previewWidth = static_cast<float>(_previewHost.frame.size.width);
 }
 

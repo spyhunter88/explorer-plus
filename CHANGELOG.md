@@ -36,6 +36,7 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Theo dõi thay đổi thư mục: các tab cùng thư mục dùng chung một lần theo dõi của hệ thống và một lần liệt kê lại; tab nền (không phải tab đang mở của panel) tạm dừng — chỉ đánh dấu "cũ", làm mới một lần khi được mở lại.
 
 ### Sửa
+- macOS: ẩn sidebar / panel xem trước không còn để lại vạch dọc mờ trên danh sách, và panel xem trước không tự hiện lại khi kéo trúng divider của nó. Trên macOS 15, divider của `NSSplitView` là một layer riêng không cập nhật khi subview chỉ bị `hidden`; giờ panel tắt được gỡ hẳn khỏi split view.
 - Menu gọn: **Open with…** báo "isn't available here" với loại file đã có ứng dụng gợi ý (menu Shell chỉ có menu con "Open with" dựng lười, không có verb `openas`). Giờ mở thẳng hộp thoại *Open with* của Windows (`SHOpenWithDialog`).
 - Win+E: sau khi khoá máy / đăng xuất rồi đăng nhập lại, gõ phím E bình thường cũng mở ExplorerPlus cho tới khi bấm phím Windows một lần. Agent nền tự nhớ trạng thái phím Windows nên bị kẹt khi lỡ sự kiện nhả phím; giờ đọc trạng thái phím từ hệ thống.
 - Test Core build ngoài Windows: hai test khoá lane của JobQueue chỉ qua trên Windows (dựa vào việc `sleep_for` làm tròn lên ~15,6ms), và cảnh báo `-Wunused-function` của GCC / clang trong `JobQueue.cpp`.
