@@ -451,7 +451,9 @@ void MainWindow::LayoutCrumbs(PaneLayout& L, const TabState* tab) {
 
     const float top = L.pathBox.top + 3, bottom = L.pathBox.bottom - 3;
     const float x0 = L.pathIcon.right + 4;
-    const float limit = L.pathBox.right - 20;   // chừa vùng trống để bấm vào sửa
+    // Chừa chỗ cho nút Làm mới trong ô, cộng vùng trống để bấm vào sửa.
+    const float boxRight = L.navRefresh.right > L.navRefresh.left ? L.navRefresh.left : L.pathBox.right;
+    const float limit = boxRight - 20;
     std::vector<float> widths;
     float total = 0;
     for (const auto& c : all) {
@@ -601,7 +603,7 @@ void MainWindow::ComputeLayout() {
         const float stripRight = (s == 0 && dualPane_) ? split - 4 : tabsRightLimit;
         L.tabStrip = D2D1::RectF(stripLeft, 0, std::max(stripLeft, stripRight), kTitleH);
 
-        // Hàng điều hướng: [←][→][↑] [ đường dẫn ] [⟳] [🔍 tìm kiếm]. Panel sát panel xem trước: hàng này phủ cả
+        // Hàng điều hướng: [←][→][↑] [ đường dẫn ⟳ ] [🔍 tìm kiếm]. Panel sát panel xem trước: hàng này phủ cả
         // phía trên panel xem trước.
         float y = bodyTop;
         const bool besidePreview = showPreview_ && (s == 1 || !dualPane_);
@@ -611,8 +613,14 @@ void MainWindow::ComputeLayout() {
         L.navBack = D2D1::RectF(left + 6, by0, left + 38, by1);
         L.navForward = D2D1::RectF(left + 40, by0, left + 72, by1);
         L.navUp = D2D1::RectF(left + 74, by0, left + 106, by1);
-        LayoutSearchBox(L, pathRight, by0, by1);   // ô tìm kiếm + nút Làm mới (MainWindowSearch.cpp)
-        L.pathBox = D2D1::RectF(left + 112, by0, std::max(left + 112, L.navRefresh.left - 6), by1);
+        LayoutSearchBox(L, pathRight, by0, by1);   // ô tìm kiếm (MainWindowSearch.cpp)
+        // Ô địa chỉ chiếm chỗ còn lại; nút Làm mới nằm trong ô, sát mép phải (như Explorer).
+        const float boxLeft = left + 112;
+        const bool hasSearchBox = L.searchBox.right > L.searchBox.left;
+        const float boxRight = std::max(boxLeft, (hasSearchBox ? L.searchBox.left : pathRight) - 8);
+        L.pathBox = D2D1::RectF(boxLeft, by0, boxRight, by1);
+        // Panel quá hẹp (ô địa chỉ chỉ còn vài chục DIP): bỏ nút, vẫn còn F5 và menu chuột phải.
+        L.navRefresh = boxRight - boxLeft >= 56 ? D2D1::RectF(boxRight - 32, by0 + 2, boxRight - 4, by1 - 2) : kEmpty;
         y += kPathH;
 
         const TabState* tab = ActiveTab(side);
@@ -1210,9 +1218,10 @@ void MainWindow::PaintPane(PaneSide side) {
         const bool canUp = tab->currentPath.Parent().has_value() ||
                            (tab->currentPath.IsRoot() && tab->currentPath.Str().size() >= 2 && tab->currentPath.Str()[1] == ':');
         nav(L.navUp, Glyph::Up, HitKind::NavUp, canUp);
-        nav(L.navRefresh, Glyph::Refresh, HitKind::NavRefresh, true);
 
         PaintPathBox(side, *tab);
+        // Nút Làm mới nằm trong ô địa chỉ: vẽ sau khi ô đã được tô.
+        if (L.navRefresh.right > L.navRefresh.left) nav(L.navRefresh, Glyph::Refresh, HitKind::NavRefresh, true);
         PaintSearchBox(side, *tab);
         // Đang chờ liệt kê (ổ mạng, điện thoại...): thanh chạy mảnh ở mép dưới hàng điều hướng.
         if (ShowLoading(*tab)) {

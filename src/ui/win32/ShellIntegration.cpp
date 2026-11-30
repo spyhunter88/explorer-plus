@@ -437,26 +437,78 @@ bool SetClipboardText(HWND hwnd, const std::wstring& text) {
     return ok;
 }
 
+namespace {
+
+// Danh sách chuỗi kết thúc bằng '\0' của CF_HDROP, quét một lượt. Khối đến từ app bất kỳ nên chỉ đi trong phạm vi
+// GlobalSize và không dựa vào dấu kết thúc kép (khối thiếu dấu đó vẫn phải dừng đúng).
+template <typename Ch, typename Fn>
+void ForEachListString(const BYTE* begin, const BYTE* end, Fn&& visit) {
+    const auto* p = reinterpret_cast<const Ch*>(begin);
+    const size_t count = static_cast<size_t>(end - begin) / sizeof(Ch);
+    for (size_t i = 0; i < count && p[i] != Ch{};) {
+        size_t len = 0;
+        while (i + len < count && p[i + len] != Ch{}) ++len;
+        visit(std::basic_string_view<Ch>(p + i, len));
+        i += len + 1;   // bỏ qua '\0' kết thúc chuỗi
+    }
+}
+
+// Clipboard phải đang mở. Không có CFSTR_PREFERREDDROPEFFECT → coi như "copy" (Explorer chỉ đặt cờ khi cắt).
+bool ReadCutFlagLocked() {
+    HANDLE h = GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT));
+    if (!h) return false;
+    bool cut = false;
+    if (auto* effect = static_cast<DWORD*>(GlobalLock(h))) {
+        cut = (*effect & DROPEFFECT_MOVE) != 0;
+        GlobalUnlock(h);
+    }
+    return cut;
+}
+
+}   // namespace
+
+std::vector<Path> PathsFromHDrop(HGLOBAL block) {
+    std::vector<Path> out;
+    if (!block) return out;
+    const SIZE_T bytes = GlobalSize(block);
+    const auto* base = static_cast<const BYTE*>(GlobalLock(block));
+    if (!base) return out;
+    const auto* df = reinterpret_cast<const DROPFILES*>(base);
+    if (bytes > sizeof(DROPFILES) && df->pFiles >= sizeof(DROPFILES) && df->pFiles < bytes) {
+        const BYTE* const begin = base + df->pFiles;
+        const BYTE* const end = base + bytes;
+        if (df->fWide) {
+            ForEachListString<wchar_t>(begin, end, [&out](std::wstring_view name) {
+                if (!name.empty()) out.push_back(win32::FromNativePath(name));
+            });
+        } else {
+            // HDROP dạng ANSI (app cũ): chuyển theo code page hệ thống.
+            ForEachListString<char>(begin, end, [&out](std::string_view name) {
+                if (name.empty()) return;
+                const int n = MultiByteToWideChar(CP_ACP, 0, name.data(), static_cast<int>(name.size()), nullptr, 0);
+                if (n <= 0) return;
+                std::wstring wide(static_cast<size_t>(n), L'\0');
+                MultiByteToWideChar(CP_ACP, 0, name.data(), static_cast<int>(name.size()), wide.data(), n);
+                out.push_back(win32::FromNativePath(wide));
+            });
+        }
+    }
+    GlobalUnlock(block);
+    return out;
+}
+
+std::optional<bool> GetClipboardCut(HWND hwnd) {
+    if (!OpenClipboard(hwnd)) return std::nullopt;
+    const bool cut = ReadCutFlagLocked();
+    CloseClipboard();
+    return cut;
+}
+
 std::optional<ClipboardFiles> GetClipboardFiles(HWND hwnd) {
     if (!IsClipboardFormatAvailable(CF_HDROP) || !OpenClipboard(hwnd)) return std::nullopt;
     ClipboardFiles out;
-    if (HANDLE h = GetClipboardData(CF_HDROP)) {
-        auto drop = static_cast<HDROP>(h);
-        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-        for (UINT i = 0; i < count; ++i) {
-            const UINT len = DragQueryFileW(drop, i, nullptr, 0);
-            std::wstring name(len + 1, L'\0');
-            DragQueryFileW(drop, i, name.data(), len + 1);
-            name.resize(len);
-            out.paths.push_back(win32::FromNativePath(name));
-        }
-    }
-    if (HANDLE h = GetClipboardData(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT))) {
-        if (auto* effect = static_cast<DWORD*>(GlobalLock(h))) {
-            out.cut = (*effect & DROPEFFECT_MOVE) != 0;
-            GlobalUnlock(h);
-        }
-    }
+    out.paths = PathsFromHDrop(GetClipboardData(CF_HDROP));
+    out.cut = ReadCutFlagLocked();
     CloseClipboard();
     if (out.paths.empty()) return std::nullopt;
     return out;

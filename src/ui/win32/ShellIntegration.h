@@ -67,3 +67,11 @@ struct ClipboardFiles {
 bool SetClipboardFiles(HWND hwnd, const std::vector<Path>& paths, bool cut);
 bool SetClipboardText(HWND hwnd, const std::wstring& text);   // CF_UNICODETEXT
 std::optional<ClipboardFiles> GetClipboardFiles(HWND hwnd);
+// Chỉ đọc cờ "cắt" (CFSTR_PREFERREDDROPEFFECT), KHÔNG đọc danh sách đường dẫn: dùng khi chỉ cần biết clipboard
+// có phải dạng "cắt" hay không. nullopt = không mở được clipboard (app khác đang giữ).
+std::optional<bool> GetClipboardCut(HWND hwnd);
+// Đọc danh sách đường dẫn trong một khối CF_HDROP bằng MỘT lượt quét (O(tổng số ký tự)).
+// Đừng dùng DragQueryFileW theo chỉ số: danh sách là các chuỗi gói liền không có bảng chỉ số, nên lấy mục thứ i
+// phải quét lại từ đầu → O(n²). Đo thực tế: 102.000 mục mất 251 giây theo chỉ số, 18 ms khi quét một lượt.
+// Khối đến từ app bất kỳ: hàm chỉ đọc trong phạm vi GlobalSize và chịu được khối thiếu dấu kết thúc.
+std::vector<Path> PathsFromHDrop(HGLOBAL block);

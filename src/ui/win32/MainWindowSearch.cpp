@@ -268,17 +268,12 @@ void MainWindow::BeginPaneSearch(PaneSide side, std::wstring_view append) {
 // Bố cục
 // ---------------------------------------------------------------------------
 
-// Ô tìm kiếm và nút Làm mới ở cuối hàng điều hướng. `right`: mép phải của hàng.
+// Ô tìm kiếm ở cuối hàng điều hướng. `right`: mép phải của hàng.
 void MainWindow::LayoutSearchBox(PaneLayout& L, float right, float by0, float by1) {
     const float rowW = right - L.pathRow.left;
     const float boxW = rowW < 360 ? 0.0f : std::clamp(rowW * 0.3f, kSearchBoxMinW, kSearchBoxMaxW);
-    if (boxW > 0) {
-        L.searchBox = D2D1::RectF(right - 8 - boxW, by0, right - 8, by1);
-        L.navRefresh = D2D1::RectF(L.searchBox.left - 38, by0, L.searchBox.left - 6, by1);
-    } else {
-        L.searchBox = D2D1::RectF(right, by0, right, by1);
-        L.navRefresh = D2D1::RectF(right - 40, by0, right - 8, by1);
-    }
+    if (boxW > 0) L.searchBox = D2D1::RectF(right - 8 - boxW, by0, right - 8, by1);
+    else L.searchBox = D2D1::RectF(right, by0, right, by1);
     L.searchClear = D2D1::RectF(0, 0, 0, 0);
     const TabState* tab = tabs_ ? ActiveTab(static_cast<PaneSide>(&L == &layout_[1] ? 1 : 0)) : nullptr;
     if (boxW > 0 && tab) {

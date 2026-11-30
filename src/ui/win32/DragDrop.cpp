@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include "ShellIntegration.h"
 #include "win32/Win32Util.h"
 
 using Microsoft::WRL::ComPtr;
@@ -13,17 +14,7 @@ std::vector<Path> PathsFromDataObject(IDataObject* data) {
     FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     STGMEDIUM medium{};
     if (FAILED(data->GetData(&fmt, &medium))) return out;
-    if (auto drop = static_cast<HDROP>(GlobalLock(medium.hGlobal))) {
-        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-        for (UINT i = 0; i < count; ++i) {
-            const UINT len = DragQueryFileW(drop, i, nullptr, 0);
-            std::wstring name(len + 1, L'\0');
-            DragQueryFileW(drop, i, name.data(), len + 1);
-            name.resize(len);
-            if (!name.empty()) out.push_back(win32::FromNativePath(name));
-        }
-        GlobalUnlock(medium.hGlobal);
-    }
+    out = PathsFromHDrop(medium.hGlobal);
     ReleaseStgMedium(&medium);
     return out;
 }

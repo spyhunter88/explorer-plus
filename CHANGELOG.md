@@ -5,6 +5,17 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.2] — 2026-11-30
+
+### Sửa lỗi
+
+- **Clipboard có rất nhiều file không còn làm app treo.** Danh sách đường dẫn của `CF_HDROP` được đọc bằng một lượt quét thay vì `DragQueryFileW` theo chỉ số — API đó phải quét lại từ đầu cho mỗi mục, nên chi phí tăng theo bình phương số mục. Đo trên thư mục 102.000 mục: 251 giây → 18 ms. Trước đây app bị treo (Windows báo "Not Responding") mỗi khi Ctrl+C / Ctrl+X một tuyển chọn lớn, dán, kéo-thả, **và cả khi một app khác copy nhiều file** vì `WM_CLIPBOARDUPDATE` cũng đọc danh sách này. Hàm đọc mới chỉ đọc trong phạm vi `GlobalSize`, chịu được khối thiếu dấu kết thúc hoặc `pFiles` sai, và vẫn nhận `CF_HDROP` dạng ANSI của app cũ.
+- Dấu mờ của mục bị cắt: clipboard dạng "copy" không còn đọc danh sách đường dẫn, vì không có mục nào cần vẽ mờ.
+
+### Thay đổi
+
+- Nút **Làm mới** chuyển vào trong ô địa chỉ, sát mép phải như Explorer; ô tìm kiếm của panel nằm ngay sau ô địa chỉ. Panel quá hẹp thì bỏ nút (F5 và menu chuột phải vẫn làm mới).
+
 ## [0.10.1] — 2026-11-30
 
 ### Thay đổi

@@ -240,8 +240,11 @@ void MainWindow::BeginEditPath(PaneSide side) {
     const TabState* tab = ActiveTab(side);
     if (!tab) return;
     ComputeLayout();
-    const D2D1_RECT_F box = layout_[static_cast<int>(side)].pathBox;
-    const RECT px = ToPx(D2D1::RectF(box.left + 4, box.top + 3, box.right - 4, box.bottom - 3));
+    const PaneLayout& pane = layout_[static_cast<int>(side)];
+    const D2D1_RECT_F box = pane.pathBox;
+    // Nút Làm mới nằm trong ô: ô sửa dừng trước nút.
+    const float boxRight = pane.navRefresh.right > pane.navRefresh.left ? pane.navRefresh.left : box.right;
+    const RECT px = ToPx(D2D1::RectF(box.left + 4, box.top + 3, std::max(box.left + 24, boxRight - 4), box.bottom - 3));
     const TabId id = tab->id;
     edit_.Show(hwnd_, px, DisplayPath(tab->currentPath), 0, -1, editFont_, [this, id](const std::wstring& text) {
         const Path p = ParseUserPath(text);
@@ -771,11 +774,17 @@ void MainWindow::ClipboardCopy(bool cut) {
 void MainWindow::ReadCutMarks() {
     std::vector<Utf8> keys;
     if (IsClipboardFormatAvailable(CF_HDROP)) {
-        auto files = GetClipboardFiles(hwnd_);
-        if (!files) return;   // app khác đang giữ clipboard: giữ nguyên dấu cũ, lần đổi sau sẽ đọc lại
-        if (files->cut)
+        // Đọc cờ trước: dạng "copy" (phổ biến nhất) không có mục nào vẽ mờ, nên khỏi đọc danh sách đường dẫn —
+        // thông điệp này tới mỗi lần BẤT KỲ app nào đổi clipboard, kể cả khi vừa copy 100.000 file ở Explorer.
+        const std::optional<bool> cut = GetClipboardCut(hwnd_);
+        if (!cut) return;   // app khác đang giữ clipboard: giữ nguyên dấu cũ, lần đổi sau sẽ đọc lại
+        if (*cut) {
+            auto files = GetClipboardFiles(hwnd_);
+            if (!files) return;
+            keys.reserve(files->paths.size());
             for (const Path& p : files->paths) keys.push_back(fs_.PathKey(p));
-        std::sort(keys.begin(), keys.end());
+            std::sort(keys.begin(), keys.end());
+        }
     }
     if (keys == cutKeys_) return;
     cutKeys_ = std::move(keys);

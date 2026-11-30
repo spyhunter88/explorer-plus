@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Phiên bản hiện tại | **0.10.1** (2026-11-30) |
+| Phiên bản hiện tại | **0.10.2** (2026-11-30) |
 | Tên ứng dụng | ExplorerPlus (trước 0.8.0: *Dual File Manager* / `DualNativeFileManager`) |
 | Nền tảng phát hành | Windows 10 1703+ / Windows 11, x64 |
 | Lịch sử thay đổi | [CHANGELOG.md](../CHANGELOG.md) |
