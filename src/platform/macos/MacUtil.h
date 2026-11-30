@@ -62,6 +62,9 @@ inline int64_t TimespecToUnix100ns(const struct timespec& ts) noexcept {
 // Khoá so sánh đường dẫn (IFileSystem::PathKey): bỏ '/' cuối, gập hoa/thường, chuẩn hoá Unicode dạng NFD —
 // APFS / HFS+ mặc định không phân biệt hoa thường và không phân biệt dạng chuẩn hoá. Không I/O.
 Utf8 PathKeyOf(const Path& path);
+// Khoá tìm kiếm theo tên (ô tìm kiếm của panel — core/PaneSearch): chữ thường, bỏ dấu Latin ("bao cao" khớp
+// "Báo Cáo", đ → d); chữ Hàn, Nhật, Trung giữ nguyên. Cùng quy tắc với win32::SearchKey. An toàn đa luồng.
+Utf8 SearchKey(std::string_view nameUtf8);
 
 // Khoá sắp xếp (memcmp được) giống Finder: không phân biệt hoa thường, dấu chỉ xét khi phần còn lại bằng
 // nhau, dãy chữ số so như số ("file2" < "file10").

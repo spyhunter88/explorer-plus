@@ -518,8 +518,19 @@ Nguyên tắc:
 |---|---|
 | `WinMain.cpp` | Điểm vào: mỗi lần mở là một instance riêng; `--wine-agent` chạy tiến trình nền bắt Win+E; `OleInitialize` (STA), vòng lặp thông điệp |
 | `WinEAgent` | Tiến trình nền (cùng exe, `--wine-agent`, cửa sổ message-only): hook `WH_KEYBOARD_LL` nuốt Win+E, gửi phím mặt nạ `0xE8` để Start không bật, mở instance mới. Đăng ký `HKCU\…\Run\ExplorerPlus.WinE` khi bật Win+E trong Cài đặt (Windows 11 mới bỏ qua khoá `opennewwindow`) |
-| `MainWindow.cpp` | Window proc, chuột/bàn phím, lệnh, hộp thoại (`TaskDialog`) |
+| `MainWindow.cpp` | Vòng đời (tạo, đóng, chạy nền, huỷ), áp dụng Cài đặt, lưu phiên, khung cửa sổ tự vẽ, window proc, tra cứu chung (`ActiveTab`, `SelectedPaths`...) |
+| `MainWindowInput.cpp` | Chuột, bàn phím, khung chọn (marquee), chọn mục, cuộn |
+| `MainWindowCommands.cpp` | Lệnh: mở, copy/move sang panel kia, xoá, đổi tên, tạo thư mục, ô địa chỉ (sửa, menu ›), mở Tìm kiếm / Tìm nhanh, bật/tắt (ẩn, đuôi, xem trước, hai panel), cây This PC ở sidebar, clipboard, hộp thoại (`TaskDialog`, xung đột) |
+| `MainWindowTabs.cpp` | Tab: kéo tab (đổi chỗ, sang panel kia, gộp / tách cửa sổ), menu tab, danh sách tab, mở / đóng tab |
+| `MainWindowDragDrop.cpp` | Kéo-thả file (OLE): nơi thả, hiệu ứng, spring-load, thả từ nguồn chưa có đường dẫn |
+| `MainWindowMenus.cpp` | Menu chuột phải (gọn / Explorer đầy đủ) cho mục, vùng trống, sidebar; menu kiểu xem, lịch sử, cột; giải nén, Eject / Format ổ, Terminal |
+| `MainWindowPreview.cpp` | Panel xem trước: đọc văn bản / SVG trên luồng nền, phát media, chọn / copy văn bản |
+| `MainWindowSearch.cpp` | Ô tìm kiếm của panel (§11.4): bố cục, vẽ, chuột / bàn phím, menu lọc, lệnh trên kết quả; `SearchEdit` là ô nhập (EDIT trong popup, như `InlineEdit`) |
+| `MainWindowSettings.cpp` | `folders.txt` (sort theo thư mục), `settings.txt` (cài đặt dùng chung), lọc Gần đây, workspaces, jump list |
 | `MainWindowPaint.cpp` | Bố cục (DIP), vẽ, hit-test |
+| `MainWindowInternal.h` | Hằng số (timer, thông điệp riêng) và hàm tiện ích dùng chung giữa các file `MainWindow*.cpp` (namespace `mainwindow`) |
+
+Quy tắc khi thêm tính năng vào `MainWindow`: khai báo trong `MainWindow.h`, phần thân đặt vào file theo chủ đề ở bảng trên; tính năng lớn có trạng thái riêng (ví dụ ô tìm kiếm của panel) thì tách thành file `MainWindow<TênTínhNăng>.cpp` riêng hoặc lớp riêng, `MainWindow.cpp` chỉ còn phần nối vào window proc. Hàm tiện ích cần ở nhiều file thì đưa vào `MainWindowInternal.h`, không chép lại.
 | `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
 | `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
 | `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
@@ -533,7 +544,7 @@ Nguyên tắc:
 | `DragDrop` | Kéo-thả OLE: `StartFileDrag` (`SHCreateDataObject` + `SHDoDragDrop`), `DropTarget` (`IDropTarget` + `IDropTargetHelper` cho ảnh kéo). Data object không đọc được `CF_HDROP` lúc `DragEnter` (WinRAR / 7-Zip chỉ dựng nội dung khi thả, file ảo `CFSTR_FILEDESCRIPTOR` + `CFSTR_FILECONTENTS`, danh sách PIDL) được chuyển cho `IDropTarget` của chính thư mục đích (`FolderDropTarget`: `IShellItem::BindToHandler(BHID_SFUIObject)`) — Shell lấy nội dung, hiện tiến trình, xử lý trùng tên y như khi thả vào cửa sổ Explorer |
 | `app.rc` / `app.ico` | Icon ứng dụng (sinh bằng `tools/make-app-icon.ps1`) |
 | `Session` | Bố cục RIÊNG của cửa sổ: tab, panel đang hoạt động, vị trí, kiểu xem, cột → `%APPDATA%\ExplorerPlus\session.txt` (ghi file tạm rồi thay thế; cửa sổ đóng sau cùng thắng) |
-| `Settings` | Dữ liệu DÙNG CHUNG mọi cửa sổ: Cài đặt, thư mục ghim, mục Gần đây đã ẩn, jump list, mục menu chuột phải → `settings.txt`. Mỗi thay đổi đọc lại file → sửa đúng phần đổi → ghi (named mutex `Local\ExplorerPlus.Settings`) → báo `ExplorerPlus.SettingsChanged`. Lần đầu chạy bản mới: chuyển từ các khoá cũ trong `session.txt`. Cùng file này còn đọc/ghi `folders.txt` — thiết lập theo từng thư mục (`persist/FolderPrefs.h`, mutex riêng `Local\ExplorerPlus.Folders`) và `usage.txt` — file đã mở từ app cho Tìm nhanh Ctrl+F (`persist/FileUsage.h`, mutex `Local\ExplorerPlus.Usage`, ghi ngay mỗi lần mở file) |
+| `Settings` | Dữ liệu DÙNG CHUNG mọi cửa sổ: Cài đặt, thư mục ghim, mục Gần đây đã ẩn, jump list, mục menu chuột phải → `settings.txt`. Mỗi thay đổi đọc lại file → sửa đúng phần đổi → ghi (named mutex `Local\ExplorerPlus.Settings`) → báo `ExplorerPlus.SettingsChanged`. Lần đầu chạy bản mới: chuyển từ các khoá cũ trong `session.txt`. Cùng file này còn đọc/ghi `folders.txt` — thiết lập theo từng thư mục (`persist/FolderPrefs.h`, mutex riêng `Local\ExplorerPlus.Folders`) và `usage.txt` — file đã mở từ app cho Tìm nhanh Ctrl+F (cùng mục Gần đây) (`persist/FileUsage.h`, mutex `Local\ExplorerPlus.Usage`, ghi ngay mỗi lần mở file) |
 | `Workspaces` | Workspace = bộ tab đặt tên (§11.2): `WorkspaceStore` đọc/ghi `workspaces.txt` (dùng chung mọi cửa sổ), thông điệp `ExplorerPlus.WorkspacesChanged`, hộp thoại nhập tên `PromptText` |
 | `JumpList` | Jump list của nút taskbar (§11.2): `ICustomDestinationList`, mỗi mục là `IShellLink` tới chính exe kèm tham số; tác vụ "New window" |
 | `BackgroundRunner` | Luồng STA cho việc lẻ có thể chặn: đổi tên, tạo thư mục, `ShellExecuteEx` |
@@ -643,7 +654,20 @@ Trạng thái: đã viết, **chưa biên dịch / chạy trên máy Mac**. Tín
 | `SidebarController` | `NSOutlineView` source list; cây volume nạp nền; thả vào Pinned = ghim, thả lên tag = gắn tag |
 | `TabBarView`, `FileViews`, `JobsView` | View tự vẽ / tuỳ biến: thanh tab (kéo tab qua pasteboard `com.explorerplus.tab`), ô tên có chấm tag, mục lưới, thanh tiến độ job |
 | `IconCache` | Cache icon theo `iconClass` / đường dẫn, thumbnail, tag; nạp nền, báo bằng notification gộp 50 ms |
+| `PaneSearchView` | Ô tìm kiếm của panel (§11.4): `NSSearchField` trên hàng điều hướng, `EPFileTableView` kết quả phủ lên danh sách, `NSPopUpButton` lọc loại / độ sâu |
 | `SearchWindow`, `SettingsWindow`, `Dialogs`, `ShellOps`, `Format` | Tìm kiếm (Core hoặc Spotlight), Cài đặt (áp dụng ngay), `NSAlert`, Open With / Terminal / nén `ditto` · `zip` / giải nén `ditto` · `bsdtar` / Eject, chuỗi hiển thị |
+
+### 11.4 Ô tìm kiếm của panel
+
+Mỗi panel có ô tìm kiếm ở cuối hàng điều hướng, ngay sau nút Làm mới. Gõ vào ô thì danh sách thư mục của tab được thay bằng kết quả: tên file / thư mục chứa mọi từ đã gõ, ở thư mục đang mở và các thư mục con. Xoá chữ, Esc, bấm đoạn cuối của ô địa chỉ, hoặc đi sang thư mục khác (kể cả mở một thư mục trong kết quả) thì quay về danh sách thư mục.
+
+- **Core** ([core/PaneSearch.h](../src/core/PaneSearch.h)), dùng chung Windows / macOS: mỗi lần gõ, `Start()` huỷ lần tìm trước và chạy `RunFileSearch` trên một luồng riêng sau 150 ms (gõ liên tục chỉ tìm một lần). Kết quả về UI thread theo lô qua `IAppHost::PostToUI`. Luồng của lần tìm bị thay được join khi nó báo xong; khi đóng cửa sổ, `Shutdown()` join tất cả trong vùng canh giờ của §12. Lọc theo loại (tất cả / thư mục / một đuôi file, đếm sẵn số mục mỗi đuôi) chỉ lọc lại kết quả đã có. Giới hạn 5.000 kết quả.
+- **So khớp**: mọi từ của truy vấn phải có trong tên (`QuickMatchScore`), trên khoá do platform tạo: `win32::SearchKey` / `macos::SearchKey`. Khoá = NFD → bỏ dấu phụ tổ hợp U+0300–U+036F, `đ` → `d` → NFC → chữ thường. Bước NFC ghép lại âm tiết tiếng Hàn (NFD tách thành jamo, nếu không ghép thì "하" khớp nửa đầu của "한"). Dấu ゛ ゜ của kana (U+3099, U+309A) không nằm trong khoảng bị bỏ nên "が" vẫn khác "か". Chữ Hán không đổi. macOS không dùng `NSDiacriticInsensitiveSearch` vì nó bỏ cả ゛ ゜.
+- **Độ sâu**: mặc định 3 cấp thư mục con; chọn được chỉ thư mục hiện tại, 1, 2, 3, 5, 10 cấp hoặc mọi cấp. Lưu ở `settings.txt` (`searchDepth=`, -1 = mọi cấp), dùng chung mọi cửa sổ. Không bao giờ đi vào liên kết: symlink, junction (`EntryFlag_Symlink`), còn shortcut `.lnk` / alias là file nên chỉ khớp theo tên. macOS không đi vào bundle (`.app`...; `SearchOptions::descendPackages = false`), bundle được tính là file. File ẩn theo nút "File ẩn" của cửa sổ.
+- **Truy vấn theo tab**: Windows `MainWindow::paneSearches_` (`TabId` → `PaneSearchState`), macOS `EPPaneSearch::_states`. Mỗi lần tính bố cục / refresh, tab đã đóng hoặc đã đi thư mục khác bị bỏ truy vấn. `PaneSearch` của tab đã đóng được giữ lại tới khi luồng đã huỷ của nó kết thúc, để UI không phải chờ (ổ mạng).
+- **Lệnh trên kết quả**: lúc bắt đầu hiện kết quả, vùng chọn của danh sách thư mục bị bỏ. Các lệnh trên "mục đang chọn" lấy kết quả đang chọn: Windows `MainWindow::CommandPaths` (Copy / Cut, Delete, Shift+F5 / F6 sang panel kia, Copy as path, Properties, nút toolbar), macOS `-[EPWindowController selectedPaths:]` (mọi lệnh menu, Quick Look, panel xem trước). Kết quả chọn một mục; đổi tên chưa hỗ trợ trong kết quả. Kéo kết quả ra ngoài / sang panel kia; thả lên một thư mục trong kết quả = thả vào thư mục đó. Windows: panel xem trước không xem được kết quả (Ctrl+Enter mở thư mục chứa rồi xem).
+- **Bố cục Windows**: panel xem trước bắt đầu dưới hàng điều hướng; hàng điều hướng của panel sát nó kéo dài tới mép phải cửa sổ, nên ô địa chỉ và ô tìm kiếm không bị panel xem trước đẩy hẹp. Panel hẹp hơn 360 DIP thì không có ô tìm kiếm.
+- **Tìm nhanh (Ctrl+F, `QuickSearch`)** từ nay chỉ lọc file / thư mục hay dùng và mục Gần đây của Windows; không duyệt thư mục hiện tại nữa (việc đó là của ô tìm kiếm). Tìm kiếm đầy đủ theo tên + nội dung vẫn là F3 / Ctrl+E.
 
 ---
 

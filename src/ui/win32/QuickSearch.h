@@ -13,8 +13,8 @@
 //   └──────────────────────────────────────────────────────────┘
 //
 // Ô trống: các file hay dùng nhất (usage.txt, xếp theo frecency — core/persist/FileUsage.h).
-// Gõ chữ: file / thư mục hay dùng khớp tên hiện ngay, sau đó là kết quả duyệt thư mục của tab đang hoạt động
-// (RunFileSearch trên luồng riêng, huỷ và chạy lại mỗi lần gõ, chờ 150 ms cho gõ xong).
+// Gõ chữ: lọc file / thư mục hay dùng và mục Gần đây (Recent của Windows) theo tên. Không duyệt thư mục hiện tại:
+// việc đó là của ô tìm kiếm trên hàng điều hướng của panel (MainWindowSearch.cpp, core/PaneSearch.h).
 // So khớp: mọi từ đều phải có trong tên, không phân biệt hoa thường và dấu ("bao cao" khớp "Báo cáo").
 //
 // Mất tiêu điểm (bấm ra ngoài) thì tự ẩn, như Spotlight.
@@ -22,14 +22,12 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
-#include "FileSearch.h"
 #include "Theme.h"
 #include "model/Path.h"
 class QuickSearch {
 public:
-    // Một mục "đã dùng" do MainWindow cung cấp (usage.txt + thư mục hay mở trong folders.txt).
+    // Một mục "đã dùng" do MainWindow cung cấp (usage.txt, thư mục hay mở trong folders.txt, mục Gần đây).
     struct UsedItem {
         Path     path;
         bool     directory = false;
@@ -43,30 +41,25 @@ public:
         std::function<void(const Path&)>         reveal;          // tab đang hoạt động → thư mục chứa, chọn mục
         std::function<void(const Path&)>         forget;          // bỏ khỏi danh sách hay dùng
         std::function<void(const std::wstring&)> advancedSearch;  // cửa sổ Tìm kiếm đầy đủ, điền sẵn tên
-        std::function<std::vector<Path>()>       thisPcRoots;     // "This PC" → các ổ đĩa sẵn sàng
     };
     QuickSearch() = default;
     ~QuickSearch();
     QuickSearch(const QuickSearch&) = delete;
     QuickSearch& operator=(const QuickSearch&) = delete;
     void SetCallbacks(Callbacks callbacks) { callbacks_ = std::move(callbacks); }
-    // Hiện (hoặc chọn lại chữ nếu đang hiện). `root`: thư mục duyệt khi gõ (tab đang hoạt động).
-    void Show(HWND owner, const Path& root, const Theme& theme);
+    // Hiện (hoặc chọn lại chữ nếu đang hiện).
+    void Show(HWND owner, const Theme& theme);
     void Hide();
     bool Visible() const { return hwnd_ && IsWindowVisible(hwnd_); }
-    // Huỷ lần duyệt đang chạy và chờ luồng kết thúc (MainWindow::OnDestroy, trong vùng có canh giờ).
-    void Shutdown();
 private:
-    struct Shared;
     struct Item {
         Path         path;
-        Utf8         key;              // PathKey (bỏ trùng giữa "đã dùng" và kết quả duyệt)
+        Utf8         key;              // PathKey (giữ mục đang chọn khi dựng lại danh sách)
         bool         directory = false;
         bool         used = false;     // từ danh sách hay dùng
         uint32_t     opens = 0;
         double       weight = 0;
         int          score = 0;        // điểm khớp tên (QuickMatchScore)
-        int          depth = 0;
         std::wstring name, folder;
         int          icon = -1;
     };
@@ -80,10 +73,7 @@ private:
     void Paint(HDC dc);
     void OnQueryChanged();
     void RebuildUsedMatches();
-    void StartScan();
-    void CancelScan();
-    void DrainResults();
-    void Rebuild();   // used_ + scanned_ → items_, giữ mục đang chọn
+    void Rebuild();   // used_ → items_, giữ mục đang chọn
     void MoveSelection(int delta);
     void EnsureVisible();
     void Activate(int index, bool reveal);
@@ -94,7 +84,6 @@ private:
     int  VisibleRows() const;
     int  Px(int dip) const { return MulDiv(dip, static_cast<int>(dpi_), 96); }
     std::wstring Query() const;
-    void ReapWorkers();
     HWND hwnd_ = nullptr;
     HWND edit_ = nullptr;
     HWND owner_ = nullptr;
@@ -104,19 +93,10 @@ private:
     bool  roundCorners_ = false;   // DWM bo góc + viền (Windows 11); không thì tự vẽ viền
     HFONT queryFont_ = nullptr, nameFont_ = nullptr, smallFont_ = nullptr;
     HBRUSH editBrush_ = nullptr;
-    Path root_;
     std::vector<QuickSearch::UsedItem> usedAll_;   // nạp lại mỗi lần Show (bỏ file không còn)
     std::vector<Utf8>                  usedKeys_;  // khoá tìm kiếm của tên, song song với usedAll_
     std::vector<Item> used_;      // mục hay dùng khớp truy vấn
-    std::vector<Item> scanned_;   // kết quả duyệt thư mục
     std::vector<Item> items_;     // đang hiện
     Utf8 queryKey_;
     int  selected_ = -1, hover_ = -1, top_ = 0;
-    bool scanning_ = false, scanLimited_ = false;
-    std::shared_ptr<Shared> current_;
-    struct Worker {
-        std::shared_ptr<Shared> shared;
-        std::thread             thread;
-    };
-    std::vector<Worker> workers_;
 };

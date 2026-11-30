@@ -1,5 +1,5 @@
 #pragma once
-// Một panel: thanh tab, hàng điều hướng ([‹][›][↑] ô địa chỉ [⟳]), banner lỗi, danh sách file (bảng ở chế độ
+// Một panel: thanh tab, hàng điều hướng ([‹][›][↑] ô địa chỉ [⟳] [ô tìm kiếm]), banner lỗi, danh sách file (bảng ở chế độ
 // Chi tiết, lưới ở ba chế độ còn lại), thanh trạng thái. Hiển thị tab đang mở của PaneSide `side`.
 // Trạng thái nằm ở Core (TabManager); refresh đọc TabState và chỉ nạp lại danh sách khi view đổi.
 #import <AppKit/AppKit.h>
@@ -21,4 +21,8 @@
 - (void)beginEditPath;        // Cmd+L / F4: ô địa chỉ thành ô nhập
 - (NSRect)screenRectForRow:(size_t)row;   // cho Quick Look (hiệu ứng phóng ra từ icon)
 - (NSImage*)iconForRow:(size_t)row;
+// Ô tìm kiếm của panel (PaneSearchView.h).
+- (BOOL)searchSelection:(std::vector<Path>*)out;   // YES: panel đang hiện kết quả; out = kết quả đang chọn
+- (void)restartSearch;    // file ẩn đổi
+- (void)shutdownSearch;   // cửa sổ đóng: huỷ và join luồng tìm
 @end

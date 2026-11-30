@@ -831,6 +831,8 @@ static void EPSetArranged(NSSplitView* split, NSView* view, BOOL shown, NSIntege
 
 - (std::vector<Path>)selectedPaths:(PaneSide)side {
     std::vector<Path> out;
+    // Panel đang hiện kết quả của ô tìm kiếm: lệnh (copy, xoá, Quick Look, xem trước...) áp dụng cho kết quả đang chọn.
+    if ([[self paneFor:side] searchSelection:&out]) return out;
     const TabState* tab = [self activeTab:side];
     if (!tab || !tab->view.snapshot) return out;
     const DirectorySnapshot& s = *tab->view.snapshot;
@@ -1037,6 +1039,8 @@ static void EPSetArranged(NSSplitView* split, NSView* view, BOOL shown, NSIntege
             f.showHidden = _showHidden;
             _tabs->SetFilter(t.id, f);
         }
+    [_panes[0] restartSearch];   // ô tìm kiếm cũng theo cài đặt file ẩn
+    [_panes[1] restartSearch];
     [self updateToolbarState];
 }
 
@@ -2008,6 +2012,8 @@ static void EPSetArranged(NSSplitView* split, NSView* view, BOOL shown, NSIntege
     if ([QLPreviewPanel sharedPreviewPanelExists] && [QLPreviewPanel sharedPreviewPanel].dataSource == (id)self)
         [[QLPreviewPanel sharedPreviewPanel] orderOut:nil];
     _preview.previewItem = nil;
+    [_panes[0] shutdownSearch];
+    [_panes[1] shutdownSearch];
     _host->Detach();
     if (_app) _app->StopJobs();   // chờ thao tác ghi dừng hẳn, file ghi dở được dọn
     _tabs = nullptr;

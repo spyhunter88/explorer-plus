@@ -5,7 +5,10 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.9.0] — 2026-11-30
+
 ### Thêm
+- **Ô tìm kiếm của panel** (Windows và macOS), ngay sau nút Làm mới trên hàng điều hướng: gõ là kết quả hiện thay cho danh sách thư mục (Tên, Thư mục, Kích thước, Ngày sửa), không cần mở cửa sổ riêng. Mọi từ phải có trong tên, không phân biệt hoa thường và dấu; chữ Hàn / Nhật / Trung không bị bỏ dấu sai (`が` khác `か`, `하` không khớp nửa âm tiết `한`). Mặc định tìm 3 cấp thư mục con, đổi được tới mọi cấp (`searchDepth=` trong `settings.txt`); không đi vào shortcut, junction, symlink, bundle macOS. Lọc theo thư mục hoặc theo đuôi file. Mở, mở thư mục chứa, kéo-thả, copy / cắt / xoá, chuyển sang panel kia và menu chuột phải dùng được trên kết quả.
 - Cài đặt → thẻ **About**: phiên bản, ngày build và commit hash (kèm ngày commit) của đúng bản exe đang chạy, cùng nút *Copy details* để dán vào báo lỗi. Hash có hậu tố `-dirty` nếu build khi mã nguồn còn thay đổi chưa commit, và là `unknown` khi build ngoài repo git. Ba thông tin này được sinh vào `BuildInfo.h` ở mỗi lần build (`cmake/BuildInfo.cmake`); số phiên bản vẫn lấy từ `project(… VERSION …)`.
 - **Phát video và ảnh động ngay trong panel xem trước**: video (MP4, MOV, WMV, AVI, MKV, WebM…) và GIF / WebP động hiện thumbnail kèm nút ▶, chỉ bấm mới phát (chọn file không tốn thêm gì). Video giải mã bằng GPU qua Media Foundation, có tạm dừng, thanh tua, thời gian, tắt tiếng; ảnh động phát vòng, có tạm dừng. Đổi mục chọn hoặc đóng panel thì dừng. Định dạng video phụ thuộc codec của Windows (HEVC, AV1… có thể cần extension từ Microsoft Store).
 - **Tìm nhanh (Ctrl+F)** kiểu Spotlight: khung nổi phía trên cửa sổ, ô trống liệt kê các file hay dùng nhất (file đã mở từ app, lưu ở `usage.txt`, xếp theo số lần mở và độ gần đây); gõ chữ thì lọc file / thư mục hay dùng và duyệt thư mục của tab hiện tại. Mọi từ phải có trong tên, không phân biệt hoa thường và dấu (`bao cao` khớp `Báo cáo`). Enter mở, Ctrl+Enter mở thư mục chứa và chọn sẵn, Shift+Del bỏ khỏi danh sách, F3 chuyển sang Tìm kiếm đầy đủ (điền sẵn tên). Cửa sổ Tìm kiếm đầy đủ chuyển sang F3 / Ctrl+E.
@@ -26,6 +29,9 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 - Như Explorer: bấm vào phần trống của một hàng (ngoài icon + tên — ví dụ cột ngày, loại, kích thước) thì nhả chuột = chọn hàng đó, còn kéo = khung chọn; bấm vào icon / tên thì vẫn chọn ngay và kéo là kéo-thả file (Chi tiết, Danh sách, Biểu tượng nhỏ).
 
 ### Đổi
+- **Tìm nhanh (Ctrl+F)** chỉ lọc file / thư mục hay dùng và mục Gần đây, không duyệt thư mục hiện tại nữa (đã có ô tìm kiếm của panel).
+- Windows: panel xem trước bắt đầu dưới hàng điều hướng; hàng điều hướng của panel sát nó kéo dài tới mép phải cửa sổ, nên ô địa chỉ và ô tìm kiếm không bị đẩy hẹp.
+- Mã nguồn: `MainWindow.cpp` (4.851 dòng) tách thành các file theo chủ đề (`MainWindowInput`, `Commands`, `Tabs`, `DragDrop`, `Menus`, `Preview`, `Settings`, `Search`), xem `docs/ARCHITECTURE.md` §11.1.
 - Tài liệu: README tách thành `GUIDE/FEATURES.md` (tính năng, cách dùng), `GUIDE/DEVELOPMENT.md` (phát triển, build, cài đặt), `GUIDE/VERSION.md` (thông tin phiên bản); `Huong_Dan_Kien_Truc_Dual_Native.md` chuyển vào `GUIDE/compatibility/`.
 - Chế độ Chi tiết: khung chọn / hover của một hàng rộng đúng bằng cụm cột đang hiện, nên chữ ở cột cuối không còn dính mép phải của khung và khung phủ đúng phần bấm được của hàng.
 - Kiểu sắp xếp không còn theo tab: đi tới thư mục khác là lấy kiểu sắp xếp của thư mục đó (xem phần Thêm).

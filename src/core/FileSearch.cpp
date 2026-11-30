@@ -367,7 +367,8 @@ SearchEnd RunFileSearch(IFileSystem& fs, const SearchOptions& options, const Can
                 const std::string_view name = s.Name(e);
                 const Path path = s.path.Join(name);
                 if (e.IsDirectory()) {
-                    if (descend && (e.flags & EntryFlag_Symlink) == 0) queue.push_back({path, cur.depth + 1});
+                    const bool intoPackage = options.descendPackages || (e.flags & EntryFlag_Package) == 0;
+                    if (descend && intoPackage && (e.flags & EntryFlag_Symlink) == 0) queue.push_back({path, cur.depth + 1});
                     if (byContent || !options.includeFolders) continue;
                 } else {
                     ++progress.filesScanned;
@@ -383,6 +384,8 @@ SearchEnd RunFileSearch(IFileSystem& fs, const SearchOptions& options, const Can
                 hit.size = e.size;
                 hit.modifiedTime = e.modifiedTime;
                 hit.depth = cur.depth;
+                hit.flags = e.flags;
+                hit.iconClass = e.iconClass;
                 if (byContent) {
                     if (e.size == 0 || e.size > options.maxContentBytes) continue;
                     ContentMatcher matcher(options.contentText, options.caseSensitive);

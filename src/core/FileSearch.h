@@ -32,6 +32,7 @@ struct SearchOptions {
     int  maxDepth = -1;
     bool includeHidden = false;
     bool includeFolders = true;            // thư mục có tên khớp cũng là kết quả (khi không tìm nội dung)
+    bool descendPackages = true;           // đi vào bundle macOS (.app...; EntryFlag_Package)
     uint64_t maxContentBytes = 32ull << 20; // file lớn hơn: bỏ qua khi tìm nội dung
     size_t maxResults = 10000;
 };
@@ -42,6 +43,8 @@ struct SearchHit {
     uint64_t size = 0;
     int64_t  modifiedTime = 0;   // Unix time, đơn vị 100ns
     int      depth = 0;          // 0 = nằm ngay trong thư mục gốc
+    uint16_t flags = 0;          // EntryFlags của mục
+    uint32_t iconClass = 0;      // FileEntry::iconClass (icon dùng chung theo đuôi file)
     uint32_t line = 0;           // dòng (từ 1) chứa nội dung khớp đầu tiên; 0 = khớp theo tên
     Utf8     snippet;            // đoạn văn bản quanh chỗ khớp (đã cắt gọn, một dòng)
 };

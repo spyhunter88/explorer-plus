@@ -10,6 +10,7 @@
 #include <shellapi.h>
 
 #include "Format.h"
+#include "MainWindowInternal.h"   // chỉ dùng hằng số có tiền tố mainwindow::
 #include "win32/Win32Util.h"
 
 namespace {
@@ -250,7 +251,9 @@ std::wstring MainWindow::TypeName(const TabState& tab, const FileEntry& e) const
 void MainWindow::LayoutToolbar() {
     tools_.clear();
     const TabState* tab = tabs_ ? ActiveTab() : nullptr;
-    const bool hasSelection = tab && tab->view.snapshot && (!tab->selection.entries.empty() || tab->selection.focus);
+    const bool searching = tab && ActivePaneSearch(*tab);   // ô tìm kiếm: lệnh áp dụng cho kết quả đang chọn
+    const bool hasSelection = searching ? SearchSelectedPath(*tab).has_value()
+                                        : tab && tab->view.snapshot && (!tab->selection.entries.empty() || tab->selection.focus);
     const bool canPaste = tab && !tab->currentPath.Empty() && IsClipboardFormatAvailable(CF_HDROP);
     const float top = commandBar_.top + 5, bottom = commandBar_.bottom - 5;
     toolSeparators_.clear();
@@ -275,7 +278,7 @@ void MainWindow::LayoutToolbar() {
         {ToolCommand::Cut, Glyph::Cut, L"Cut (Ctrl+X)", hasSelection, false, true},
         {ToolCommand::Copy, Glyph::Copy, L"Copy (Ctrl+C)", hasSelection, false, false},
         {ToolCommand::Paste, Glyph::Paste, L"Paste (Ctrl+V)", canPaste, false, false},
-        {ToolCommand::Rename, Glyph::Rename, L"Rename (F2)", hasSelection, false, false},
+        {ToolCommand::Rename, Glyph::Rename, L"Rename (F2)", hasSelection && !searching, false, false},
         {ToolCommand::Delete, Glyph::Delete, L"Delete to Recycle Bin (Del)", hasSelection, false, false},
         // Cách xem.
         {ToolCommand::View, viewGlyph, std::wstring(L"View: ") + ViewModeName(viewMode_), true, false, true},
@@ -469,6 +472,7 @@ void MainWindow::ComputeLayout() {
     GetClientRect(hwnd_, &rc);
     const float w = static_cast<float>(rc.right) / Scale();
     const float h = static_cast<float>(rc.bottom) / Scale();
+    SyncPaneSearches();   // tab đã đóng / đã đi nơi khác: bỏ truy vấn trước khi tính bố cục
 
     // --- Thanh tiêu đề ---
     titleBar_ = D2D1::RectF(0, 0, w, kTitleH);
@@ -541,7 +545,9 @@ void MainWindow::ComputeLayout() {
     }
 
     // --- Panel xem trước ---
-    previewArea_ = showPreview_ ? D2D1::RectF(w - PreviewWidthFor(w), bodyTop, w, jobsTop) : kEmpty;
+    // Bắt đầu dưới hàng điều hướng: hàng điều hướng của panel sát bên kéo dài sang tới mép phải cửa sổ, nên ô địa chỉ
+    // và ô tìm kiếm không bị panel xem trước đẩy hẹp lại.
+    previewArea_ = showPreview_ ? D2D1::RectF(w - PreviewWidthFor(w), bodyTop + kPathH, w, jobsTop) : kEmpty;
 
     // --- Panel ---
     const float panesLeft = showSidebar_ ? sidebarArea_.right + 1 : 0;
@@ -565,15 +571,18 @@ void MainWindow::ComputeLayout() {
         const float stripRight = (s == 0 && dualPane_) ? split - 4 : tabsRightLimit;
         L.tabStrip = D2D1::RectF(stripLeft, 0, std::max(stripLeft, stripRight), kTitleH);
 
-        // Hàng điều hướng: [←][→][↑] [ đường dẫn ] [⟳]
+        // Hàng điều hướng: [←][→][↑] [ đường dẫn ] [⟳] [🔍 tìm kiếm]. Panel sát panel xem trước: hàng này phủ cả
+        // phía trên panel xem trước.
         float y = bodyTop;
-        L.pathRow = D2D1::RectF(left, y, right, y + kPathH);
+        const bool besidePreview = showPreview_ && (s == 1 || !dualPane_);
+        const float pathRight = besidePreview ? w : right;
+        L.pathRow = D2D1::RectF(left, y, pathRight, y + kPathH);
         const float by0 = y + 5, by1 = y + kPathH - 5;
         L.navBack = D2D1::RectF(left + 6, by0, left + 38, by1);
         L.navForward = D2D1::RectF(left + 40, by0, left + 72, by1);
         L.navUp = D2D1::RectF(left + 74, by0, left + 106, by1);
-        L.navRefresh = D2D1::RectF(right - 40, by0, right - 8, by1);
-        L.pathBox = D2D1::RectF(left + 112, by0, std::max(left + 112, right - 46), by1);
+        LayoutSearchBox(L, pathRight, by0, by1);   // ô tìm kiếm + nút Làm mới (MainWindowSearch.cpp)
+        L.pathBox = D2D1::RectF(left + 112, by0, std::max(left + 112, L.navRefresh.left - 6), by1);
         y += kPathH;
 
         const TabState* tab = ActiveTab(side);
@@ -589,6 +598,7 @@ void MainWindow::ComputeLayout() {
         } else {
             L.banner = L.bannerClose = L.bannerParent = kEmpty;
         }
+        const float contentTop = y;
 
         if (viewMode_ == ViewMode::Details && !(tab && IsThisPcTab(*tab))) {
             L.header = D2D1::RectF(left, y, right, y + kHeaderH);
@@ -600,6 +610,9 @@ void MainWindow::ComputeLayout() {
         L.status = D2D1::RectF(left, jobsTop - kStatusH, right, jobsTop);
         L.list = D2D1::RectF(left, y, right, std::max(y, L.status.top));
         LayoutItems(L, tab);
+        // Tab đang có truy vấn: kết quả tìm kiếm thay cho danh sách (đè lên header / list vừa tính).
+        L.search = false;
+        if (tab) LayoutPaneSearch(L, *tab, contentTop);
 
         // Tab.
         // Tab: co lại tới kTabMinW; vẫn thiếu chỗ thì chỉ vẽ một đoạn tab liên tiếp chứa tab đang mở,
@@ -1123,6 +1136,7 @@ void MainWindow::PaintPane(PaneSide side) {
         nav(L.navRefresh, Glyph::Refresh, HitKind::NavRefresh, true);
 
         PaintPathBox(side, *tab);
+        PaintSearchBox(side, *tab);
     }
 
     // --- Thông báo lỗi / thư mục bị mất ---
@@ -1148,7 +1162,7 @@ void MainWindow::PaintPane(PaneSide side) {
     }
 
     // --- Header cột (chế độ Chi tiết) ---
-    if (L.mode == ViewMode::Details && L.header.bottom > L.header.top) {
+    if (!L.search && L.mode == ViewMode::Details && L.header.bottom > L.header.top) {
         renderer_.Fill(L.header, theme_.pane);
         if (tab) {
             renderer_.PushClip(D2D1::RectF(L.header.left, L.header.top, L.itemsRight, L.header.bottom));
@@ -1178,12 +1192,13 @@ void MainWindow::PaintPane(PaneSide side) {
         renderer_.Line({L.header.left, L.header.bottom - 0.5f}, {L.header.right, L.header.bottom - 0.5f}, theme_.border);
     }
 
-    // --- Danh sách ---
+    // --- Danh sách (hoặc kết quả của ô tìm kiếm) ---
     renderer_.Fill(D2D1::RectF(L.bounds.left, L.list.top - (L.header.bottom > L.header.top ? 0 : 4), L.bounds.right, L.list.bottom),
                    theme_.pane);
-    if (tab) PaintItems(side, *tab);
+    if (tab && L.search) PaintSearchResults(side, *tab);
+    else if (tab) PaintItems(side, *tab);
     // Khung chọn đang kéo (rubber band).
-    if (marquee_ && marquee_->active && marquee_->pane == side && tab) {
+    if (marquee_ && marquee_->active && marquee_->pane == side && tab && !L.search) {
         const D2D1_POINT_2F a = FromContent(L, marquee_->start);
         const D2D1_POINT_2F b = marquee_->mouse;
         const D2D1_RECT_F r = D2D1::RectF(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
@@ -1197,7 +1212,10 @@ void MainWindow::PaintPane(PaneSide side) {
 
     // --- Thanh trạng thái ---
     renderer_.Fill(L.status, theme_.pane);
-    if (tab && tab->view.snapshot) {
+    if (const PaneSearchState* st = tab && L.search ? ActivePaneSearch(*tab) : nullptr) {
+        renderer_.Text(SearchStatusText(*st), D2D1::RectF(L.status.left + 12, L.status.top, L.status.right - 10, L.status.bottom),
+                       theme_.textDim, TextStyle::Small);
+    } else if (tab && tab->view.snapshot) {
         const DirectoryView& v = tab->view;
         size_t dirs = 0, files = 0;
         for (uint32_t i : v.order) (v.snapshot->entries[i].IsDirectory() ? dirs : files)++;
@@ -1438,6 +1456,10 @@ void MainWindow::PaintPreview() {
     };
     if (!tab || !tab->view.snapshot) {
         message(L"Select an item to preview");
+        return;
+    }
+    if (ActivePaneSearch(*tab)) {
+        message(L"Preview isn't available for search results.\nOpen the file location (Ctrl+Enter) to preview it.");
         return;
     }
     const DirectorySnapshot& snap = *tab->view.snapshot;
@@ -1807,12 +1829,14 @@ Hit MainWindow::HitTest(float x, float y) const {
 
     for (int s = 0; s < 2; ++s) {
         const PaneLayout& L = layout_[s];
-        if (!L.visible || !Contains(L.bounds, x, y)) continue;
+        if (!L.visible || (!Contains(L.bounds, x, y) && !Contains(L.pathRow, x, y))) continue;
         hit.pane = static_cast<PaneSide>(s);
         hit.kind = HitKind::Pane;
 
         if (Contains(L.pathRow, x, y)) {
-            if (Contains(L.navBack, x, y)) hit.kind = HitKind::NavBack;
+            if (Contains(L.searchClear, x, y)) hit.kind = HitKind::SearchClear;
+            else if (Contains(L.searchBox, x, y)) hit.kind = HitKind::SearchBox;
+            else if (Contains(L.navBack, x, y)) hit.kind = HitKind::NavBack;
             else if (Contains(L.navForward, x, y)) hit.kind = HitKind::NavForward;
             else if (Contains(L.navUp, x, y)) hit.kind = HitKind::NavUp;
             else if (Contains(L.navRefresh, x, y)) hit.kind = HitKind::NavRefresh;
@@ -1832,6 +1856,20 @@ Hit MainWindow::HitTest(float x, float y) const {
         if (L.hasBanner && Contains(L.banner, x, y)) {
             if (Contains(L.bannerParent, x, y)) hit.kind = HitKind::BannerParent;
             else if (Contains(L.bannerClose, x, y)) hit.kind = HitKind::BannerClose;
+            return hit;
+        }
+        if (L.search) {   // kết quả của ô tìm kiếm
+            if (Contains(L.searchType, x, y)) hit.kind = HitKind::SearchType;
+            else if (Contains(L.searchDepth, x, y)) hit.kind = HitKind::SearchDepth;
+            else if (Contains(L.list, x, y)) {
+                hit.kind = HitKind::SearchEmpty;
+                const auto* st = ActivePaneSearch(hit.pane);
+                const size_t row = L.searchTop + static_cast<size_t>((y - L.list.top) / mainwindow::kSearchRowH);
+                if (st && x >= L.searchCols[0] && x < L.searchCols[4] && row < st->search->Order().size()) {
+                    hit.kind = HitKind::SearchItem;
+                    hit.index = row;
+                }
+            }
             return hit;
         }
         if (L.mode == ViewMode::Details && Contains(L.header, x, y)) {

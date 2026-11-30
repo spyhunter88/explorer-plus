@@ -78,3 +78,16 @@ TEST(MacUtil_TimespecConversion) {
     ts.tv_nsec = 500;
     CHECK(TimespecToUnix100ns(ts) == 10000005);
 }
+
+TEST(MacUtil_SearchKey) {
+    CHECK(SearchKey("Báo Cáo THÁNG 5.xlsx") == "bao cao thang 5.xlsx");
+    CHECK(SearchKey("Đường Ưu Ơn") == "duong uu on");
+    CHECK(SearchKey("README.md") == "readme.md");
+    CHECK(SearchKey("Ba\xCC\x81o") == SearchKey("B\xC3\xA1o"));   // NFD (tên trên HFS+) = NFC
+    const Utf8 han = SearchKey("한국어 문서");
+    CHECK(han == "한국어 문서");
+    CHECK(han.find(SearchKey("하")) == Utf8::npos);   // không khớp nửa âm tiết
+    CHECK(SearchKey("がぱ") == "がぱ");
+    CHECK(SearchKey("がっこう").find(SearchKey("か")) == Utf8::npos);
+    CHECK(SearchKey("ДОКУМЕНТ") == "документ");
+}

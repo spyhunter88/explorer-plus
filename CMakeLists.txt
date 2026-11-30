@@ -8,7 +8,7 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # Phiên bản: dùng cho VERSIONINFO của exe và tên gói (tools/package.ps1). Khớp CHANGELOG.md.
-project(ExplorerPlus VERSION 0.8.0 LANGUAGES CXX)
+project(ExplorerPlus VERSION 0.9.0 LANGUAGES CXX)
 
 # Exe tự chứa: CRT tĩnh (/MT, /MTd) — chạy được trên máy không cài VC++ Redistributable / Visual Studio.
 if(MSVC)
@@ -50,6 +50,7 @@ set(CORE_HEADERS
     src/core/DropPolicy.h
     src/core/RecentFilter.h
     src/core/QuickMatch.h
+    src/core/PaneSearch.h
     src/core/AppController.h
     src/core/persist/KeyValue.h
     src/core/persist/FolderPrefs.h
@@ -85,6 +86,7 @@ set(CORE_SOURCES
     src/core/DropPolicy.cpp
     src/core/RecentFilter.cpp
     src/core/QuickMatch.cpp
+    src/core/PaneSearch.cpp
     src/core/AppController.cpp
     src/core/persist/FolderPrefs.cpp
     src/core/persist/FileUsage.cpp
@@ -127,6 +129,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/ArchiveTest.cpp
         tests/core/PersistTest.cpp
         tests/core/QuickSearchTest.cpp
+        tests/core/PaneSearchTest.cpp
         tests/core/AppControllerTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
@@ -201,7 +204,7 @@ if(DNFM_BUILD_PLATFORM)
     if(WIN32)
         target_compile_definitions(dnfm_platform PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                                    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-        target_link_libraries(dnfm_platform PUBLIC shell32 shlwapi ole32 oleaut32 uuid shcore comctl32)
+        target_link_libraries(dnfm_platform PUBLIC shell32 shlwapi ole32 oleaut32 uuid shcore comctl32 normaliz)
     else()
         target_compile_options(dnfm_platform PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         set_target_properties(dnfm_platform PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
@@ -258,7 +261,15 @@ if(WIN32)
     set(UI_SOURCES
         src/ui/win32/WinMain.cpp
         src/ui/win32/MainWindow.cpp
+        src/ui/win32/MainWindowCommands.cpp
+        src/ui/win32/MainWindowDragDrop.cpp
+        src/ui/win32/MainWindowInput.cpp
+        src/ui/win32/MainWindowMenus.cpp
         src/ui/win32/MainWindowPaint.cpp
+        src/ui/win32/MainWindowPreview.cpp
+        src/ui/win32/MainWindowSearch.cpp
+        src/ui/win32/MainWindowSettings.cpp
+        src/ui/win32/MainWindowTabs.cpp
         src/ui/win32/DragDrop.cpp
         src/ui/win32/D2DRenderer.cpp
         src/ui/win32/IconCache.cpp
@@ -277,6 +288,7 @@ if(WIN32)
         src/ui/win32/CompactMenu.cpp
         src/ui/win32/SearchWindow.cpp
         src/ui/win32/QuickSearch.cpp
+        src/ui/win32/SearchEdit.cpp
         src/ui/win32/MediaPreview.cpp
         src/ui/win32/Workspaces.cpp
         src/ui/win32/JumpList.cpp
@@ -292,6 +304,7 @@ elseif(APPLE)
         src/ui/macos/AppModel.mm
         src/ui/macos/WindowController.mm
         src/ui/macos/PaneController.mm
+        src/ui/macos/PaneSearchView.mm
         src/ui/macos/SidebarController.mm
         src/ui/macos/TabBarView.mm
         src/ui/macos/FileViews.mm
@@ -330,7 +343,7 @@ if(WIN32)
         EXPLORERPLUS_VERSION_PATCH=${PROJECT_VERSION_PATCH}
         EXPLORERPLUS_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(${PROJECT_NAME} PRIVATE d2d1 dwrite d3d11 dxgi dwmapi comctl32 msimg32 uxtheme
-                          setupapi cfgmgr32 normaliz mfplat mfuuid windowscodecs)   # mfplat, mfuuid, windowscodecs: phát video / ảnh động (MediaPreview.cpp); normaliz: NormalizeString (QuickSearch.cpp); setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
+                          setupapi cfgmgr32 mfplat mfuuid windowscodecs)   # mfplat, mfuuid, windowscodecs: phát video / ảnh động (MediaPreview.cpp); setupapi, cfgmgr32: Eject ổ USB (DeviceEject.cpp)
     target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/win32)
 else()
     # ExplorerPlus.app. Info.plist: đăng ký mở thư mục, Services "Open in ExplorerPlus", lời giải thích quyền truy

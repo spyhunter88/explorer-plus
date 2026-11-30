@@ -33,6 +33,11 @@ std::wstring ToShellPath(const Path& path);
 // Khoá so sánh đường dẫn (IFileSystem::PathKey): bỏ '/' cuối, chữ hoa theo bảng bất biến — NTFS không
 // phân biệt hoa thường. Không I/O.
 Utf8 PathKeyOf(const Path& path);
+// Khoá tìm kiếm theo tên (Tìm nhanh, ô tìm kiếm của panel — core/QuickMatch, core/PaneSearch): chữ thường, bỏ dấu
+// Latin ("bao cao" khớp "Báo Cáo", đ → d). Chữ Hàn, Nhật, Trung giữ nguyên (xem Win32Util.cpp). Không I/O,
+// an toàn đa luồng.
+Utf8 SearchKey(std::string_view utf8);
+Utf8 SearchKey(std::wstring_view utf16);
 
 // Ngược lại của hai hàm trên.
 Path FromNativePath(std::wstring_view native);

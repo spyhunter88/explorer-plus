@@ -12,6 +12,7 @@
 //   recentIgnore=C:/Temp      recentIgnoreTypes=.tmp; .log    recentShow=0      recentCount=7
 //   workspaces=1              workspaceMaxTabs=20
 //   jumpList=11               jumpShortcut=D:/a
+//   searchDepth=3             (ô tìm kiếm của panel: số cấp thư mục con; -1 = không giới hạn)
 //   pin=D:/Dự án              recentHide=C:/x.txt
 bool SharedSettings::ParseKey(std::string_view key, const std::string& value) {
     if (key == "confirmTrash") {
@@ -39,6 +40,9 @@ bool SharedSettings::ParseKey(std::string_view key, const std::string& value) {
     } else if (key == "workspaceMaxTabs") {
         const int v = std::atoi(value.c_str());
         if (v >= 1) workspaceMaxTabs = std::min(v, 50);
+    } else if (key == "searchDepth") {
+        const int v = std::atoi(value.c_str());
+        if (!value.empty()) searchDepth = v < 0 ? -1 : std::min(v, 99);
     } else if (key == "jumpList") {
         if (!value.empty()) jumpListSources = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
     } else if (key == "jumpShortcut") {
@@ -65,6 +69,7 @@ std::string SerializeSharedSettings(const SharedSettings& s) {
     out << "recentCount=" << s.recentCount << "\n";
     out << "workspaces=" << (s.workspacesEnabled ? "1" : "0") << "\n";
     out << "workspaceMaxTabs=" << s.workspaceMaxTabs << "\n";
+    out << "searchDepth=" << s.searchDepth << "\n";
     out << "jumpList=" << s.jumpListSources << "\n";
     for (const Path& p : s.jumpShortcuts) out << "jumpShortcut=" << p.Str() << "\n";
     for (const Path& p : s.pinned) out << "pin=" << p.Str() << "\n";

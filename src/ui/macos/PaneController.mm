@@ -19,6 +19,7 @@
 #import "Dialogs.h"
 #import "FileViews.h"
 #import "IconCache.h"
+#import "PaneSearchView.h"
 #import "TabBarView.h"
 #import "WindowController.h"
 
@@ -104,6 +105,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     EPFileCollectionView* _grid;
     NSTextField* _status;
     NSProgressIndicator* _spinner;
+    EPPaneSearch* _search;   // ô tìm kiếm cạnh nút Làm mới + danh sách kết quả (PaneSearchView.h)
 
     // Bản sao view đang hiển thị: AppKit đọc từ đây, không đọc thẳng Core (số hàng phải khớp reloadData).
     DirectoryView _view;
@@ -174,7 +176,12 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     _pathField.hidden = YES;
     _pathField.placeholderString = @"Type a path: /Volumes/…, ~/Documents, $HOME/…";
 
-    NSStackView* nav = [NSStackView stackViewWithViews:@[ _back, _forward, _up, _pathControl, _pathField, _reload ]];
+    _search = [[EPPaneSearch alloc] initWithOwner:_owner side:_side];
+    _search.onChanged = ^{ [weakSelf updateStatus]; };
+    _search.onFocusList = ^{ [weakSelf focusList]; };
+
+    NSStackView* nav =
+        [NSStackView stackViewWithViews:@[ _back, _forward, _up, _pathControl, _pathField, _reload, _search.field ]];
     nav.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     nav.spacing = 4;
     nav.distribution = NSStackViewDistributionFill;
@@ -209,6 +216,14 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     _listHost.translatesAutoresizingMaskIntoConstraints = NO;
     [self buildTable];
     [self buildGrid];
+    NSView* results = _search.resultsView;   // phủ lên bảng / lưới khi tab có truy vấn
+    [_listHost addSubview:results];
+    [NSLayoutConstraint activateConstraints:@[
+        [results.leadingAnchor constraintEqualToAnchor:_listHost.leadingAnchor],
+        [results.trailingAnchor constraintEqualToAnchor:_listHost.trailingAnchor],
+        [results.topAnchor constraintEqualToAnchor:_listHost.topAnchor],
+        [results.bottomAnchor constraintEqualToAnchor:_listHost.bottomAnchor],
+    ]];
 
     _status = [NSTextField labelWithString:@""];
     _status.font = [NSFont systemFontOfSize:11];
@@ -401,6 +416,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     EPWindowController* owner = _owner;
     if (!owner || !owner.tabs || !self.isViewLoaded) return;
     const TabState* tab = [self tab];
+    [_search syncWithTab:tab];
     [self refreshTabBar];
     _tabBar.paneActive = owner.dualPane && owner.activeSide == _side;
 
@@ -598,6 +614,10 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 }
 
 - (void)updateStatus {
+    if (NSString* searching = [_search statusText]) {
+        _status.stringValue = searching;
+        return;
+    }
     const TabState* tab = [self tab];
     if (!tab) {
         _status.stringValue = @"";
@@ -1036,8 +1056,16 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 }
 
 - (void)focusList {
+    if ([_search active]) {
+        [_search focusResults];
+        return;
+    }
     [self.view.window makeFirstResponder:_shownMode == ViewMode::Details ? (NSView*)_table : (NSView*)_grid];
 }
+
+- (BOOL)searchSelection:(std::vector<Path>*)out { return [_search selection:out]; }
+- (void)restartSearch { [_search restart]; }
+- (void)shutdownSearch { [_search shutdown]; }
 
 - (void)scrollToRow:(size_t)row {
     if (row >= _view.RowCount()) return;

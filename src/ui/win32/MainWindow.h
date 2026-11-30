@@ -15,8 +15,18 @@
 //   │ thanh tiến độ job (khi có)                                                   │
 //   └──────────────────────────────────────────────────────────────────────────────┘
 //
-//   MainWindow.cpp       — vòng đời, window proc (kể cả khung cửa sổ tự vẽ), chuột/bàn phím, lệnh
-//   MainWindowPaint.cpp  — bố cục, vẽ, hit-test
+//   MainWindow.cpp          — vòng đời, window proc (kể cả khung cửa sổ tự vẽ), tra cứu chung
+//   MainWindowInput.cpp     — chuột, bàn phím, chọn mục, cuộn
+//   MainWindowCommands.cpp  — lệnh, cây This PC, clipboard, hộp thoại
+//   MainWindowTabs.cpp      — kéo tab, menu tab, mở / đóng tab
+//   MainWindowDragDrop.cpp  — kéo-thả file (OLE)
+//   MainWindowMenus.cpp     — menu chuột phải, menu xem / lịch sử / cột
+//   MainWindowPreview.cpp   — panel xem trước
+//   MainWindowSearch.cpp    — ô tìm kiếm của panel (cạnh nút Làm mới) và danh sách kết quả
+//   MainWindowSettings.cpp  — folders.txt, settings.txt, Gần đây, workspaces, jump list
+//   MainWindowPaint.cpp     — bố cục, vẽ, hit-test
+//   MainWindowInternal.h    — hằng số, hàm tiện ích dùng chung giữa các file trên
+//   (bảng đầy đủ: docs/ARCHITECTURE.md §11.1)
 
 #include <windows.h>
 
@@ -38,8 +48,11 @@
 #include "InlineEdit.h"
 #include "MediaPreview.h"
 #include "JobQueue.h"
+#include "PaneSearch.h"
 #include "ProgressDialog.h"
 #include "QuickSearch.h"
+#include "RecentFilter.h"
+#include "SearchEdit.h"
 #include "SearchWindow.h"
 #include "Session.h"
 #include "Settings.h"
@@ -108,6 +121,12 @@ enum class HitKind {
     PreviewPlayPause, // nút phát / tạm dừng, hoặc bấm vào khung hình đang phát
     PreviewSeek,      // thanh thời gian của video (bấm / kéo để tua)
     PreviewMute,
+    SearchBox,     // ô tìm kiếm trên hàng điều hướng (bấm để gõ)
+    SearchClear,   // nút × trong ô tìm kiếm
+    SearchType,    // nút lọc theo loại (Tất cả / Thư mục / đuôi file) phía trên kết quả
+    SearchDepth,   // nút số cấp thư mục con
+    SearchItem,    // index = vị trí trong PaneSearch::Order()
+    SearchEmpty,   // vùng trống của danh sách kết quả
     JobPause,      // id = JobId
     JobCancel,
 };
@@ -173,6 +192,13 @@ private:
         float colLeft[kColumnCount]{}, colRight[kColumnCount]{};
         std::vector<int> cols;
         bool drives = false;   // tab đang ở This PC: lưới ô ổ đĩa (icon, tên, thanh dung lượng), không theo viewMode_
+        // Ô tìm kiếm (MainWindowSearch.cpp): nằm trên hàng điều hướng, ngay sau nút Làm mới. Khi tab đang có truy vấn
+        // (search), vùng danh sách hiện kết quả: dải bộ lọc + header Tên | Thư mục | Kích thước | Ngày sửa + các hàng.
+        D2D1_RECT_F searchBox{}, searchClear{};
+        bool        search = false;
+        D2D1_RECT_F searchBar{}, searchType{}, searchDepth{};
+        float       searchCols[5]{};   // mép trái 4 cột kết quả, rồi mép phải cột cuối
+        size_t      searchTop = 0, searchVisible = 0;   // hàng đầu đang vẽ, số hàng vừa khung
         bool hasBanner = false, hasScroll = false;
     };
     struct JobLayout {
@@ -263,6 +289,17 @@ private:
         Path               dir;
         std::optional<Hit> highlight;
         bool               pin = false;   // thả vào mục "Đã ghim": ghim thư mục thay vì copy/di chuyển
+    };
+    // Ô tìm kiếm của một tab (MainWindowSearch.cpp). Có mục trong paneSearches_ khi người dùng đã gõ vào ô.
+    struct PaneSearchState {
+        std::unique_ptr<PaneSearch> search;
+        std::wstring                text;           // chữ trong ô
+        long                        selected = -1;  // vị trí trong search->Order(); -1 = chưa chọn
+        size_t                      top = 0;        // hàng đầu đang hiện
+    };
+    struct SearchDragCandidate {
+        Path  path;
+        float x, y;
     };
     struct PreviewText {
         Path         path;
@@ -438,7 +475,42 @@ private:
     void ShowSettings(int page = -1);   // page: thẻ mở sẵn (-1: thẻ lần trước)
     void BroadcastSettingsChanged();    // cài đặt dùng chung vừa ghi vào file phiên: báo các instance khác
     void ShowSearch(const std::wstring* name = nullptr);   // cửa sổ Tìm kiếm (F3 / Ctrl+E), gốc = thư mục của tab đang hoạt động
-    void ShowQuickSearch();   // Tìm nhanh kiểu Spotlight (Ctrl+F): file hay dùng + tìm theo tên
+    void ShowQuickSearch();   // Tìm nhanh kiểu Spotlight (Ctrl+F): lọc file / thư mục hay dùng và mục Gần đây
+    std::vector<Path> SearchableDriveRoots() const;   // This PC → các ổ sẵn sàng, trừ ổ mạng (tìm kiếm)
+
+    // --- Ô tìm kiếm của panel (MainWindowSearch.cpp) ---
+    PaneSearchState*       ActivePaneSearch(const TabState& tab);
+    const PaneSearchState* ActivePaneSearch(const TabState& tab) const;   // nullptr: tab không có truy vấn
+    const PaneSearchState* ActivePaneSearch(PaneSide side) const;
+    std::optional<Path>    SearchSelectedPath(const TabState& tab) const;
+    // Mục mà lệnh trên "mục đang chọn" (Copy, Cut, Delete, F5/F6, Copy as path...) áp dụng: kết quả đang chọn khi tab
+    // có truy vấn, ngược lại vùng chọn của danh sách.
+    std::vector<Path>      CommandPaths(const TabState& tab) const;
+    void LayoutSearchBox(PaneLayout& L, float right, float by0, float by1);
+    void LayoutPaneSearch(PaneLayout& L, const TabState& tab, float top);
+    void PaintSearchBox(PaneSide side, const TabState& tab);
+    void PaintSearchResults(PaneSide side, const TabState& tab);
+    std::wstring SearchStatusText(const PaneSearchState& s) const;
+    void SyncPaneSearches();   // tab đã đóng / đã đi thư mục khác → bỏ truy vấn của nó (gọi mỗi lần tính bố cục)
+    void BeginPaneSearch(PaneSide side, std::wstring_view append = {});   // mở ô nhập (append: chữ vừa gõ ở danh sách)
+    void OnPaneSearchText(TabId id, const std::wstring& text);
+    void StartPaneSearch(TabId id);   // chạy lại với chữ, độ sâu, file ẩn hiện tại
+    void RestartPaneSearches();       // đổi độ sâu / file ẩn: tìm lại mọi tab đang có truy vấn
+    void ClearPaneSearch(TabId id);
+    void ShutdownPaneSearches();      // OnDestroy, trong vùng có canh giờ
+    bool OnPaneSearchKey(PaneSide side, UINT vk, bool ctrl, bool shift, bool fromBox);
+    bool OnSearchLButtonDown(const Hit& hit, float x, float y);
+    bool OnSearchDoubleClick(const Hit& hit);
+    bool OnSearchRButtonUp(const Hit& hit, POINT screen);
+    bool OnSearchMouseWheel(PaneSide side, int delta);
+    bool OnSearchMouseMove(float x, float y);   // kéo một kết quả ra ngoài / sang panel kia
+    void SelectSearchRow(PaneSide side, long row);
+    void OpenSearchResult(PaneSide side, bool reveal, bool inNewTab = false);
+    void ShowSearchTypeMenu(PaneSide side);
+    void ShowSearchDepthMenu(PaneSide side);
+    void ShowSearchItemMenu(PaneSide side, POINT screen);
+    bool DeletePaths(std::vector<Path> sources, bool permanent);   // hỏi (theo Cài đặt) rồi xoá / vào Thùng rác; false: huỷ
+
     void OpenWithShell(const Path& file);   // mở file bằng ứng dụng mặc định (luồng nền); ghi vào usage.txt
     // Các file đã mở (usage.txt — persist/FileUsage.h): nguồn của danh sách hay dùng trong Tìm nhanh.
     Path UsageFile() const;
@@ -482,6 +554,7 @@ private:
         bool drive = false;       // ổ đĩa (trong This PC hoặc sidebar)
         bool thisPc = false;      // chính This PC (sidebar)
         bool recent = false;      // mục "Gần đây" (sidebar)
+        bool searchResult = false;   // kết quả của ô tìm kiếm (không thuộc danh sách đang hiện)
         std::optional<size_t> sidebarIndex;   // nullopt: mục trong danh sách của panel đang hoạt động
     };
     bool ShowCompactMenu(const MenuSubject& subject, POINT screen);   // true: người dùng chọn "Show more options"
@@ -534,6 +607,7 @@ private:
     void RefreshTree();
     static Utf8 TreeKey(const Path& p);
     void ApplyRecentFilter();
+    RecentRules RecentFilterRules() const;   // quy tắc lọc Gần đây theo Cài đặt (sidebar, Tìm nhanh)
     // Thiết lập theo từng thư mục (folders.txt — persist/FolderPrefs.h): hiện là kiểu sắp xếp.
     Path FolderPrefsFile() const;
     PathKeyFn FolderKeyFn() const;
@@ -714,6 +788,12 @@ private:
     ProgressDialog     progress_;
     SearchWindow       search_;
     QuickSearch        quick_;
+    std::map<TabId, PaneSearchState>    paneSearches_;
+    std::vector<std::unique_ptr<PaneSearch>> retiredSearches_;   // của tab đã đóng, chờ luồng đã huỷ kết thúc
+    SearchEdit                          searchEdit_;
+    std::optional<TabId>                searchEditTab_;   // tab đang gõ trong ô tìm kiếm
+    int                                 searchDepth_ = PaneSearch::kDefaultDepth;   // settings.txt: searchDepth=
+    std::optional<SearchDragCandidate>  searchDrag_;
     std::map<JobId, std::wstring> jobTitles_;   // "Moving 3 items from A to B"
     std::map<JobId, ULONGLONG>    jobSeen_;     // lúc thấy job chưa xong lần đầu (độ trễ hiện hộp thoại)
     bool               shutdownBlocked_ = false;

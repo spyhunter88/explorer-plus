@@ -21,6 +21,7 @@ struct SharedSettings {
     int               recentCount = 7;              // 1..20
     bool              workspacesEnabled = true;
     int               workspaceMaxTabs = 20;        // 1..50
+    int               searchDepth = 3;              // ô tìm kiếm của panel: số cấp thư mục con (0..99); -1 = mọi cấp
     uint32_t          jumpListSources = 0xB;        // bitmask nhóm jump list (ui: kJump*)
     std::vector<Path> jumpShortcuts;
     std::vector<Path> pinned;                       // thư mục ghim ở sidebar

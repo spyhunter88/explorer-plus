@@ -8,23 +8,16 @@
 
 #include <algorithm>
 #include <map>
-#include <mutex>
-#include <unordered_set>
 
 #include "Format.h"
 #include "QuickMatch.h"
 #include "ShellIntegration.h"
-#include "win32/Win32FileSystem.h"
 #include "win32/Win32Util.h"
 
 namespace {
 
 constexpr wchar_t kClassName[] = L"ExplorerPlus.QuickSearch";
-constexpr UINT     kMsgResults = WM_APP + 61;
-constexpr UINT_PTR kScanTimer = 1;
-constexpr UINT     kScanDelayMs = 150;   // chờ gõ xong rồi mới duyệt thư mục
 constexpr size_t   kMaxUsedShown = 30;
-constexpr size_t   kMaxScanResults = 300;
 
 // Kích thước (DIP).
 constexpr int kWidth = 640;
@@ -47,39 +40,6 @@ COLORREF Over(const D2D1_COLOR_F& top, const D2D1_COLOR_F& under) {
     const float a = top.a;
     return ToColorRef(D2D1::ColorF(top.r * a + under.r * (1 - a), top.g * a + under.g * (1 - a),
                                    top.b * a + under.b * (1 - a)));
-}
-
-// Khoá tìm kiếm: bỏ dấu (tách tổ hợp NFD rồi bỏ dấu phụ, đ → d) và chữ thường, để "bao cao" khớp "Báo cáo".
-Utf8 SearchKey(std::wstring_view s) {
-    if (s.empty()) return {};
-    std::wstring decomposed;
-    int n = NormalizeString(NormalizationD, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    for (int attempt = 0; n > 0 && attempt < 3; ++attempt) {
-        decomposed.resize(static_cast<size_t>(n));
-        n = NormalizeString(NormalizationD, s.data(), static_cast<int>(s.size()), decomposed.data(), n);
-        if (n > 0) {
-            decomposed.resize(static_cast<size_t>(n));
-            break;
-        }
-        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;
-        n = -n;   // ước lượng mới
-    }
-    if (n <= 0) decomposed.assign(s);
-    std::wstring stripped;
-    stripped.reserve(decomposed.size());
-    for (wchar_t c : decomposed) {
-        if (c >= 0x0300 && c <= 0x036F) continue;   // dấu phụ tổ hợp
-        if (c == L'\u0111' || c == L'\u0110') c = L'd';
-        stripped.push_back(c);
-    }
-    if (stripped.empty()) return {};
-    std::wstring lower(stripped.size(), L'\0');
-    const int m = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, stripped.data(),
-                                static_cast<int>(stripped.size()), lower.data(), static_cast<int>(lower.size()),
-                                nullptr, nullptr, 0);
-    if (m <= 0) return win32::Narrow(stripped);
-    lower.resize(static_cast<size_t>(m));
-    return win32::Narrow(lower);
 }
 
 // Ổ mạng (UNC hoặc ổ ánh xạ): không kiểm tra file còn hay không — có thể treo khi mạng mất.
@@ -111,57 +71,11 @@ bool g_registered = false;
 
 } // namespace
 
-struct QuickSearch::Shared {
-    std::mutex             mutex;
-    std::vector<SearchHit> pending;
-    bool                   finished = false;
-    SearchEnd              end = SearchEnd::Completed;
-    bool                   posted = false;
-    HWND                   notify = nullptr;   // nullptr: khung đã ẩn / lần duyệt đã bị thay
-    CancellationSource     cancel;
-
-    void Notify() {   // gọi khi đang giữ mutex
-        if (!posted && notify) {
-            posted = true;
-            PostMessageW(notify, kMsgResults, 0, 0);
-        }
-    }
-};
-
 QuickSearch::~QuickSearch() {
     if (hwnd_) DestroyWindow(hwnd_);
-    Shutdown();
     for (HFONT f : {queryFont_, nameFont_, smallFont_})
         if (f) DeleteObject(f);
     if (editBrush_) DeleteObject(editBrush_);
-}
-
-void QuickSearch::Shutdown() {
-    for (Worker& w : workers_) {
-        std::lock_guard lock(w.shared->mutex);
-        w.shared->notify = nullptr;
-        w.shared->cancel.Cancel();
-    }
-    for (Worker& w : workers_)
-        if (w.thread.joinable()) w.thread.join();
-    workers_.clear();
-    current_.reset();
-}
-
-void QuickSearch::ReapWorkers() {
-    for (auto it = workers_.begin(); it != workers_.end();) {
-        bool done;
-        {
-            std::lock_guard lock(it->shared->mutex);
-            done = it->shared->finished;
-        }
-        if (!done) {
-            ++it;
-            continue;
-        }
-        it->thread.join();
-        it = workers_.erase(it);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +103,7 @@ void QuickSearch::Create(HWND owner) {
     SetWindowSubclass(edit_, EditProc, 1, reinterpret_cast<DWORD_PTR>(this));
 }
 
-void QuickSearch::Show(HWND owner, const Path& root, const Theme& theme) {
+void QuickSearch::Show(HWND owner, const Theme& theme) {
     if (hwnd_ && owner_ != owner) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
@@ -198,7 +112,6 @@ void QuickSearch::Show(HWND owner, const Path& root, const Theme& theme) {
     if (!hwnd_) Create(owner);
     if (!hwnd_) return;
     theme_ = theme;
-    root_ = root;
     const UINT dpi = GetDpiForWindow(owner);
     if (dpi != dpi_ || !queryFont_) {
         dpi_ = dpi ? dpi : 96;
@@ -220,7 +133,7 @@ void QuickSearch::Show(HWND owner, const Path& root, const Theme& theme) {
                 if (attrs == INVALID_FILE_ATTRIBUTES) continue;   // đã xoá / ổ đã rút: ẩn, không quên
                 u.directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
             }
-            usedKeys_.push_back(SearchKey(win32::Widen(u.path.FileName())));
+            usedKeys_.push_back(win32::SearchKey(u.path.FileName()));
             usedAll_.push_back(std::move(u));
         }
     }
@@ -237,7 +150,7 @@ void QuickSearch::Show(HWND owner, const Path& root, const Theme& theme) {
     y = std::clamp(y, static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom) - Px(200));
     SetWindowPos(hwnd_, HWND_TOP, x, y, width, Px(kInputH), SWP_NOACTIVATE);
 
-    OnQueryChanged();   // giữ chữ lần trước (như Spotlight), làm mới kết quả cho thư mục hiện tại
+    OnQueryChanged();   // giữ chữ lần trước (như Spotlight), làm mới kết quả
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
     SetFocus(edit_);
@@ -246,8 +159,6 @@ void QuickSearch::Show(HWND owner, const Path& root, const Theme& theme) {
 
 void QuickSearch::Hide() {
     if (!hwnd_ || !IsWindowVisible(hwnd_)) return;
-    CancelScan();
-    KillTimer(hwnd_, kScanTimer);
     const bool active = GetForegroundWindow() == hwnd_;
     ShowWindow(hwnd_, SW_HIDE);
     if (active && owner_) SetForegroundWindow(owner_);   // bấm ra ngoài: không giành lại tiêu điểm
@@ -307,19 +218,11 @@ std::wstring QuickSearch::Query() const {
 }
 
 void QuickSearch::OnQueryChanged() {
-    queryKey_ = SearchKey(Query());
-    CancelScan();
-    scanned_.clear();
-    scanLimited_ = false;
+    queryKey_ = win32::SearchKey(std::wstring_view(Query()));
     RebuildUsedMatches();
     top_ = 0;
     selected_ = -1;
     Rebuild();
-    KillTimer(hwnd_, kScanTimer);
-    if (!LongestQueryToken(queryKey_).empty() && !root_.Empty()) {
-        scanning_ = true;   // hiện "Searching…" ngay, việc duyệt bắt đầu sau khi gõ xong
-        SetTimer(hwnd_, kScanTimer, kScanDelayMs, nullptr);
-    }
 }
 
 void QuickSearch::RebuildUsedMatches() {
@@ -357,94 +260,6 @@ void QuickSearch::RebuildUsedMatches() {
     }
 }
 
-void QuickSearch::CancelScan() {
-    if (current_) {
-        std::lock_guard lock(current_->mutex);
-        current_->notify = nullptr;
-        current_->cancel.Cancel();
-    }
-    current_.reset();
-    scanning_ = false;
-}
-
-void QuickSearch::StartScan() {
-    CancelScan();
-    if (LongestQueryToken(queryKey_).empty() || root_.Empty()) return;
-    SearchOptions options;
-    if (win32::IsThisPc(root_)) {
-        if (callbacks_.thisPcRoots) options.roots = callbacks_.thisPcRoots();
-    } else {
-        options.roots = {root_};
-    }
-    if (options.roots.empty()) return;
-    options.maxResults = kMaxScanResults;
-    options.includeFolders = true;
-    options.nameFilter = [query = queryKey_](std::string_view name) {
-        return QuickMatchScore(SearchKey(win32::Widen(name)), query).has_value();
-    };
-    ReapWorkers();
-    auto shared = std::make_shared<Shared>();
-    shared->notify = hwnd_;
-    current_ = shared;
-    scanning_ = true;
-    std::thread worker([shared, options = std::move(options)] {
-        Win32FileSystem fs;
-        const SearchEnd end = RunFileSearch(fs, options, shared->cancel.Token(),
-                                            [&](std::vector<SearchHit>&& hits, const SearchProgress&) {
-                                                if (hits.empty()) return;
-                                                std::lock_guard lock(shared->mutex);
-                                                for (SearchHit& h : hits) shared->pending.push_back(std::move(h));
-                                                shared->Notify();
-                                            });
-        std::lock_guard lock(shared->mutex);
-        shared->finished = true;
-        shared->end = end;
-        shared->Notify();
-    });
-    workers_.push_back(Worker{shared, std::move(worker)});
-    InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-void QuickSearch::DrainResults() {
-    if (!current_) return;
-    std::vector<SearchHit> hits;
-    bool finished = false;
-    SearchEnd end = SearchEnd::Completed;
-    {
-        std::lock_guard lock(current_->mutex);
-        current_->posted = false;
-        hits.swap(current_->pending);
-        finished = current_->finished;
-        end = current_->end;
-    }
-    if (finished) {
-        ReapWorkers();
-        scanning_ = false;
-        scanLimited_ = end == SearchEnd::LimitReached;
-    }
-    if (!hits.empty()) {
-        std::unordered_set<Utf8> seen;
-        for (const Item& u : used_) seen.insert(u.key);
-        for (SearchHit& h : hits) {
-            Item it;
-            it.key = win32::PathKeyOf(h.path);
-            if (seen.count(it.key)) continue;   // đã có trong phần hay dùng
-            it.name = win32::Widen(h.path.FileName());
-            it.score = QuickMatchScore(SearchKey(it.name), queryKey_).value_or(0);
-            it.directory = h.directory;
-            it.depth = h.depth;
-            if (const auto parent = h.path.Parent()) it.folder = DisplayPath(*parent);
-            it.path = std::move(h.path);
-            scanned_.push_back(std::move(it));
-        }
-        std::stable_sort(scanned_.begin(), scanned_.end(), [](const Item& a, const Item& b) {
-            if (a.score != b.score) return a.score > b.score;
-            return a.depth < b.depth;   // nông trước
-        });
-    }
-    Rebuild();
-}
-
 void QuickSearch::Rebuild() {
     const Utf8 keep = selected_ >= 0 && static_cast<size_t>(selected_) < items_.size()
                           ? items_[static_cast<size_t>(selected_)].key
@@ -453,10 +268,7 @@ void QuickSearch::Rebuild() {
     std::map<Utf8, int> icons;
     for (const Item& it : items_)
         if (it.icon >= 0) icons[it.key] = it.icon;
-    items_.clear();
-    items_.reserve(used_.size() + scanned_.size());
-    for (const Item& it : used_) items_.push_back(it);
-    for (const Item& it : scanned_) items_.push_back(it);
+    items_ = used_;
     selected_ = items_.empty() ? -1 : 0;
     for (size_t i = 0; i < items_.size(); ++i) {
         if (auto ic = icons.find(items_[i].key); ic != icons.end()) items_[i].icon = ic->second;
@@ -632,10 +444,8 @@ void QuickSearch::Paint(HDC target) {
     if (emptyQuery) {
         caption = L"Frequently used";
     } else {
-        caption = root_.Empty() ? L"Results" : L"Results in " + TabTitle(root_);
-        if (scanning_) status = L"Searching…";
-        else if (scanLimited_) status = L"First " + std::to_wstring(kMaxScanResults) + L" matches";
-        else status = CountText(items_.size(), L"result");
+        caption = L"Recent and frequently used";
+        status = CountText(items_.size(), L"result");
     }
     SetTextColor(dc, dim);
     RECT cap{Px(kSide + 6), y, W - Px(kSide + 6), y + Px(kCaptionH)};
@@ -649,10 +459,9 @@ void QuickSearch::Paint(HDC target) {
     if (items_.empty()) {
         std::wstring msg;
         if (emptyQuery) {
-            msg = L"Files you open will show up here. Type to search";
-            msg += root_.Empty() ? L"." : L" in \u201C" + TabTitle(root_) + L"\u201D.";
+            msg = L"Files you open will show up here. Type to filter recent and frequently used items.";
         } else {
-            msg = scanning_ ? L"Searching…" : L"No matches. Press F3 for advanced search.";
+            msg = L"No matches. Use the search box of the pane, or press F3 for advanced search.";
         }
         SelectObject(dc, nameFont_);
         RECT r{Px(kSide + 6), listTop, W - Px(kSide + 6), listTop + rowH};
@@ -778,13 +587,6 @@ LRESULT QuickSearch::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (reinterpret_cast<HWND>(lp) == edit_ && HIWORD(wp) == EN_CHANGE) OnQueryChanged();
         return 0;
-    case WM_TIMER:
-        if (wp == kScanTimer) {
-            KillTimer(hwnd_, kScanTimer);
-            StartScan();
-        }
-        return 0;
-    case kMsgResults: DrainResults(); return 0;
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE) Hide();   // bấm ra ngoài: đóng như Spotlight
         else if (edit_) SetFocus(edit_);
@@ -832,7 +634,6 @@ LRESULT QuickSearch::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         Layout();
         return 0;
     case WM_DESTROY:
-        CancelScan();
         hwnd_ = nullptr;
         edit_ = nullptr;
         return 0;

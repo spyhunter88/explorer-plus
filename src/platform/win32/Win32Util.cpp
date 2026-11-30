@@ -2,6 +2,8 @@
 
 #include <objbase.h>
 
+#include <algorithm>
+
 #include "model/FileEntry.h"
 
 namespace win32 {
@@ -168,6 +170,62 @@ Utf8 PathKeyOf(const Path& path) {
     if (n <= 0) return Narrow(w);
     upper.resize(static_cast<size_t>(n));
     return Narrow(upper);
+}
+
+namespace {
+
+// NormalizeString; lỗi thì trả nguyên chuỗi.
+std::wstring Normalized(NORM_FORM form, std::wstring_view s) {
+    std::wstring out;
+    int n = NormalizeString(form, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    for (int attempt = 0; n > 0 && attempt < 3; ++attempt) {
+        out.resize(static_cast<size_t>(n));
+        n = NormalizeString(form, s.data(), static_cast<int>(s.size()), out.data(), n);
+        if (n > 0) {
+            out.resize(static_cast<size_t>(n));
+            return out;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;
+        n = -n;   // ước lượng mới
+    }
+    return std::wstring(s);
+}
+
+} // namespace
+
+Utf8 SearchKey(std::wstring_view s) {
+    if (s.empty()) return {};
+    // Tách tổ hợp (NFD), bỏ dấu phụ tổ hợp U+0300–U+036F (dấu Latin / Hy Lạp / Cyrillic), đ → d, rồi ghép lại
+    // (NFC). Bước ghép lại giữ nguyên chữ Hàn (NFD tách âm tiết thành jamo) và kana có dấu ゛ ゜ (U+3099, U+309A
+    // không bị bỏ): "が" vẫn khác "か", "하" không khớp nửa âm tiết của "한".
+    const std::wstring decomposed = Normalized(NormalizationD, s);
+    std::wstring stripped;
+    stripped.reserve(decomposed.size());
+    for (wchar_t c : decomposed) {
+        if (c >= 0x0300 && c <= 0x036F) continue;
+        if (c == L'\u0111' || c == L'\u0110') c = L'd';
+        stripped.push_back(c);
+    }
+    if (stripped.empty()) return {};
+    std::wstring composed = Normalized(NormalizationC, stripped);
+    std::wstring lower(composed.size(), L'\0');
+    const int m = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, composed.data(),
+                                static_cast<int>(composed.size()), lower.data(), static_cast<int>(lower.size()),
+                                nullptr, nullptr, 0);
+    if (m <= 0) return Narrow(composed);
+    lower.resize(static_cast<size_t>(m));
+    return Narrow(lower);
+}
+
+Utf8 SearchKey(std::string_view utf8) {
+    // Nhanh cho tên ASCII (phần lớn tên file): chỉ cần chữ thường.
+    if (std::all_of(utf8.begin(), utf8.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; })) {
+        Utf8 out(utf8);
+        for (char& c : out)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return out;
+    }
+    return SearchKey(std::wstring_view(Widen(utf8)));
 }
 
 uint16_t FlagsFromAttributes(DWORD a, DWORD reparseTag) noexcept {

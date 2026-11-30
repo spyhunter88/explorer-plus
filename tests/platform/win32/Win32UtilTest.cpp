@@ -67,3 +67,27 @@ TEST(Win32Util_PathKey) {
     CHECK(IsUnderKey(PathKeyOf(Path("C:/A/b")), PathKeyOf(Path("c:/a"))));
     CHECK(!IsUnderKey(PathKeyOf(Path("C:/ab")), PathKeyOf(Path("c:/a"))));
 }
+
+TEST(Win32Util_SearchKey) {
+    // Bỏ hoa thường và dấu Latin (tiếng Việt, Pháp, Đức...).
+    CHECK(SearchKey(std::string_view("Báo Cáo THÁNG 5.xlsx")) == "bao cao thang 5.xlsx");
+    CHECK(SearchKey(std::string_view("Đường Ưu Ơn")) == "duong uu on");
+    CHECK(SearchKey(std::string_view("Crème Brûlée Ünïcode")) == "creme brulee unicode");
+    CHECK(SearchKey(std::wstring_view(L"ÀÉ")) == "ae");
+    CHECK(SearchKey(std::string_view("README.md")) == "readme.md");
+    CHECK(SearchKey(std::string_view("")).empty());
+    // Hàn: âm tiết được ghép lại sau NFD → không khớp nửa âm tiết.
+    const Utf8 han = SearchKey(std::string_view("한국어 문서"));
+    CHECK(han == "한국어 문서");
+    CHECK(han.find(SearchKey(std::string_view("하"))) == Utf8::npos);
+    CHECK(han.find(SearchKey(std::string_view("국어"))) != Utf8::npos);
+    // Nhật: dấu ゛ ゜ là một phần của chữ, không bị bỏ ("が" ≠ "か"); chữ Hán, katakana giữ nguyên.
+    CHECK(SearchKey(std::string_view("がぱ")) == "がぱ");
+    CHECK(SearchKey(std::string_view("がっこう")).find(SearchKey(std::string_view("か"))) == Utf8::npos);
+    CHECK(SearchKey(std::string_view("日本語のファイル")) == "日本語のファイル");
+    // Dạng NFD (tên từ macOS / ổ mạng) cho cùng khoá với dạng NFC.
+    CHECK(SearchKey(std::wstring_view(L"Ba\u0301o")) == SearchKey(std::wstring_view(L"B\u00E1o")));
+    CHECK(SearchKey(std::wstring_view(L"\u1100\u1161")) == SearchKey(std::string_view("가")));
+    // Cyrillic, Hy Lạp: chữ thường.
+    CHECK(SearchKey(std::string_view("ДОКУМЕНТ")) == "документ");
+}

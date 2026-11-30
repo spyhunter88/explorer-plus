@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <vector>
 
 namespace macos {
 
@@ -176,6 +177,34 @@ Utf8 PathKeyOf(const Path& path) {
         }
         NSString* folded = [ns stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
         return FromNS(folded.decomposedStringWithCanonicalMapping);
+    }
+}
+
+Utf8 SearchKey(std::string_view name) {
+    if (IsAscii(name)) {   // phần lớn tên file: chỉ cần chữ thường
+        Utf8 out(name);
+        for (char& c : out) c = AsciiLower(c);
+        return out;
+    }
+    @autoreleasepool {
+        NSString* ns = ToNS(name);
+        if (!ns) return Utf8(name);
+        // Tách tổ hợp (NFD), bỏ dấu phụ tổ hợp U+0300–U+036F, đ → d, rồi ghép lại (NFC) — giống win32::SearchKey:
+        // chữ Hàn được ghép lại thành âm tiết, kana giữ dấu ゛ ゜ (U+3099, U+309A không bị bỏ). Không dùng
+        // NSDiacriticInsensitiveSearch vì nó cũng bỏ ゛ ゜ ("が" thành "か").
+        NSString* decomposed = ns.decomposedStringWithCanonicalMapping;
+        const NSUInteger n = decomposed.length;
+        std::vector<unichar> buf(n);
+        [decomposed getCharacters:buf.data() range:NSMakeRange(0, n)];
+        std::vector<unichar> kept;
+        kept.reserve(n);
+        for (unichar c : buf) {
+            if (c >= 0x0300 && c <= 0x036F) continue;
+            if (c == 0x0111 || c == 0x0110) c = 'd';
+            kept.push_back(c);
+        }
+        NSString* stripped = [NSString stringWithCharacters:kept.data() length:kept.size()];
+        return FromNS(stripped.precomposedStringWithCanonicalMapping.lowercaseString);
     }
 }
 
