@@ -56,6 +56,12 @@ D2D1_RECT_F Inset(const D2D1_RECT_F& r, float dx, float dy) {
 
 const D2D1_RECT_F kEmpty = D2D1::RectF(0, 0, 0, 0);
 
+// Đang tải đủ lâu để hiện chỉ báo. Dưới ngưỡng (SSD: vài mili giây) giữ nguyên view cũ, không nháy "Loading…".
+bool ShowLoading(const TabState& t) {
+    return t.loadState == LoadState::Loading &&
+           std::chrono::steady_clock::now() - t.loadStartedAt >= std::chrono::milliseconds(mainwindow::kLoadingShowMs);
+}
+
 const wchar_t* ViewModeName(ViewMode m) {
     switch (m) {
     case ViewMode::Details: return L"Details";
@@ -113,7 +119,7 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
     using Kind = SidebarItem::Kind;
     std::vector<SidebarItem> items;
     auto add = [&](Kind kind, int section, std::wstring label, Path path = {}, bool directory = true) {
-        items.push_back(SidebarItem{kind, section, std::move(label), std::move(path), {}, directory});
+        items.push_back(SidebarItem{kind, section, std::move(label), std::move(path), {}, {}, directory});
     };
 
     add(Kind::Header, kSectionQuick, L"Quick access");
@@ -174,6 +180,18 @@ std::vector<MainWindow::SidebarItem> MainWindow::BuildSidebar() const {
         node.expandable = d.ready && (loaded == treeChildren_.end() || !loaded->second.empty());
         node.expanded = node.expandable && treeExpanded_.count(key) > 0;
         if (node.expanded) addChildren(d.root, 2);
+    }
+    // Điện thoại (Phone Link), OneDrive, Google Drive..., ổ mạng chưa nối lại, network location: cùng cấp với ổ đĩa.
+    for (const auto& l : locations_) {
+        add(Kind::Location, kSectionComputer, win32::Widen(l.displayName), l.path);
+        SidebarItem& node = items.back();
+        node.location = l;
+        node.depth = 1;
+        const Utf8 key = TreeKey(l.path);
+        const auto loaded = treeChildren_.find(key);
+        node.expandable = l.connected && (loaded == treeChildren_.end() || !loaded->second.empty());
+        node.expanded = node.expandable && treeExpanded_.count(key) > 0;
+        if (node.expanded) addChildren(l.path, 2);
     }
     return items;
 }
@@ -592,9 +610,14 @@ void MainWindow::ComputeLayout() {
             L.banner = D2D1::RectF(left, y, right, y + kBannerH);
             y += kBannerH;
             L.bannerClose = D2D1::RectF(right - 104, L.banner.top + 6, right - 10, L.banner.bottom - 6);
-            L.bannerParent = tab->lost ? D2D1::RectF(L.bannerClose.left - 150, L.bannerClose.top,
-                                                     L.bannerClose.left - 8, L.bannerClose.bottom)
-                                       : kEmpty;
+            // Nút thứ hai: "Go to parent folder" (thư mục bị mất) hoặc "Try again" (mở thất bại).
+            const bool slow = SlowLoading(*tab);
+            const bool retry = !slow && !tab->lost && tab->loadState == LoadState::Error && tab->lastError;
+            L.bannerParent = !slow && tab->lost ? D2D1::RectF(L.bannerClose.left - 150, L.bannerClose.top,
+                                                              L.bannerClose.left - 8, L.bannerClose.bottom)
+                           : retry ? D2D1::RectF(L.bannerClose.left - 104, L.bannerClose.top, L.bannerClose.left - 8,
+                                                 L.bannerClose.bottom)
+                                   : kEmpty;
         } else {
             L.banner = L.bannerClose = L.bannerParent = kEmpty;
         }
@@ -724,6 +747,7 @@ std::optional<size_t> MainWindow::IndexAt(PaneSide side, float x, float y) const
 }
 
 bool MainWindow::BannerVisible(const TabState& tab) const {
+    if (SlowLoading(tab)) return true;   // "Đang chờ …" + Cancel (tab và panel khác vẫn dùng bình thường)
     if (tab.lost) return true;
     if (tab.loadState != LoadState::Error || !tab.lastError) return false;
     auto it = dismissedError_.find(tab.id);
@@ -737,6 +761,14 @@ std::wstring MainWindow::BannerText(const TabState& tab) const {
         copy.nativeMessage.clear();
         return ErrorText(copy);
     };
+    if (SlowLoading(tab) && tab.pendingNav) {
+        const auto waited = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
+                                                                             tab.loadStartedAt);
+        const std::wstring name = TabTitle(tab.pendingNav->path);
+        const bool stuck = app_ && app_->Vfs().DomainStatus(tab.pendingNav->path).health == IoDomainHealth::Unresponsive;
+        return (stuck ? L"⚠  \"" + name + L"\" isn't responding" : L"⏳  Waiting for \"" + name + L"\" to respond") +
+               L"… " + std::to_wstring(waited.count()) + L" s. Other tabs keep working.";
+    }
     if (tab.lost) {
         std::wstring s = L"⚠  This folder is no longer accessible: " + shortError(tab.lost->error);
         if (tab.lost->parentStatus == ParentStatus::Missing) s += L". Its parent folder is gone too.";
@@ -753,6 +785,7 @@ std::wstring MainWindow::BannerText(const TabState& tab) const {
 void MainWindow::Paint() {
     if (!tabs_) return;
     ApplyPendingSelections();
+    UpdateLoadingTimer();   // có tab đang tải: vẽ lại theo nhịp tới khi xong
     ComputeLayout();
     if (!renderer_.BeginFrame(theme_.background)) return;
 
@@ -876,7 +909,7 @@ void MainWindow::PaintTabs(PaneSide side) {
             renderer_.DrawBitmap(icon, D2D1::RectF(tr.rect.left + 10, iy, tr.rect.left + 10 + kIcon, iy + kIcon));
         }
         std::wstring title = TabLabel(*t);
-        if (t->loadState == LoadState::Loading) title = L"⋯ " + title;
+        if (ShowLoading(*t)) title = L"⋯ " + title;
         const float textRight = (isActive || hovered) ? tr.close.left - 2 : tr.rect.right - 8;
         renderer_.Text(title, D2D1::RectF(tr.rect.left + 32, tr.rect.top, textRight, tr.rect.bottom),
                        isActive && windowActive_ ? theme_.text : theme_.textDim);
@@ -984,7 +1017,24 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
         case SidebarItem::Kind::Drive: {   // ổ đĩa trong cây: dung lượng
             const DriveInfo& d = item.drive;
             text = d.ready && d.totalBytes > 0 ? FormatSize(d.freeBytes) + L" free of " + FormatSize(d.totalBytes)
-                                               : std::wstring(L"Not ready");
+                   : d.kind == VolumeKind::Network && d.spacePending && d.ready
+                       ? std::wstring(L"Network drive · checking…")
+                   : d.kind == VolumeKind::Network ? std::wstring(L"Disconnected · click to reconnect")
+                                                   : std::wstring(L"Not ready");
+            break;
+        }
+        case SidebarItem::Kind::Location: {
+            const LocationInfo& l = item.location;
+            if (!l.connected) {
+                text = L"Disconnected · click to reconnect (" + win32::Widen(l.remote) + L")";
+                break;
+            }
+            text = DisplayPath(item.path);
+            if (app_) {
+                const IoDomainStatus st = app_->Vfs().DomainStatus(item.path);
+                if (st.health == IoDomainHealth::Unresponsive) text += L"  ·  not responding";
+                else if (st.health == IoDomainHealth::Slow) text += L"  ·  responding slowly";
+            }
             break;
         }
         // Truy cập nhanh, Đã ghim, Gần đây, thư mục trong cây: đường dẫn đầy đủ.
@@ -1092,8 +1142,20 @@ void MainWindow::PaintSidebar() {
         if (item.kind != SidebarItem::Kind::Drive) {
             // "Gần đây": rê chuột → nút × để ẩn mục khỏi danh sách.
             const bool removable = item.kind == SidebarItem::Kind::Recent && hovered && !dropHover_;
-            const float textRight = removable ? SidebarRemoveRect(r).left - 2 : r.right - 8;
-            renderer_.Text(item.label, D2D1::RectF(textLeft, r.top, textRight, r.bottom), theme_.text);
+            float textRight = removable ? SidebarRemoveRect(r).left - 2 : r.right - 8;
+            // Vị trí chậm / không phản hồi (điện thoại qua Wi-Fi, share chết): dấu ở mép phải, chi tiết ở tooltip.
+            const bool location = item.kind == SidebarItem::Kind::Location;
+            if (location && item.location.connected && app_) {
+                const IoDomainHealth health = app_->Vfs().DomainStatus(item.path).health;
+                if (health != IoDomainHealth::Healthy) {
+                    renderer_.Text(health == IoDomainHealth::Slow ? L"⋯" : L"⚠",
+                                   D2D1::RectF(r.right - 26, r.top, r.right - 6, r.bottom), theme_.textDim,
+                                   TextStyle::Center);
+                    textRight = r.right - 28;
+                }
+            }
+            renderer_.Text(item.label, D2D1::RectF(textLeft, r.top, textRight, r.bottom),
+                           location && !item.location.connected ? theme_.textDim : theme_.text);
             if (removable) {
                 const D2D1_RECT_F x = SidebarRemoveRect(r);
                 if (hover_.kind == HitKind::SidebarRemove) renderer_.FillRounded(x, 4, theme_.hover);
@@ -1137,26 +1199,42 @@ void MainWindow::PaintPane(PaneSide side) {
 
         PaintPathBox(side, *tab);
         PaintSearchBox(side, *tab);
+        // Đang chờ liệt kê (ổ mạng, điện thoại...): thanh chạy mảnh ở mép dưới hàng điều hướng.
+        if (ShowLoading(*tab)) {
+            const float w = L.pathBox.right - L.pathBox.left;
+            if (w > 40) {
+                const float seg = std::max(40.0f, w / 4);
+                const double phase = static_cast<double>(GetTickCount64() % 1400) / 1400.0;
+                const float x = L.pathBox.left - seg + static_cast<float>(phase) * (w + seg);
+                renderer_.PushClip(D2D1::RectF(L.pathBox.left, L.pathRow.top, L.pathBox.right, L.pathRow.bottom));
+                renderer_.FillRounded(D2D1::RectF(x, L.pathBox.bottom + 1, x + seg, L.pathBox.bottom + 3), 1, theme_.accent);
+                renderer_.PopClip();
+            }
+        }
     }
 
     // --- Thông báo lỗi / thư mục bị mất ---
     if (L.hasBanner && tab) {
         renderer_.Fill(L.banner, theme_.banner);
+        const bool hasSecond = L.bannerParent.right > L.bannerParent.left;
         renderer_.Text(BannerText(*tab),
                        D2D1::RectF(L.banner.left + 10, L.banner.top,
-                                   (tab->lost ? L.bannerParent.left : L.bannerClose.left) - 8, L.banner.bottom),
+                                   (hasSecond ? L.bannerParent.left : L.bannerClose.left) - 8, L.banner.bottom),
                        theme_.bannerText);
         auto button = [&](const D2D1_RECT_F& r, const std::wstring& label, bool enabled, HitKind kind) {
             const bool hovered = enabled && hover_.kind == kind && hover_.pane == side;
             renderer_.FillRounded(r, 4, hovered ? theme_.hover : theme_.button);
             renderer_.Text(label, r, enabled ? theme_.text : theme_.textDim, TextStyle::Center);
         };
-        if (tab->lost) {
+        if (SlowLoading(*tab)) {
+            button(L.bannerClose, L"Cancel", true, HitKind::BannerClose);   // Esc cũng huỷ
+        } else if (tab->lost) {
             const ParentStatus ps = tab->lost->parentStatus;
             button(L.bannerParent, ps == ParentStatus::Checking ? L"Checking…" : L"Go to parent folder",
                    ps == ParentStatus::Available, HitKind::BannerParent);
             button(L.bannerClose, L"Close tab", tabs_->CanCloseTab(tab->id), HitKind::BannerClose);
         } else {
+            if (hasSecond) button(L.bannerParent, L"Try again", true, HitKind::BannerParent);
             button(L.bannerClose, L"Close", true, HitKind::BannerClose);
         }
     }
@@ -1236,7 +1314,7 @@ void MainWindow::PaintPane(PaneSide side) {
         if (!typeAhead_.empty() && GetTickCount64() - typeAheadTick_ < 1000) s += L"   ·   Find: " + typeAhead_;
         renderer_.Text(s, D2D1::RectF(L.status.left + 12, L.status.top, L.status.right - 10, L.status.bottom),
                        theme_.textDim, TextStyle::Small);
-    } else if (tab && tab->loadState == LoadState::Loading) {
+    } else if (tab && ShowLoading(*tab)) {
         renderer_.Text(L"Loading…", D2D1::RectF(L.status.left + 12, L.status.top, L.status.right, L.status.bottom),
                        theme_.textDim, TextStyle::Small);
     }
@@ -1310,7 +1388,7 @@ void MainWindow::PaintItems(PaneSide side, const TabState& tab) {
     const DirectoryView& view = tab.view;
 
     if (!view.snapshot) {
-        if (tab.loadState == LoadState::Loading)
+        if (ShowLoading(tab))
             renderer_.Text(L"Loading…", D2D1::RectF(L.list.left, L.list.top, L.list.right, L.list.top + 60),
                            theme_.textDim, TextStyle::Center);
         return;
@@ -1550,6 +1628,12 @@ void MainWindow::PaintPreview() {
             }
         } else if (ID2D1Bitmap* thumb = icons_->Thumbnail(path, px, renderer_)) {
             renderer_.DrawBitmap(thumb, FitRect(thumb, imageBox));
+            drawn = true;
+        } else if (icons_->ThumbnailUnavailable(path, px) && (e.flags & EntryFlag_Offline)) {
+            // Placeholder của cloud / điện thoại: đọc để xem trước = tải cả file về. Chỉ làm khi người dùng mở file.
+            renderer_.FillRounded(imageBox, 6, theme_.chrome);
+            renderer_.Text(L"This file isn't on this PC yet.\nOpen it to download it.", Inset(imageBox, 12, 12),
+                           theme_.textDim, TextStyle::CenterWrap);
             drawn = true;
         } else if (icons_->ThumbnailUnavailable(path, px)) {
             // Shell không có thumbnail cho SVG (trừ khi cài thêm, ví dụ PowerToys): tự vẽ bằng Direct2D.

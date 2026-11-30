@@ -6,7 +6,12 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "DialogTemplate.h"
 #include "Format.h"
@@ -28,6 +33,7 @@ struct ItemInfo {
     uint64_t size = 0;
     FILETIME modified{};
     HICON    icon = nullptr;
+    bool     unavailable = false;   // đọc quá lâu (share chậm): không có thông tin
 };
 
 struct Context {
@@ -63,8 +69,48 @@ ItemInfo Inspect(const Path& path) {
     return info;
 }
 
+// Đọc thông tin hai mục trên luồng phụ, chờ tối đa kInspectWaitMs: hộp thoại chạy trên UI thread, share / điện thoại
+// chậm không được làm treo nó. Quá hạn: hiện "(details not available)", luồng phụ tự dọn kết quả đến muộn.
+constexpr DWORD kInspectWaitMs = 1500;
+
+void InspectBoth(const Path& source, const Path& target, ItemInfo& src, ItemInfo& dst) {
+    struct State {
+        std::mutex              mutex;
+        std::condition_variable cv;
+        bool                    done = false;
+        bool                    taken = false;
+        ItemInfo                src, dst;
+        ~State() {   // không ai nhận (quá hạn): huỷ icon
+            if (taken) return;
+            if (src.icon) DestroyIcon(src.icon);
+            if (dst.icon) DestroyIcon(dst.icon);
+        }
+    };
+    auto state = std::make_shared<State>();
+    std::thread([state, source, target] {
+        win32::ComScope com;
+        ItemInfo a = Inspect(source), b = Inspect(target);
+        std::lock_guard lock(state->mutex);
+        state->src = a;
+        state->dst = b;
+        state->done = true;
+        state->cv.notify_all();
+    }).detach();
+    std::unique_lock lock(state->mutex);
+    if (!state->cv.wait_for(lock, std::chrono::milliseconds(kInspectWaitMs), [&] { return state->done; })) {
+        src = ItemInfo{};
+        dst = ItemInfo{};
+        src.unavailable = dst.unavailable = true;
+        return;
+    }
+    state->taken = true;
+    src = state->src;
+    dst = state->dst;
+}
+
 // Ba dòng: kích thước, ngày sửa, rồi so sánh với bên kia ("Newer · Larger").
 std::wstring InfoText(const ItemInfo& self, const ItemInfo& other) {
+    if (self.unavailable) return L"(details not available)";
     if (!self.exists) return L"(not found)";
     const int64_t t = win32::FileTimeToUnix100ns(self.modified);
     std::wstring s = self.directory ? L"Folder" : FormatSize(self.size);
@@ -97,8 +143,7 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         ctx = reinterpret_cast<Context*>(lp);
-        ctx->src = Inspect(*ctx->source);
-        ctx->dst = Inspect(*ctx->target);
+        InspectBoth(*ctx->source, *ctx->target, ctx->src, ctx->dst);
 
         std::wstring folder;
         if (auto parent = ctx->target->Parent()) folder = TabTitle(*parent);

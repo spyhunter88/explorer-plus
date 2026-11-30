@@ -8,7 +8,7 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # Phiên bản: dùng cho VERSIONINFO của exe và tên gói (tools/package.ps1). Khớp CHANGELOG.md.
-project(ExplorerPlus VERSION 0.9.0 LANGUAGES CXX)
+project(ExplorerPlus VERSION 0.10.0 LANGUAGES CXX)
 
 # Exe tự chứa: CRT tĩnh (/MT, /MTd) — chạy được trên máy không cài VC++ Redistributable / Visual Studio.
 if(MSVC)
@@ -204,7 +204,7 @@ if(DNFM_BUILD_PLATFORM)
     if(WIN32)
         target_compile_definitions(dnfm_platform PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                                    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-        target_link_libraries(dnfm_platform PUBLIC shell32 shlwapi ole32 oleaut32 uuid shcore comctl32 normaliz)
+        target_link_libraries(dnfm_platform PUBLIC shell32 shlwapi ole32 oleaut32 uuid shcore comctl32 normaliz mpr)
     else()
         target_compile_options(dnfm_platform PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
         set_target_properties(dnfm_platform PROPERTIES XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)

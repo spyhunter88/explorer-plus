@@ -210,7 +210,16 @@ static DirectorySnapshot EnumerateThisPc(const Path& dir) {
     return snap;
 }
 
+Win32FileSystem::Win32FileSystem() = default;
+Win32FileSystem::~Win32FileSystem() = default;
+
 Utf8 Win32FileSystem::PathKey(const Path& path) const { return PathKeyOf(path); }
+
+Utf8 Win32FileSystem::IoDomain(const Path& path) const {
+    const Utf8 key = PathKeyOf(path);
+    if (const Utf8 root = SyncRootKeyOf(key); !root.empty()) return Utf8(kCloudDomainPrefix) + root;
+    return key.substr(0, PathRootLength(key));
+}
 
 Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const CancellationToken& cancel) {
     if (IsThisPc(dir)) return EnumerateThisPc(dir);
@@ -251,6 +260,10 @@ Result<DirectorySnapshot> Win32FileSystem::Enumerate(const Path& dir, const Canc
 Result<void> Win32FileSystem::ReadContent(const Path& path, uint64_t maxBytes,
                                           const std::function<bool(std::string_view)>& sink,
                                           const CancellationToken& cancel) {
+    // Đọc thuộc tính không tải file về; mở file placeholder để đọc thì có.
+    const DWORD attributes = GetFileAttributesW(ToNativePath(path).c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES && (FlagsFromAttributes(attributes, 1) & EntryFlag_Offline))
+        return MakeFsError(FsErrorCode::NotSupported, path);
     // FILE_FLAG_SEQUENTIAL_SCAN: gợi ý cache đọc trước. Chia sẻ cả ghi/xoá để không cản ứng dụng khác.
     UniqueHandle file(CreateFileW(ToNativePath(path).c_str(), GENERIC_READ,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -299,6 +312,11 @@ Result<VolumeInfo> Win32FileSystem::GetVolume(const Path& path) {
     if (driveType == DRIVE_REMOTE) {
         v.kind = VolumeKind::Network;
         v.physicalId = "net:" + ToLowerUtf8(root);   // mỗi share một lane
+    } else if (const Utf8 syncRoot = SyncRootKeyOf(PathKeyOf(path)); !syncRoot.empty()) {
+        // Thư mục đồng bộ cloud / điện thoại nằm trên ổ cục bộ nhưng tốc độ là của mạng: lane riêng, để copy vào
+        // điện thoại không bắt các job khác trên cùng ổ phải chờ.
+        v.kind = VolumeKind::Network;
+        v.physicalId = Utf8(kCloudDomainPrefix) + syncRoot;
     } else {
         // Mở volume với quyền 0 (không cần admin) để hỏi ổ vật lý và loại ổ.
         std::wstring device;
@@ -382,12 +400,159 @@ Result<void> Win32FileSystem::Copy(const Path& src, const Path& dst, const CopyO
 
     CopyProgressContext ctx{&progress, &cancel};
     BOOL cancelFlag = FALSE;
-    if (!CopyFileExW(nsrc.c_str(), ndst.c_str(), CopyProgressRoutine, &ctx, &cancelFlag, flags)) {
+    if (!ShouldStage(dst)) {
+        if (!CopyFileExW(nsrc.c_str(), ndst.c_str(), CopyProgressRoutine, &ctx, &cancelFlag, flags)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_REQUEST_ABORTED || cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
+            return Fail(err, DestinationRelated(err) ? dst : src);
+        }
+        return {};
+    }
+
+    // Đích chậm / dễ đứt (mạng, cloud): ghi vào file tạm rồi đổi tên.
+    const std::wstring temp = ndst + std::wstring(kStagingSuffix);
+    Journal('+', temp);
+    DeleteFileW(temp.c_str());   // file tạm sót từ lần trước (cùng tên đích)
+    auto dropTemp = [&] {
+        // CopyFileEx đã tự xoá khi bị huỷ; khi lỗi giữa chừng (mất mạng) có thể còn. Không xoá được → để trong
+        // nhật ký, CleanupStaging dọn sau.
+        if (DeleteFileW(temp.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)
+            Journal('-', temp);
+    };
+    if (!CopyFileExW(nsrc.c_str(), temp.c_str(), CopyProgressRoutine, &ctx, &cancelFlag,
+                     flags & ~static_cast<DWORD>(COPY_FILE_FAIL_IF_EXISTS))) {
         const DWORD err = GetLastError();
+        dropTemp();
         if (err == ERROR_REQUEST_ABORTED || cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, dst);
         return Fail(err, DestinationRelated(err) ? dst : src);
     }
+    if (cancel.IsCancelled()) {
+        dropTemp();
+        return MakeFsError(FsErrorCode::Cancelled, dst);
+    }
+    // Không ghi đè: MoveFileEx không cờ REPLACE_EXISTING trả ERROR_ALREADY_EXISTS nếu ai đó vừa tạo đích.
+    if (!MoveFileExW(temp.c_str(), ndst.c_str(), options.overwrite ? MOVEFILE_REPLACE_EXISTING : 0)) {
+        const DWORD err = GetLastError();
+        dropTemp();
+        return Fail(err, dst);
+    }
+    Journal('-', temp);
     return {};
+}
+
+bool Win32FileSystem::ShouldStage(const Path& dst) const {
+    if (stageAll_) return true;
+    const Utf8 key = PathKeyOf(dst);
+    if (key.rfind("//", 0) == 0) return true;   // UNC
+    if (!SyncRootKeyOf(key).empty()) return true;
+    if (key.size() >= 2 && key[1] == ':') {
+        const wchar_t root[4] = {static_cast<wchar_t>(key[0]), L':', L'\\', L'\0'};
+        return GetDriveTypeW(root) == DRIVE_REMOTE;
+    }
+    return false;
+}
+
+void Win32FileSystem::SetStagingJournalDir(const Path& dir) {
+    std::lock_guard lock(journalMutex_);
+    journalDir_ = dir;
+    journal_ = dir.Empty() ? Path() : dir.Join(std::to_string(GetCurrentProcessId()) + ".txt");
+    journalHandle_.reset();
+    if (!dir.Empty()) CreateDirectoryW(ToNativePath(dir).c_str(), nullptr);
+}
+
+// Mỗi dòng: '+' hoặc '-', rồi đường dẫn native (UTF-8). Chỉ ghi nối; CleanupStaging gộp lại.
+void Win32FileSystem::Journal(char op, const std::wstring& tempNative) {
+    std::lock_guard lock(journalMutex_);
+    if (journal_.Empty()) return;
+    // Mở một lần, giữ tới hết tiến trình (copy hàng nghìn file nhỏ: mỗi file hai dòng).
+    if (!journalHandle_)
+        journalHandle_ = std::make_unique<UniqueHandle>(CreateFileW(ToNativePath(journal_).c_str(), FILE_APPEND_DATA,
+                                                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                                    nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!journalHandle_->Valid()) return;
+    const std::string line = std::string(1, op) + Narrow(tempNative) + "\n";
+    DWORD written = 0;
+    WriteFile(journalHandle_->Get(), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+}
+
+namespace {
+
+// Tiến trình `pid` còn chạy? (pid bị tái sử dụng → coi là còn: chỉ làm việc dọn bị hoãn, không bao giờ xoá nhầm.)
+bool ProcessAlive(DWORD pid) {
+    UniqueHandle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!h.Valid()) return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD code = 0;
+    return GetExitCodeProcess(h.Get(), &code) && code == STILL_ACTIVE;
+}
+
+// File tạm còn mở (có '+' mà chưa có '-') trong một nhật ký, theo thứ tự xuất hiện.
+std::vector<std::wstring> OpenStagingEntries(const std::string& text) {
+    std::vector<std::string> open;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() < 2) continue;
+        const std::string p = line.substr(1);
+        const auto it = std::find(open.begin(), open.end(), p);
+        if (line[0] == '+' && it == open.end()) open.push_back(p);
+        else if (line[0] == '-' && it != open.end()) open.erase(it);
+    }
+    std::vector<std::wstring> out;
+    for (const std::string& p : open) out.push_back(Widen(p));
+    return out;
+}
+
+} // namespace
+
+size_t Win32FileSystem::CleanupStaging() {
+    Path dir;
+    {
+        std::lock_guard lock(journalMutex_);
+        dir = journalDir_;
+    }
+    if (dir.Empty()) return 0;
+    // Mỗi tiến trình (mỗi cửa sổ) ghi nhật ký riêng <pid>.txt; chỉ dọn nhật ký của tiến trình đã kết thúc, nên
+    // không bao giờ xoá file tạm của một lần copy đang chạy ở cửa sổ khác.
+    std::vector<std::pair<std::wstring, DWORD>> journals;
+    const std::wstring native = ToNativePath(dir);
+    WIN32_FIND_DATAW fd;
+    {
+        FindHandle find(FindFirstFileExW((native + L"\\*.txt").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                         nullptr, 0));
+        if (find.Get() == INVALID_HANDLE_VALUE) return 0;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const DWORD pid = wcstoul(fd.cFileName, nullptr, 10);
+            if (pid != 0 && pid != GetCurrentProcessId() && !ProcessAlive(pid))
+                journals.emplace_back(native + L"\\" + fd.cFileName, pid);
+        } while (FindNextFileW(find.Get(), &fd));
+    }
+    size_t removed = 0;
+    for (const auto& [journal, pid] : journals) {
+        std::string text;
+        if (!ReadWholeFile(FromNativePath(journal), text)) continue;
+        std::string keep;
+        for (const std::wstring& p : OpenStagingEntries(text)) {
+            // An toàn: chỉ xoá đúng loại file do Copy tạo ra.
+            if (p.size() <= kStagingSuffix.size() ||
+                p.compare(p.size() - kStagingSuffix.size(), kStagingSuffix.size(), kStagingSuffix) != 0)
+                continue;
+            if (DeleteFileW(p.c_str())) {
+                ++removed;
+            } else {
+                const DWORD err = GetLastError();
+                if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND && err != ERROR_INVALID_NAME)
+                    keep += "+" + Narrow(p) + "\n";   // share chưa nối lại: lần sau dọn tiếp
+            }
+        }
+        if (keep.empty()) DeleteFileW(journal.c_str());
+        else WriteFileAtomic(FromNativePath(journal), keep);
+    }
+    return removed;
 }
 
 // Symlink file: CopyFileExW(COPY_FILE_COPY_SYMLINK). Symlink thư mục / junction: đọc dữ liệu reparse của nguồn

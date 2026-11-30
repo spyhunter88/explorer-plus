@@ -115,6 +115,7 @@ std::optional<MainWindow::DropDest> MainWindow::DropTargetAt(float x, float y) {
         const bool folder = item.kind == SidebarItem::Kind::Place || item.kind == SidebarItem::Kind::Pinned ||
                             item.kind == SidebarItem::Kind::TreeFolder ||
                             (item.kind == SidebarItem::Kind::Drive && item.drive.ready) ||
+                            (item.kind == SidebarItem::Kind::Location && item.location.connected) ||
                             (item.kind == SidebarItem::Kind::Recent && item.directory);
         if (!folder || item.path.Empty()) return std::nullopt;
         return DropDest{item.path, Hit{HitKind::Sidebar, hit.pane, hit.index, 0}};
@@ -268,7 +269,7 @@ DWORD MainWindow::OnDrop(POINTL pt, DWORD keys, DWORD allowed, const std::vector
     if (dest->pin) {
         if (effect == DROPEFFECT_NONE) return effect;
         // Chỉ ghim thư mục; kiểm tra trên luồng nền (đường dẫn có thể ở ổ mạng).
-        runner_->Post([this, paths] {
+        runner_->Post(paths.empty() ? std::string() : fs_.IoDomain(paths[0]), [this, paths] {
             std::vector<Path> folders;
             for (const Path& src : paths) {
                 const DWORD a = GetFileAttributesW(win32::ToNativePath(src).c_str());

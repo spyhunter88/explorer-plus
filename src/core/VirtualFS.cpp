@@ -6,6 +6,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 
@@ -170,12 +171,14 @@ struct VirtualFS::Impl {
     struct QueuedTask {
         uint64_t              seq;
         std::function<void()> run;
+        CancellationToken     cancel;   // bị huỷ khi còn xếp hàng → chạy ngay (task tự trả Cancelled, không I/O)
     };
     struct RootQueue {
-        std::deque<QueuedTask> tasks;
-        size_t                 running = 0;
+        std::deque<QueuedTask>          tasks;
+        size_t                          running = 0;
+        std::multiset<Clock::time_point> runningSince;   // lúc bắt đầu của từng việc đang chạy (sức khoẻ vùng)
     };
-    std::mutex                                 poolMutex;
+    mutable std::mutex                         poolMutex;
     std::condition_variable                    poolCv;
     std::unordered_map<Utf8, RootQueue>        roots;
     uint64_t                                   nextSeq = 0;
@@ -244,19 +247,43 @@ struct VirtualFS::Impl {
         if (cpuThread.joinable()) cpuThread.join();
     }
 
-    // Gốc của đường dẫn theo PathKey ("C:/", "//srv/share/"; "" cho đường dẫn ảo như This PC).
-    Utf8 RootKeyOfKey(const Utf8& key) const { return key.substr(0, PathRootLength(key)); }
-    Utf8 RootKey(const Path& p) const { return RootKeyOfKey(fs.PathKey(p)); }
+    // Vùng I/O (IFileSystem::IoDomain): "C:/", "//srv/share/", "cloud:..."; "" cho đường dẫn ảo như This PC.
+    // PathKey là idempotent, nên vùng của một khoá DirWatch tính lại được từ chính khoá đó.
+    Utf8 DomainOfKey(const Utf8& key) const { return fs.IoDomain(Path(key)); }
+    Utf8 RootKey(const Path& p) const { return fs.IoDomain(p); }
 
-    void EnqueueIo(const Utf8& root, std::function<void()> task) {
+    void EnqueueIo(const Utf8& root, std::function<void()> task, CancellationToken cancel = {}) {
         {
             std::lock_guard lock(poolMutex);
             if (stopping) return;
-            roots[root].tasks.push_back(QueuedTask{nextSeq++, std::move(task)});
+            roots[root].tasks.push_back(QueuedTask{nextSeq++, std::move(task), std::move(cancel)});
+            // Không còn luồng rảnh: tạo thêm, kể cả khi các luồng hiện có đang kẹt ở vùng khác.
             if (idleIo == 0 && ioThreads.size() < options.maxIoThreads)
                 ioThreads.emplace_back([this] { IoLoop(); });
         }
         poolCv.notify_all();
+    }
+
+    // Gọi khi giữ poolMutex.
+    IoDomainStatus StatusLocked(const Utf8& domain, Clock::time_point now) const {
+        IoDomainStatus s;
+        const auto it = roots.find(domain);
+        if (it == roots.end()) return s;
+        const RootQueue& q = it->second;
+        s.running = q.runningSince.size();
+        s.queued = q.tasks.size();
+        if (q.runningSince.empty()) return s;
+        s.longestRunning = std::chrono::duration_cast<std::chrono::milliseconds>(now - *q.runningSince.begin());
+        if (s.longestRunning >= options.slowAfter) s.health = IoDomainHealth::Slow;
+        // Mọi chỗ của vùng đều bị chiếm bởi việc chạy quá lâu (kể cả việc mới nhất): việc mới sẽ không tới lượt.
+        if (s.running >= options.perRootConcurrency && now - *q.runningSince.rbegin() >= options.unresponsiveAfter)
+            s.health = IoDomainHealth::Unresponsive;
+        return s;
+    }
+
+    IoDomainStatus Status(const Utf8& domain) const {
+        std::lock_guard lock(poolMutex);
+        return StatusLocked(domain, Clock::now());
     }
 
     void EnqueueCpu(std::function<void()> task) {
@@ -269,7 +296,20 @@ struct VirtualFS::Impl {
     }
 
     // Việc đến sớm nhất trong các gốc còn chỗ (running < perRootConcurrency). Gọi khi giữ poolMutex.
-    bool TakeIo(Utf8& root, std::function<void()>& run) {
+    // Việc đã bị huỷ được lấy trước, bất kể gốc còn chỗ hay không (bypass = true): nó trả Cancelled ngay mà không
+    // gọi OS, nên callback của tab đã rời đi không phải chờ sau các việc đang kẹt của vùng.
+    bool TakeIo(Utf8& root, std::function<void()>& run, bool& bypass) {
+        for (auto& [key, q] : roots) {
+            for (auto t = q.tasks.begin(); t != q.tasks.end(); ++t) {
+                if (!t->cancel.IsCancelled()) continue;
+                root = key;
+                run = std::move(t->run);
+                q.tasks.erase(t);
+                bypass = true;
+                return true;
+            }
+        }
+        bypass = false;
         RootQueue* best = nullptr;
         const Utf8* bestKey = nullptr;
         for (auto& [key, q] : roots) {
@@ -301,19 +341,26 @@ struct VirtualFS::Impl {
             if (stopping) return;
             Utf8 root;
             std::function<void()> run;
-            if (!TakeIo(root, run)) {
+            bool bypass = false;
+            if (!TakeIo(root, run, bypass)) {
                 ++idleIo;
                 poolCv.wait(lock);
                 --idleIo;
                 continue;
             }
+            const auto started = Clock::now();
+            if (!bypass) roots[root].runningSince.insert(started);
             lock.unlock();
             RunGuarded(run);
             run = nullptr;   // huỷ capture ngoài khoá
             lock.lock();
             if (auto it = roots.find(root); it != roots.end()) {
-                --it->second.running;
-                if (it->second.running == 0 && it->second.tasks.empty()) roots.erase(it);
+                RootQueue& q = it->second;
+                if (!bypass) {
+                    --q.running;
+                    if (auto s = q.runningSince.find(started); s != q.runningSince.end()) q.runningSince.erase(s);
+                }
+                if (q.running == 0 && q.tasks.empty()) roots.erase(it);
             }
             poolCv.notify_all();   // gốc này vừa có chỗ
         }
@@ -349,7 +396,7 @@ struct VirtualFS::Impl {
             Utf8 key = std::move(timers.begin()->second);
             timers.erase(timers.begin());
             lock.unlock();
-            const Utf8 root = RootKeyOfKey(key);
+            const Utf8 root = DomainOfKey(key);
             EnqueueIo(root, [this, key = std::move(key)] { Flush(key); });
             lock.lock();
         }
@@ -504,13 +551,27 @@ VirtualFS::~VirtualFS() = default;
 void VirtualFS::Load(const Path& dir, uint64_t generation, const SortSpec& sort,
                      const FilterSpec& filter, CancellationToken cancel, ViewCallback onReady) {
     Impl* impl = impl_.get();
-    impl->EnqueueIo(impl->RootKey(dir), [impl, dir, generation, sort, filter, cancel = std::move(cancel),
+    const Utf8 domain = impl->RootKey(dir);
+    if (impl->Status(domain).health == IoDomainHealth::Unresponsive) {
+        // Xếp hàng sau các việc đang kẹt thì không biết bao giờ tới lượt: báo lỗi ngay để người dùng thử lại sau.
+        FsError error{FsErrorCode::NetworkUnavailable, dir, 0, "The location isn't responding."};
+        impl->Post([cb = std::move(onReady), generation, error = std::move(error)]() mutable {
+            cb(generation, Result<DirectoryView>(Unexpected<FsError>{std::move(error)}));
+        });
+        return;
+    }
+    CancellationToken queued = cancel;
+    impl->EnqueueIo(domain, [impl, dir, generation, sort, filter, cancel = std::move(cancel),
                    cb = std::move(onReady)] {
         auto result = impl->LoadNow(dir, generation, sort, filter, cancel);
         impl->Post([cb, generation, result = std::move(result)]() mutable {
             cb(generation, std::move(result));
         });
-    });
+    }, std::move(queued));
+}
+
+IoDomainStatus VirtualFS::DomainStatus(const Path& path) const {
+    return impl_->Status(impl_->RootKey(path));
 }
 
 void VirtualFS::BuildView(SnapshotPtr snapshot, uint64_t generation, const SortSpec& sort,
@@ -605,7 +666,7 @@ void VirtualFS::SetSubscriptionActive(SubscriptionId id, bool active) {
         w->second.flushScheduled = true;
         flushKey = w->first;
     }
-    const Utf8 root = impl->RootKeyOfKey(flushKey);
+    const Utf8 root = impl->DomainOfKey(flushKey);
     impl->EnqueueIo(root, [impl, key = std::move(flushKey)] { impl->Flush(key); });
 }
 

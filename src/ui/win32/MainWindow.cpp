@@ -132,7 +132,8 @@ void MainWindow::OnCreated() {
     tabs_ = &app_->Tabs();
     jobs_ = app_->Jobs();
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
-    icons_ = std::make_unique<IconCache>(iconProvider_, host_);
+    // Icon / thumbnail xếp hàng theo vùng I/O: icon của file trên share chết không giữ icon của SSD lại.
+    icons_ = std::make_unique<IconCache>(iconProvider_, host_, [this](const Path& p) { return fs_.IoDomain(p); });
     runner_ = std::make_unique<BackgroundRunner>();
     shellOps_ = std::make_unique<ShellFileOperations>(hwnd_, kShellOpDoneMessage);
 
@@ -169,6 +170,13 @@ void MainWindow::OnCreated() {
         }
     }
     LoadSharedFields(shared);
+    // Copy tới ổ mạng / cloud đi qua file tạm "*.eptmp" có ghi nhật ký (Win32FileSystem::Copy). Dọn file tạm mà
+    // lần trước bỏ dở (app bị tắt, mất mạng) — trên vùng riêng vì có thể phải chờ share chưa nối lại.
+    if (const Path dataDir = env_.UserDataDirectory(); !dataDir.Empty()) {
+        (void)fs_.MakeDirectory(dataDir);
+        fs_.SetStagingJournalDir(dataDir.Join("staging"));
+        runner_->Post(kCleanupDomain, [this] { fs_.CleanupStaging(); });
+    }
 
     if (freshWindow_) dualPane_ = false;   // cửa sổ tách ra: một panel, chỉ các tab được truyền vào
     std::vector<SessionTab> startTabs = freshWindow_ ? std::vector<SessionTab>{} : session_.tabs;
@@ -485,6 +493,8 @@ void MainWindow::OnDestroy() {
     KillTimer(hwnd_, kClearJobsTimer);
     KillTimer(hwnd_, kDrivesTimer);
     KillTimer(hwnd_, kBackgroundTimer);
+    KillTimer(hwnd_, kLoadingTimer);
+    loadingTimer_ = false;
     progress_.Destroy();
     if (shutdownBlocked_) ShutdownBlockReasonDestroy(hwnd_);
     shellOps_.reset();   // chờ thao tác Windows còn chạy (không huỷ được từ ngoài)
@@ -788,6 +798,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
             UpdateProgressDialog();
         }
         if (wp == kDrivesTimer) ReloadPlaces();
+        if (wp == kLoadingTimer) InvalidateRect(hwnd_, nullptr, FALSE);   // Paint tự tắt timer khi hết tab đang tải
         if (wp == kMarqueeTimer) {
             if (!marquee_ || !marquee_->active || !KeyDown(VK_LBUTTON)) {
                 KillTimer(hwnd_, kMarqueeTimer);

@@ -185,3 +185,21 @@ TEST(FileSearch_UnreadableFolderCounted) {
     CHECK(c.hits.size() == 2);
     CHECK(c.last.errors == 1);
 }
+
+// File placeholder của cloud / điện thoại: tìm theo nội dung không được đọc (đọc = tải cả file về).
+TEST(FileSearch_ByContentSkipsOfflineFiles) {
+    FakeFileSystem fs;
+    fs.AddTextFile("/local.txt", "a needle here");
+    fs.AddTextFile("/phone.txt", "a needle here too", EntryFlag_Offline);
+    SearchOptions o;
+    o.roots = {Path("/")};
+    o.contentText = "needle";
+    Collected c = Run(fs, o);
+    CHECK(c.Has("/local.txt"));
+    CHECK(!c.Has("/phone.txt"));
+    // Chỉ tìm theo tên thì file placeholder vẫn hiện (không cần đọc nội dung).
+    o.contentText.clear();
+    o.namePattern = "phone";
+    c = Run(fs, o);
+    CHECK(c.Has("/phone.txt"));
+}

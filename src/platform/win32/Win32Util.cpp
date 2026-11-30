@@ -1,8 +1,11 @@
 #include "win32/Win32Util.h"
 
 #include <objbase.h>
+#include <sddl.h>
+#include <shlwapi.h>
 
 #include <algorithm>
+#include <mutex>
 
 #include "model/FileEntry.h"
 
@@ -174,6 +177,89 @@ Utf8 PathKeyOf(const Path& path) {
 
 namespace {
 
+std::wstring CurrentUserSid() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
+    UniqueHandle guard(token);
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    if (size == 0) return {};
+    std::vector<BYTE> buffer(size);
+    if (!GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) return {};
+    LPWSTR text = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &text) || !text) return {};
+    std::wstring sid = text;
+    LocalFree(text);
+    return sid;
+}
+
+std::wstring RegString(HKEY key, const wchar_t* subKey, const wchar_t* value) {
+    DWORD bytes = 0;
+    if (RegGetValueW(key, subKey, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t))
+        return {};
+    std::wstring s(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(key, subKey, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, s.data(), &bytes) != ERROR_SUCCESS)
+        return {};
+    s.resize(wcsnlen(s.c_str(), s.size()));
+    return s;
+}
+
+} // namespace
+
+std::vector<SyncRoot> ReadSyncRoots() {
+    std::vector<SyncRoot> out;
+    static const std::wstring sid = CurrentUserSid();
+    if (sid.empty()) return out;
+    HKEY manager = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager", 0,
+                      KEY_READ, &manager) != ERROR_SUCCESS)
+        return out;
+    for (DWORD i = 0;; ++i) {
+        wchar_t name[512];
+        DWORD nameLen = ARRAYSIZE(name);
+        const LSTATUS st = RegEnumKeyExW(manager, i, name, &nameLen, nullptr, nullptr, nullptr, nullptr);
+        if (st == ERROR_NO_MORE_ITEMS) break;
+        if (st != ERROR_SUCCESS) continue;
+        const std::wstring rootsKey = std::wstring(name) + L"\\UserSyncRoots";
+        const std::wstring path = RegString(manager, rootsKey.c_str(), sid.c_str());
+        if (path.size() < 3) continue;   // của người dùng khác
+        std::wstring display = RegString(manager, name, L"DisplayNameResource");
+        if (!display.empty() && display[0] == L'@') {   // "@C:\...\OneDrive.exe,-588": chuỗi trong tài nguyên
+            wchar_t loaded[512] = {};
+            display = SUCCEEDED(SHLoadIndirectString(display.c_str(), loaded, ARRAYSIZE(loaded), nullptr)) ? loaded : L"";
+        }
+        const std::wstring_view full(name);
+        SyncRoot root;
+        root.path = FromNativePath(path);
+        root.providerId = Narrow(full.substr(0, full.find(L'!')));
+        root.displayName = display.empty() ? Utf8(root.path.FileName()) : Narrow(display);
+        out.push_back(std::move(root));
+    }
+    RegCloseKey(manager);
+    return out;
+}
+
+Utf8 SyncRootKeyOf(std::string_view pathKey) {
+    static std::mutex mutex;
+    static std::vector<Utf8> keys;
+    static ULONGLONG loadedAt = 0;
+    std::lock_guard lock(mutex);
+    const ULONGLONG now = GetTickCount64();
+    if (loadedAt == 0 || now - loadedAt > 30000) {
+        keys.clear();
+        for (const SyncRoot& r : ReadSyncRoots()) keys.push_back(PathKeyOf(r.path));
+        // Thư mục lồng nhau (hiếm): khớp thư mục sâu nhất trước.
+        std::sort(keys.begin(), keys.end(), [](const Utf8& a, const Utf8& b) { return a.size() > b.size(); });
+        loadedAt = now;
+    }
+    for (const Utf8& k : keys)
+        if (pathKey == k || IsUnderKey(pathKey, k)) return k;
+    return {};
+}
+
+namespace {
+
 // NormalizeString; lỗi thì trả nguyên chuỗi.
 std::wstring Normalized(NORM_FORM form, std::wstring_view s) {
     std::wstring out;
@@ -234,6 +320,10 @@ uint16_t FlagsFromAttributes(DWORD a, DWORD reparseTag) noexcept {
     if (a & FILE_ATTRIBUTE_HIDDEN) f |= EntryFlag_Hidden;
     if (a & FILE_ATTRIBUTE_SYSTEM) f |= EntryFlag_System;
     if (a & FILE_ATTRIBUTE_READONLY) f |= EntryFlag_ReadOnly;
+    // File placeholder (Cloud Files API, HSM): mở để đọc sẽ tải nội dung về. Thư mục placeholder thì không —
+    // liệt kê nó chỉ lấy danh sách mục.
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY) && (a & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE)))
+        f |= EntryFlag_Offline;
     if ((a & FILE_ATTRIBUTE_REPARSE_POINT) && (reparseTag == 0 || IsReparseTagNameSurrogate(reparseTag)))
         f |= EntryFlag_Symlink;
     return f;

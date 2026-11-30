@@ -1,5 +1,5 @@
 #pragma once
-// Cache ảnh cho danh sách file (docs/ARCHITECTURE.md §11), mọi thứ lấy trên một luồng COM STA riêng:
+// Cache ảnh cho danh sách file (docs/ARCHITECTURE.md §11), mọi thứ lấy trên các luồng COM STA riêng (theo vùng I/O):
 //   - icon theo iconClass (dùng chung cho mọi file cùng phần mở rộng)
 //   - icon riêng theo đường dẫn (iconClass == 0: exe, lnk, thư mục tuỳ biến, ổ đĩa...)
 //   - thumbnail (chế độ biểu tượng lớn, panel xem trước)
@@ -8,7 +8,9 @@
 
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <memory>
+#include <vector>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -29,7 +31,13 @@ class D2DRenderer;
 
 class IconCache {
 public:
-    IconCache(IIconProvider& provider, IAppHost& host);
+    // Vùng I/O của một đường dẫn (IFileSystem::IoDomain). Yêu cầu xếp hàng theo vùng, mỗi vùng tối đa một việc
+    // chạy cùng lúc, các vùng chạy song song: icon / thumbnail trên share chết hay điện thoại chậm không giữ icon
+    // của SSD lại. Gọi trên UI thread.
+    using DomainFn = std::function<std::string(const Path&)>;
+    static constexpr size_t kMaxThreads = 6;
+
+    IconCache(IIconProvider& provider, IAppHost& host, DomainFn domainOf = {});
     ~IconCache();
 
     IconCache(const IconCache&) = delete;
@@ -68,22 +76,31 @@ private:
         int                   overlay = 0;
     };
 
+    struct Lane {
+        std::deque<Request> fast;   // icon, overlay
+        std::deque<Request> slow;   // thumbnail
+        bool                running = false;
+    };
+
     ID2D1Bitmap* Resolve(const std::string& key, D2DRenderer& renderer);
     void Enqueue(Request request, bool slow);
+    bool Take(std::string& domain, Request& request);
     void LoaderLoop();
     Result Load(const Request& request);
     void OnLoaded(const std::string& key, Result result);
 
     IIconProvider& provider_;
     IAppHost&      host_;
+    DomainFn       domainOf_;
     std::unordered_map<std::string, Slot> slots_;     // UI thread
     std::unordered_set<std::string>       requested_; // UI thread
     std::shared_ptr<int>                  alive_ = std::make_shared<int>(0);
 
-    std::mutex              mutex_;
-    std::condition_variable cv_;
-    std::deque<Request>     fast_;   // icon, overlay
-    std::deque<Request>     slow_;   // thumbnail
-    bool                    stop_ = false;
-    std::thread             thread_;
+    std::mutex                            mutex_;
+    std::condition_variable               cv_;
+    std::unordered_map<std::string, Lane> lanes_;   // theo vùng I/O
+    size_t                                turn_ = 0;   // vùng bắt đầu của lần chọn việc tiếp theo (xoay vòng)
+    size_t                                idle_ = 0;
+    bool                                  stop_ = false;
+    std::vector<std::thread>              threads_;
 };

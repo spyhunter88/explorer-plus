@@ -25,6 +25,24 @@ struct DriveInfo {
     // Gắn qua USB (USB flash, ổ cứng / SSD ngoài, đầu đọc thẻ USB) và không phải ổ hệ thống:
     // menu có Eject (gỡ thiết bị an toàn) và Format.
     bool       usb = false;
+    // Ổ mạng: Drives() không hỏi dung lượng (server chết làm lời gọi chặn hàng chục giây). Phía gọi hỏi riêng bằng
+    // DriveSpace trên luồng của vùng ổ đó rồi cập nhật ready / totalBytes / freeBytes.
+    bool       spacePending = false;
+};
+
+// Vị trí ngoài các ổ có ký tự đang gắn (mục "This PC" của sidebar).
+enum class LocationKind : uint8_t {
+    Cloud,             // thư mục đồng bộ: OneDrive, Google Drive (Mirror), Dropbox, điện thoại qua Phone Link...
+    NetworkDrive,      // ổ mạng đã nhớ nhưng chưa nối lại (Explorer hiện dấu X đỏ)
+    NetworkShortcut,   // "Add a network location" trỏ tới share / WebDAV có đường dẫn
+};
+struct LocationInfo {
+    LocationKind kind = LocationKind::Cloud;
+    Path         path;          // thư mục; ổ mạng: "Z:/"
+    Utf8         displayName;
+    Utf8         provider;      // Cloud: "OneDrive", "CrossDevice" (Phone Link)...
+    Utf8         remote;        // NetworkDrive: "\\server\share"
+    bool         connected = true;
 };
 
 class IEnvironment {
@@ -40,4 +58,11 @@ public:
     virtual std::vector<DriveInfo>  Drives() const = 0;
     // File / thư mục mở gần đây của hệ thống (mới nhất trước), chỉ những mục còn tồn tại.
     virtual std::vector<KnownPlace> RecentItems(size_t maxCount) const = 0;
+    // Thư mục đồng bộ cloud, ổ mạng chưa nối lại, network location. Không chạm ổ mạng. Gọi từ luồng nền.
+    virtual std::vector<LocationInfo> Locations() const { return {}; }
+    // Dung lượng ổ `root`. Ổ mạng: có thể chặn lâu — gọi trên luồng riêng của vùng ổ đó. false: không sẵn sàng.
+    virtual bool DriveSpace(const Path& root, uint64_t& totalBytes, uint64_t& freeBytes) const {
+        (void)root; (void)totalBytes; (void)freeBytes;
+        return false;
+    }
 };

@@ -745,7 +745,7 @@ Cần một thư mục benchmark (`bench/`) tạo dữ liệu giả (100k file) 
 ## 16. Câu hỏi còn mở
 
 1. **Phiên bản OS tối thiểu:** Windows 10 1809+? macOS 13+? Ảnh hưởng tới API dùng được (ví dụ `QLThumbnailGenerator` cần macOS 10.15+).
-2. **Ổ mạng / SFTP / archive (zip) như thư mục ảo** có nằm trong phạm vi không? Nếu có, `IFileSystem` cần trở thành nhiều provider đăng ký theo scheme (`file://`, `sftp://`, `zip://`).
+2. **Ổ mạng / SFTP / archive (zip) như thư mục ảo** có nằm trong phạm vi không? Nếu có, `IFileSystem` cần trở thành nhiều provider đăng ký theo scheme (`file://`, `sftp://`, `zip://`). Ổ mạng, share, thư mục đồng bộ cloud và điện thoại qua Phone Link đã dùng được vì chúng có đường dẫn thật; chúng được tách thành vùng I/O riêng (xem [plans/virtual-locations.md](plans/virtual-locations.md)). Còn mở: provider `shell:` cho nguồn chỉ có trong Shell namespace (MTP qua cáp, FTP).
 3. **Tìm kiếm file:** đã có tìm theo tên / nội dung bằng duyệt cây (`core/FileSearch`, cửa sổ `SearchWindow`). Còn mở: dùng chỉ mục của Windows Search / Spotlight cho ổ lớn.
 4. **Phím tắt và lệnh:** có cần lớp `Command` trong Core (dùng chung cho menu, phím tắt, command palette) không? Đề xuất: có.
 5. **Theme / dark mode** và **đa ngôn ngữ giao diện**: chuỗi giao diện lưu ở đâu, ai dịch.

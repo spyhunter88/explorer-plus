@@ -388,6 +388,8 @@ SearchEnd RunFileSearch(IFileSystem& fs, const SearchOptions& options, const Can
                 hit.iconClass = e.iconClass;
                 if (byContent) {
                     if (e.size == 0 || e.size > options.maxContentBytes) continue;
+                    // Placeholder cloud / điện thoại: đọc nội dung = tải cả file về. Không bao giờ tự làm việc đó.
+                    if (e.flags & EntryFlag_Offline) continue;
                     ContentMatcher matcher(options.contentText, options.caseSensitive);
                     auto read = fs.ReadContent(
                         path, options.maxContentBytes,

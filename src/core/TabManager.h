@@ -70,6 +70,8 @@ struct TabState {
     uint32_t          scrollTopRow = 0;   // theo hàng, không theo pixel
 
     LoadState         loadState = LoadState::Idle;
+    // Lúc bắt đầu lần liệt kê đang chạy (loadState == Loading): UI hiện "đang tải" / "đang chờ" theo thời gian chờ.
+    std::chrono::steady_clock::time_point loadStartedAt{};
     std::optional<FsError>           lastError;
     std::optional<DirectoryLost>     lost;         // có giá trị khi currentPath không còn truy cập được
     std::optional<PendingNavigation> pendingNav;
@@ -131,6 +133,9 @@ public:
     void GoForward(TabId id, size_t steps = 1);
     void GoUp(TabId id);
     void Refresh(TabId id);
+    // Bỏ lần điều hướng đang chờ (ổ mạng chậm...): tab ở lại thư mục hiện tại, kết quả đến muộn bị bỏ qua.
+    // false nếu tab không đang tải.
+    bool CancelLoad(TabId id);
 
     void SetSort(TabId id, const SortSpec& sort);
     void SetFilter(TabId id, const FilterSpec& filter);

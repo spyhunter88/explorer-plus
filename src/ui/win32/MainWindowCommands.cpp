@@ -62,7 +62,7 @@ void MainWindow::OpenWithShell(const Path& path) {
     RecordFileUse(path);
     // Mở bằng ứng dụng mặc định trên luồng nền (Shell có thể chậm với file trên mạng).
     HWND owner = hwnd_;
-    runner_->Post([path, owner] {
+    runner_->Post(fs_.IoDomain(path), [path, owner] {
         const std::wstring file = win32::ToShellPath(path);
         const std::wstring dir = path.Parent() ? win32::ToShellPath(*path.Parent()) : std::wstring();
         SHELLEXECUTEINFOW info{};
@@ -264,7 +264,7 @@ void MainWindow::ShowCrumbChildrenMenu(PaneSide side, size_t crumb) {
     crumbMenuOpen_ = request;
     InvalidateRect(hwnd_, nullptr, FALSE);
 
-    runner_->Post([this, dir, current, id, onPath, showHidden, request] {
+    runner_->Post(fs_.IoDomain(dir), [this, dir, current, id, onPath, showHidden, request] {
         std::vector<Utf8> names;
         auto listing = fs_.Enumerate(dir, CancellationToken{});
         if (listing) {
@@ -634,7 +634,7 @@ void MainWindow::LoadTreeChildren(const Path& dir) {
     if (treeLoading_.count(key)) return;
     treeLoading_[key] = true;
     const bool showHidden = showHidden_;
-    runner_->Post([this, dir, key, showHidden] {
+    runner_->Post(fs_.IoDomain(dir), [this, dir, key, showHidden] {
         std::vector<Path> children;
         auto listing = fs_.Enumerate(dir, CancellationToken{});
         if (listing) {
@@ -663,21 +663,96 @@ void MainWindow::RefreshTree() {
 
 void MainWindow::ReloadPlaces() {
     RefreshTree();
-    // Shell và ổ mạng/CD có thể chậm: lấy trên luồng nền.
-    runner_->Post([this] {
+    // Shell và ổ mạng/CD có thể chậm: lấy trên luồng nền. Danh sách ổ và Quick access ở hai vùng riêng, để Shell
+    // chậm (Quick access ghim thư mục trên share chết) không giữ danh sách ổ lại.
+    runner_->Post(kPlacesDomain, [this] {
         // "Truy cập nhanh" = Quick access của Explorer (ghim / bỏ ghim ở đâu cũng thấy ở cả hai);
         // không đọc được thì dùng các thư mục quen thuộc.
         auto places = env_.QuickAccess(30);
         if (places.empty()) places = env_.KnownPlaces();
-        auto drives = env_.Drives();
         auto recent = env_.RecentItems(200);   // lấy dư để còn đủ mục sau khi lọc (ApplyRecentFilter)
-        host_.PostToUI([this, places = std::move(places), drives = std::move(drives),
-                        recent = std::move(recent)]() mutable {
+        host_.PostToUI([this, places = std::move(places), recent = std::move(recent)]() mutable {
             places_ = std::move(places);
-            drives_ = std::move(drives);
             recentAll_ = std::move(recent);
             ApplyRecentFilter();
             UpdateJumpListNow();   // Quick access có thể đã đổi (chỉ dựng lại khi nội dung khác)
+        });
+    });
+    runner_->Post(kDrivesDomain, [this] {
+        auto drives = env_.Drives();         // không chạm ổ mạng
+        auto locations = env_.Locations();   // thư mục đồng bộ cloud / điện thoại, ổ mạng chưa nối lại
+        host_.PostToUI([this, drives = std::move(drives), locations = std::move(locations)]() mutable {
+            // Giữ dung lượng đã biết của ổ mạng tới khi có số mới (thanh dung lượng không nháy mỗi 30 giây).
+            for (DriveInfo& d : drives)
+                for (const DriveInfo& old : drives_)
+                    if (d.spacePending && SamePathCI(old.root.Str(), d.root.Str())) {
+                        d.ready = old.ready;
+                        d.totalBytes = old.totalBytes;
+                        d.freeBytes = old.freeBytes;
+                    }
+            drives_ = std::move(drives);
+            locations_ = std::move(locations);
+            for (const DriveInfo& d : drives_)
+                if (d.spacePending) QueryDriveSpace(d.root);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        });
+    });
+}
+
+void MainWindow::ReconnectAndOpen(const Path& root) {
+    if (root.Str().size() < 2 || root.Str()[1] != ':') return;
+    const wchar_t letter = static_cast<wchar_t>(towupper(static_cast<wchar_t>(root.Str()[0])));
+    if (!reconnecting_.insert(letter).second) return;   // đang nối: bấm lặp không mở thêm hộp thoại
+    HWND owner = hwnd_;
+    // Có thể chờ server (và hộp thoại mật khẩu): chạy trên vùng của chính ổ đó.
+    runner_->Post(fs_.IoDomain(root), [this, owner, letter, root] {
+        const DWORD err = Win32Environment::ReconnectNetworkDrive(owner, letter);
+        host_.PostToUI([this, letter, root, err] {
+            reconnecting_.erase(letter);
+            if (err == NO_ERROR) {
+                ReloadPlaces();
+                NavigateActive(root);
+            } else if (err != ERROR_CANCELLED) {
+                ShowError(L"Couldn't reconnect " + std::wstring(1, letter) + L":", ErrorText(win32::MakeError(err, root)));
+            }
+        });
+    });
+}
+
+bool MainWindow::SlowLoading(const TabState& tab) const {
+    return tab.loadState == LoadState::Loading &&
+           std::chrono::steady_clock::now() - tab.loadStartedAt >= std::chrono::milliseconds(kLoadingSlowMs);
+}
+
+void MainWindow::UpdateLoadingTimer() {
+    bool loading = false;
+    if (tabs_)
+        for (int s = 0; s < 2 && !loading; ++s)
+            for (const TabState& t : tabs_->State().Pane(static_cast<PaneSide>(s)).tabs)
+                if (t.loadState == LoadState::Loading) loading = true;
+    if (loading == loadingTimer_) return;
+    loadingTimer_ = loading;
+    if (loading) SetTimer(hwnd_, kLoadingTimer, 80, nullptr);   // thanh chạy ~12 khung/giây
+    else KillTimer(hwnd_, kLoadingTimer);
+}
+
+// Dung lượng ổ mạng: hỏi trên vùng của chính ổ đó (server chết chỉ giữ việc này lại). Mỗi ổ tối đa một câu hỏi
+// đang chờ, nên hẹn giờ 30 giây không dồn việc khi server không trả lời.
+void MainWindow::QueryDriveSpace(const Path& root) {
+    const Utf8 key = fs_.PathKey(root);
+    if (!driveSpaceInFlight_.insert(key).second) return;
+    runner_->Post(fs_.IoDomain(root), [this, root, key] {
+        uint64_t total = 0, free = 0;
+        const bool ok = env_.DriveSpace(root, total, free);
+        host_.PostToUI([this, root, key, ok, total, free] {
+            driveSpaceInFlight_.erase(key);
+            for (DriveInfo& d : drives_) {
+                if (!SamePathCI(d.root.Str(), root.Str())) continue;
+                d.ready = ok;
+                d.totalBytes = ok ? total : 0;
+                d.freeBytes = ok ? free : 0;
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
         });
     });
 }

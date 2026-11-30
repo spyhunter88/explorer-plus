@@ -494,7 +494,16 @@ void SearchWindow::StartSearch() {
     if (win32::IsThisPc(root)) {
         if (callbacks_.thisPcRoots) options.roots = callbacks_.thisPcRoots();
     } else {
-        const DWORD attrs = GetFileAttributesW(win32::ToNativePath(root).c_str());
+        // Kiểm tra nhanh thư mục có tồn tại — chỉ với ổ cục bộ. Share / ổ mạng chết làm lời gọi này treo cửa sổ hàng
+        // chục giây; với chúng, lỗi (nếu có) hiện trong kết quả khi luồng tìm kiếm nền liệt kê thư mục gốc.
+        const Utf8& s = root.Str();
+        bool remote = s.rfind("//", 0) == 0;
+        if (!remote && s.size() >= 2 && s[1] == ':') {
+            const wchar_t drive[] = {static_cast<wchar_t>(s[0]), L':', L'\\', 0};
+            const UINT type = GetDriveTypeW(drive);
+            remote = type == DRIVE_REMOTE || type == DRIVE_NO_ROOT_DIR;
+        }
+        const DWORD attrs = remote ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesW(win32::ToNativePath(root).c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             MessageBoxW(hwnd_, (L"Couldn't find the folder \"" + rootText + L"\".").c_str(), L"Search",
                         MB_ICONWARNING);

@@ -385,3 +385,91 @@ TEST(Win32Fs_FileSearch) {
     CHECK(hits.size() == 1);
     CHECK(!hits.empty() && hits[0].path.FileName() == "big.log" && hits[0].line == 1);
 }
+
+// ----- Đích chậm (mạng / cloud): copy qua file tạm, nhật ký, dọn file sót -----
+
+TEST(Win32Fs_StagedCopyLeavesNoTempFile) {
+    TempDir t;
+    t.WriteFile("src.bin", 70000);
+    t.MakeDir("out");
+    t.WriteFile("out/exists.bin", 3);
+    Win32FileSystem fs;
+    fs.SetStageAllCopies(true);
+    fs.SetStagingJournalDir(t / "journal");
+    RecordingSink sink;
+    auto r = fs.Copy(t / "src.bin", t / "out/copy.bin", CopyOptions{}, sink, CancellationToken{});
+    REQUIRE(r.HasValue());
+    CHECK(t.Exists("out/copy.bin"));
+    CHECK(!t.Exists("out/copy.bin.eptmp"));
+    auto st = fs.Stat(t / "out/copy.bin");
+    REQUIRE(st.HasValue());
+    CHECK(st->size == 70000);
+
+    // Không ghi đè: đích có sẵn → AlreadyExists, không có file tạm.
+    auto exists = fs.Copy(t / "src.bin", t / "out/exists.bin", CopyOptions{}, sink, CancellationToken{});
+    REQUIRE(!exists);
+    CHECK(exists.Error().code == FsErrorCode::AlreadyExists);
+    CHECK(fs.Stat(t / "out/exists.bin")->size == 3);
+    CHECK(!t.Exists("out/exists.bin.eptmp"));
+
+    // Ghi đè: thay nội dung qua file tạm.
+    CopyOptions overwrite;
+    overwrite.overwrite = true;
+    REQUIRE(fs.Copy(t / "src.bin", t / "out/exists.bin", overwrite, sink, CancellationToken{}).HasValue());
+    CHECK(fs.Stat(t / "out/exists.bin")->size == 70000);
+    CHECK(!t.Exists("out/exists.bin.eptmp"));
+
+    // Huỷ ngay ở lần báo tiến độ đầu: không còn file đích lẫn file tạm.
+    CancellationSource cancel;
+    RecordingSink cancelling(&cancel);
+    auto cancelled = fs.Copy(t / "src.bin", t / "out/cancelled.bin", CopyOptions{}, cancelling, cancel.Token());
+    REQUIRE(!cancelled);
+    CHECK(cancelled.Error().code == FsErrorCode::Cancelled);
+    CHECK(!t.Exists("out/cancelled.bin"));
+    CHECK(!t.Exists("out/cancelled.bin.eptmp"));
+
+    // Nhật ký của chính tiến trình này: mọi file tạm đều đã đóng ('+' có '-' tương ứng) → không có gì để dọn.
+    CHECK(fs.CleanupStaging() == 0);
+}
+
+TEST(Win32Fs_CleanupStagingOnlyRemovesTempFilesOfDeadProcesses) {
+    TempDir t;
+    t.MakeDir("journal");
+    t.MakeDir("share");
+    t.WriteFile("share/video.mp4.eptmp", 10);     // copy dở của tiến trình đã chết
+    t.WriteFile("share/done.txt.eptmp", 10);      // đã đóng trong nhật ký ('-'): không đụng tới
+    t.WriteFile("share/real.txt", 10);            // không phải file tạm: không bao giờ xoá
+    t.WriteFile("share/alive.bin.eptmp", 10);     // của tiến trình đang chạy (chính test này)
+    auto native = [&](const char* rel) { return win32::Narrow(win32::ToNativePath(t / rel)); };
+    const std::string dead = "+" + native("share/video.mp4.eptmp") + "\n" + "+" + native("share/done.txt.eptmp") + "\n" +
+                             "-" + native("share/done.txt.eptmp") + "\n" + "+" + native("share/real.txt") + "\n" + "+" +
+                             native("share/gone.bin.eptmp") + "\n";
+    REQUIRE(win32::WriteFileAtomic(t / "journal/4294967290.txt", dead));   // pid không tồn tại
+    const std::string mine = "+" + native("share/alive.bin.eptmp") + "\n";
+    REQUIRE(win32::WriteFileAtomic(t / ("journal/" + std::to_string(GetCurrentProcessId()) + ".txt"), mine));
+
+    Win32FileSystem fs;
+    fs.SetStagingJournalDir(t / "journal");
+    CHECK(fs.CleanupStaging() == 1);
+    CHECK(!t.Exists("share/video.mp4.eptmp"));
+    CHECK(t.Exists("share/done.txt.eptmp"));
+    CHECK(t.Exists("share/real.txt"));
+    CHECK(t.Exists("share/alive.bin.eptmp"));
+    CHECK(!t.Exists("journal/4294967290.txt"));   // đã dọn hết → bỏ nhật ký
+    CHECK(t.Exists("journal/" + std::to_string(GetCurrentProcessId()) + ".txt"));
+}
+
+TEST(Win32Fs_IoDomainSeparatesSyncRoots) {
+    TempDir t;
+    Win32FileSystem fs;
+    const Utf8 local = fs.IoDomain(t / "a/b");
+    CHECK(local.size() == 3 && local[1] == ':' && local[2] == '/');   // "C:/"
+    CHECK(fs.IoDomain(Path("//server/share/dir")) == fs.PathKey(Path("//server/share/")));
+    // Máy có thư mục đồng bộ (OneDrive, Phone Link...): mỗi thư mục là một vùng riêng, khác vùng của ổ chứa nó.
+    for (const win32::SyncRoot& r : win32::ReadSyncRoots()) {
+        const Utf8 d = fs.IoDomain(r.path.Join("x"));
+        CHECK(d.rfind("cloud:", 0) == 0);
+        CHECK(d == fs.IoDomain(r.path));
+        CHECK(d != fs.IoDomain(Path(r.path.Str().substr(0, 3))));
+    }
+}

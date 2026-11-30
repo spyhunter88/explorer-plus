@@ -2,6 +2,7 @@
 
 #include "win32/Win32Util.h"
 
+#include "model/FileEntry.h"
 #include "TestHarness.h"
 
 using namespace win32;
@@ -90,4 +91,18 @@ TEST(Win32Util_SearchKey) {
     CHECK(SearchKey(std::wstring_view(L"\u1100\u1161")) == SearchKey(std::string_view("가")));
     // Cyrillic, Hy Lạp: chữ thường.
     CHECK(SearchKey(std::string_view("ДОКУМЕНТ")) == "документ");
+}
+TEST(Win32Util_PlaceholderFilesAreOffline) {
+    constexpr DWORD kCloudTag = 0x9000601A;   // IO_REPARSE_TAG_CLOUD_6
+    const uint16_t file = win32::FlagsFromAttributes(
+        FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, kCloudTag);
+    CHECK((file & EntryFlag_Offline) != 0);
+    CHECK((file & EntryFlag_Symlink) == 0);   // reparse point cloud không phải liên kết
+    CHECK((win32::FlagsFromAttributes(FILE_ATTRIBUTE_OFFLINE) & EntryFlag_Offline) != 0);
+    // Thư mục placeholder: liệt kê được, không phải "chưa tải về".
+    const uint16_t dir = win32::FlagsFromAttributes(
+        FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_OPEN, kCloudTag);
+    CHECK((dir & EntryFlag_Offline) == 0);
+    CHECK((dir & EntryFlag_Symlink) == 0);
+    CHECK((win32::FlagsFromAttributes(FILE_ATTRIBUTE_ARCHIVE) & EntryFlag_Offline) == 0);
 }

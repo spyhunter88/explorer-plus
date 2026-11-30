@@ -123,8 +123,13 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
         break;
     case HitKind::Sidebar: {
         const SidebarItem& item = sidebarItems_[hit.index];
+        const bool disconnected =
+            (item.kind == SidebarItem::Kind::Location && !item.location.connected &&
+             item.location.kind == LocationKind::NetworkDrive) ||
+            (item.kind == SidebarItem::Kind::Drive && item.drive.kind == VolumeKind::Network && !item.drive.ready);
         if (item.kind == SidebarItem::Kind::Recent) OpenRecent(item);
         else if (item.kind == SidebarItem::Kind::Workspace) OpenWorkspace(item.workspaceId, false);
+        else if (disconnected) ReconnectAndOpen(item.path);   // ổ mạng có dấu X đỏ: nối lại như Explorer
         else NavigateActive(item.path);
         break;
     }
@@ -248,11 +253,18 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
         break;
     }
     case HitKind::BannerParent:
-        if (paneTab) tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::GoToParent);
+        if (!paneTab) break;
+        if (paneTab->lost) {
+            tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::GoToParent);
+        } else if (paneTab->loadState == LoadState::Error && paneTab->lastError) {
+            const Path retry = paneTab->lastError->path;   // "Try again" (ổ mạng vừa nối lại, điện thoại vừa bật Wi-Fi...)
+            tabs_->Navigate(paneTab->id, retry);
+        }
         break;
     case HitKind::BannerClose:
         if (paneTab) {
-            if (paneTab->lost) tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::CloseTab);
+            if (SlowLoading(*paneTab)) tabs_->CancelLoad(paneTab->id);   // "Cancel": ở lại thư mục hiện tại
+            else if (paneTab->lost) tabs_->ResolveLostDirectory(paneTab->id, LostDirectoryAction::CloseTab);
             else dismissedError_[paneTab->id] = paneTab->pendingGeneration;
         }
         break;
@@ -673,7 +685,13 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
         if (ctrl) NextTab(shift ? -1 : 1);
         else if (dualPane_) ActivatePane(Other(ActiveSide()));
         return true;
-    case VK_ESCAPE: typeAhead_.clear(); ClearCutMarks(); ClearSelection(); return true;
+    case VK_ESCAPE:
+        // Đang chờ ổ chậm: Esc huỷ lần mở đó (giống nút Cancel), ở lại thư mục hiện tại.
+        if (tab && tab->loadState == LoadState::Loading &&
+            std::chrono::steady_clock::now() - tab->loadStartedAt >= std::chrono::milliseconds(mainwindow::kLoadingShowMs) &&
+            tabs_->CancelLoad(tab->id))
+            return true;
+        typeAhead_.clear(); ClearCutMarks(); ClearSelection(); return true;
     case VK_F2: BeginRename(); return true;
     case VK_F3: ShowSearch(); return true;
     case VK_F4: BeginEditPath(ActiveSide()); return true;

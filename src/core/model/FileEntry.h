@@ -22,6 +22,9 @@ enum EntryFlags : uint16_t {
     EntryFlag_Symlink   = 1 << 3,
     EntryFlag_ReadOnly  = 1 << 4,
     EntryFlag_Package   = 1 << 5,   // macOS bundle (.app...) — hiển thị như file
+    // File placeholder của cloud / điện thoại (OneDrive, Phone Link...): nội dung chưa có trên máy, đọc nội dung
+    // sẽ tải cả file về. Thumbnail, xem trước, tìm theo nội dung không được tự đọc những file này.
+    EntryFlag_Offline   = 1 << 6,
 };
 
 struct FileEntry {

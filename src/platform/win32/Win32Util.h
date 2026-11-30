@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "model/FsError.h"
 #include "model/Path.h"
@@ -61,6 +62,22 @@ int64_t FileTimeToUnix100ns(const FILETIME& ft) noexcept;
 // được gắn cho liên kết tên (symlink, junction — IsReparseTagNameSurrogate); reparse point khác (file đám mây,
 // dedup...) là file/thư mục bình thường. Không biết tag (0) → coi là liên kết (an toàn: không đi vào trong).
 uint16_t FlagsFromAttributes(DWORD attributes, DWORD reparseTag = 0) noexcept;
+
+// Thư mục đồng bộ cloud (Cloud Files API) của người dùng hiện tại: OneDrive, Google Drive (chế độ Mirror), Dropbox,
+// ownCloud, điện thoại nối qua Phone Link ("CrossDevice")... Đọc registry
+// (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\*\UserSyncRoots): không chạm ổ đĩa,
+// không gọi provider. Không kiểm tra thư mục còn tồn tại.
+struct SyncRoot {
+    Path path;
+    Utf8 displayName;   // "Hoài Linh's S25 Ultra", "OneDrive - Personal"...
+    Utf8 providerId;    // phần đầu tên khoá: "CrossDevice", "OneDrive", "ownCloud"...
+};
+std::vector<SyncRoot> ReadSyncRoots();
+// Khoá (PathKeyOf) của thư mục đồng bộ chứa `pathKey` (một PathKeyOf), "" nếu không thuộc thư mục nào. Bảng đọc
+// từ ReadSyncRoots, giữ trong bộ nhớ và đọc lại sau mỗi 30 giây; an toàn đa luồng, gọi được trên UI thread.
+Utf8 SyncRootKeyOf(std::string_view pathKey);
+// Vùng I/O (IFileSystem::IoDomain) của thư mục đồng bộ: "cloud:" + khoá.
+inline constexpr std::string_view kCloudDomainPrefix = "cloud:";
 
 // Tag reparse point của đường dẫn native (không theo liên kết). nullopt: không đọc được.
 // Mục không phải reparse point trả 0.

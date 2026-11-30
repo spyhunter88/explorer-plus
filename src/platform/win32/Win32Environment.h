@@ -21,8 +21,15 @@ public:
     // Home, Desktop, Downloads, Documents, Pictures, Music, Videos — tên theo ngôn ngữ Windows.
     // Cần COM (gọi trên luồng STA).
     std::vector<KnownPlace> KnownPlaces() const override;
-    // Các ổ có ký tự (A:–Z:). Không hiện hộp thoại lỗi "ổ chưa sẵn sàng".
+    // Các ổ có ký tự (A:–Z:). Không hiện hộp thoại lỗi "ổ chưa sẵn sàng". Không chạm ổ mạng: tên lấy từ bảng kết nối
+    // (WNetGetConnection), dung lượng để DriveSpace (spacePending).
     std::vector<DriveInfo> Drives() const override;
+    // Sync root của người dùng (còn tồn tại), ổ mạng đã nhớ mà chưa gắn, network location trỏ tới share. Cần COM.
+    std::vector<LocationInfo> Locations() const override;
+    bool DriveSpace(const Path& root, uint64_t& totalBytes, uint64_t& freeBytes) const override;
+    // Nối lại ổ mạng đã nhớ ("Z:") như Explorer: hỏi mật khẩu nếu cần (owner: cửa sổ cha của hộp thoại).
+    // Chặn tới khi xong. Trả mã lỗi Win32 (NO_ERROR: đã nối).
+    static unsigned long ReconnectNetworkDrive(void* owner, wchar_t letter);
     // Đọc các shortcut trong %APPDATA%\Microsoft\Windows\Recent (cùng nguồn với "Gần đây" của Explorer).
     std::vector<KnownPlace> RecentItems(size_t maxCount) const override;
     // Các thư mục trong "Quick access" của Explorer (đã ghim + hay dùng), đúng thứ tự Explorer hiện.

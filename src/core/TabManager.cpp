@@ -212,6 +212,20 @@ void TabManager::Refresh(TabId id) {
     StartLoad(*tab, tab->currentPath, NavKind::Refresh);
 }
 
+bool TabManager::CancelLoad(TabId id) {
+    TabState* tab = Find(id);
+    if (!tab || tab->loadState != LoadState::Loading) return false;
+    tab->loadCancel.Cancel();
+    tab->loadCancel = CancellationSource{};
+    // Lời gọi OS đang kẹt không huỷ được và có thể vẫn trả về THÀNH CÔNG sau này: đổi generation để bỏ qua nó.
+    tab->pendingGeneration = nextGeneration_++;
+    tab->pendingNav.reset();
+    tab->pendingFocusName.reset();
+    tab->loadState = LoadState::Idle;
+    host_.RequestRender();
+    return true;
+}
+
 void TabManager::StartLoad(TabState& tab, const Path& path, NavKind kind) {
     // Thư mục khác: lấy kiểu sắp xếp riêng của nó, để lần vẽ đầu đã đúng thứ tự (không nháy).
     if (options_.sortForFolder && !path.Empty() && !(path == tab.currentPath)) tab.sort = options_.sortForFolder(path);
@@ -224,6 +238,7 @@ void TabManager::StartLoad(TabState& tab, const Path& path, NavKind kind) {
     tab.pendingGeneration = generation;
     tab.pendingNav = PendingNavigation{path, kind};
     tab.loadState = LoadState::Loading;
+    tab.loadStartedAt = std::chrono::steady_clock::now();
     tab.lastError.reset();
 
     vfs_.Load(path, generation, tab.sort, tab.filter, tab.loadCancel.Token(), ViewCallbackFor(tab.id));

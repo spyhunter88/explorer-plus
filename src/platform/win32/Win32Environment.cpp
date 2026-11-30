@@ -3,6 +3,7 @@
 #include "win32/Win32Util.h"
 
 #include <knownfolders.h>
+#include <winnetwk.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -58,6 +59,24 @@ bool IsUsbVolume(wchar_t letter) {
         bytes < offsetof(STORAGE_DEVICE_DESCRIPTOR, BusType) + sizeof(descriptor.BusType))
         return false;
     return descriptor.BusType == BusTypeUsb;
+}
+
+// "\\server\share" của ổ mạng `letter` (cả khi đã nhớ mà chưa nối). Rỗng nếu không phải ổ mạng.
+std::wstring RemoteNameOf(wchar_t letter) {
+    const wchar_t local[3] = {letter, L':', L'\0'};
+    wchar_t remote[MAX_PATH * 2] = {};
+    DWORD size = ARRAYSIZE(remote);
+    const DWORD r = WNetGetConnectionW(local, remote, &size);
+    return r == NO_ERROR || r == ERROR_CONNECTION_UNAVAIL ? std::wstring(remote) : std::wstring();
+}
+
+// "share (\\server) (Z:)" — cách Explorer đặt tên ổ mạng.
+Utf8 NetworkDriveLabel(wchar_t letter) {
+    const std::wstring remote = RemoteNameOf(letter);
+    const std::wstring drive = std::wstring(1, letter) + L":";
+    const size_t slash = remote.find_last_of(L'\\');
+    if (remote.size() < 3 || slash == std::wstring::npos || slash < 2) return win32::Narrow(L"Network Drive (" + drive + L")");
+    return win32::Narrow(remote.substr(slash + 1) + L" (" + remote.substr(0, slash) + L") (" + drive + L")");
 }
 
 } // namespace
@@ -264,6 +283,16 @@ std::vector<DriveInfo> Win32Environment::Drives() const {
         if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE) && towupper(root[0]) != systemLetter)
             d.usb = IsUsbVolume(root[0]);
 
+        if (type == DRIVE_REMOTE) {
+            // Không gọi GetDiskFreeSpaceEx / SHGetFileInfo: server chết làm chúng chặn hàng chục giây, giữ cả danh
+            // sách ổ lại. Tên theo kiểu Explorer, lấy từ bảng kết nối của redirector (không đi qua mạng).
+            d.ready = true;
+            d.spacePending = true;
+            d.displayName = NetworkDriveLabel(root[0]);
+            out.push_back(std::move(d));
+            continue;
+        }
+
         ULARGE_INTEGER freeForUser{}, total{};
         d.ready = GetDiskFreeSpaceExW(root, &freeForUser, &total, nullptr) != FALSE;
         if (d.ready) {
@@ -280,4 +309,128 @@ std::vector<DriveInfo> Win32Environment::Drives() const {
     }
     SetThreadErrorMode(oldMode, nullptr);
     return out;
+}
+
+std::vector<LocationInfo> Win32Environment::Locations() const {
+    win32::ComScope com;
+    DWORD oldMode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
+    std::vector<LocationInfo> out;
+
+    // 1. Thư mục đồng bộ cloud / điện thoại. Chúng nằm trên ổ cục bộ: kiểm tra tồn tại không chạm mạng.
+    std::vector<win32::SyncRoot> roots = win32::ReadSyncRoots();
+    for (const win32::SyncRoot& r : roots) {
+        const DWORD a = GetFileAttributesW(win32::ToNativePath(r.path).c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        LocationInfo l;
+        l.kind = LocationKind::Cloud;
+        l.path = r.path;
+        l.provider = r.providerId;
+        l.displayName = r.displayName;
+        // Hai thư mục cùng tên hiển thị (ownCloud: "Personal" và "Shares"): thêm tên thư mục để phân biệt.
+        const auto same = std::count_if(roots.begin(), roots.end(),
+                                        [&](const win32::SyncRoot& o) { return o.displayName == r.displayName; });
+        if (same > 1) l.displayName += " - " + Utf8(r.path.FileName());
+        out.push_back(std::move(l));
+    }
+
+    // 2. Ổ mạng đã nhớ (net use /persistent) mà chưa gắn lại trong phiên này.
+    const DWORD mounted = GetLogicalDrives();
+    HANDLE e = nullptr;
+    if (WNetOpenEnumW(RESOURCE_REMEMBERED, RESOURCETYPE_DISK, 0, nullptr, &e) == NO_ERROR) {
+        std::vector<BYTE> buffer(16 * 1024);
+        for (;;) {
+            DWORD count = static_cast<DWORD>(-1), size = static_cast<DWORD>(buffer.size());
+            const DWORD r = WNetEnumResourceW(e, &count, buffer.data(), &size);
+            if (r == ERROR_MORE_DATA) {
+                buffer.resize(size);
+                continue;
+            }
+            if (r != NO_ERROR) break;
+            const auto* items = reinterpret_cast<const NETRESOURCEW*>(buffer.data());
+            for (DWORD i = 0; i < count; ++i) {
+                const wchar_t* local = items[i].lpLocalName;
+                if (!local || !items[i].lpRemoteName || !iswalpha(local[0]) || local[1] != L':') continue;
+                const wchar_t letter = static_cast<wchar_t>(towupper(local[0]));
+                if (mounted & (1u << (letter - L'A'))) continue;   // đã gắn: nằm trong Drives()
+                LocationInfo l;
+                l.kind = LocationKind::NetworkDrive;
+                l.path = win32::FromNativePath(std::wstring(1, letter) + L":\\");
+                l.remote = win32::Narrow(items[i].lpRemoteName);
+                l.connected = false;
+                const std::wstring remote = items[i].lpRemoteName;
+                const size_t slash = remote.find_last_of(L'\\');
+                l.displayName = slash != std::wstring::npos && slash >= 2
+                                    ? win32::Narrow(remote.substr(slash + 1) + L" (" + remote.substr(0, slash) + L") (" +
+                                                    std::wstring(1, letter) + L":)")
+                                    : win32::Narrow(remote);
+                out.push_back(std::move(l));
+            }
+        }
+        WNetCloseEnum(e);
+    }
+
+    // 3. "Add a network location": mỗi mục là một thư mục chứa target.lnk. Chỉ lấy loại có đường dẫn (share UNC,
+    //    WebDAV qua \\server@SSL\...); FTP chỉ có trong Shell nên bỏ qua.
+    const Path shortcuts = KnownFolder(FOLDERID_NetHood);
+    if (!shortcuts.Empty()) {
+        ComPtr<IShellLinkW> link;
+        ComPtr<IPersistFile> persist;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) &&
+            SUCCEEDED(link.As(&persist))) {
+            const std::wstring dir = win32::ToNativePath(shortcuts);
+            WIN32_FIND_DATAW fd;
+            win32::FindHandle find(FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                                    nullptr, 0));
+            if (find.Get() != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+                    const std::wstring target = dir + L"\\" + fd.cFileName + L"\\target.lnk";
+                    if (FAILED(persist->Load(target.c_str(), STGM_READ))) continue;
+                    wchar_t raw[MAX_PATH * 2] = {};
+                    // Không "resolve" (sẽ chạm mạng): chỉ đọc đường dẫn lưu trong shortcut.
+                    if (FAILED(link->GetPath(raw, ARRAYSIZE(raw), nullptr, SLGP_RAWPATH)) || !raw[0]) continue;
+                    const std::wstring p = raw;
+                    if (p.size() < 3 || !(p.rfind(L"\\\\", 0) == 0 || p[1] == L':')) continue;
+                    LocationInfo l;
+                    l.kind = LocationKind::NetworkShortcut;
+                    l.path = win32::FromNativePath(p);
+                    l.displayName = win32::Narrow(fd.cFileName);
+                    l.remote = win32::Narrow(p);
+                    out.push_back(std::move(l));
+                } while (FindNextFileW(find.Get(), &fd));
+            }
+        }
+    }
+    SetThreadErrorMode(oldMode, nullptr);
+    return out;
+}
+
+bool Win32Environment::DriveSpace(const Path& root, uint64_t& totalBytes, uint64_t& freeBytes) const {
+    DWORD oldMode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
+    ULARGE_INTEGER freeForUser{}, total{};
+    const bool ok = GetDiskFreeSpaceExW(win32::ToShellPath(root).c_str(), &freeForUser, &total, nullptr) != FALSE;
+    SetThreadErrorMode(oldMode, nullptr);
+    if (!ok) return false;
+    totalBytes = total.QuadPart;
+    freeBytes = freeForUser.QuadPart;
+    return true;
+}
+
+unsigned long Win32Environment::ReconnectNetworkDrive(void* owner, wchar_t letter) {
+    const wchar_t local[3] = {static_cast<wchar_t>(towupper(letter)), L':', L'\0'};
+    // Đúng cách Explorer làm khi bấm vào ổ có dấu X đỏ: dùng kết nối đã nhớ, hỏi mật khẩu nếu cần. Hàm này có trong
+    // mpr.dll nhưng không có trong thư viện import của SDK.
+    using RestoreFn = DWORD(WINAPI*)(HWND, LPCWSTR, BOOL);
+    if (HMODULE mpr = GetModuleHandleW(L"mpr.dll") ? GetModuleHandleW(L"mpr.dll") : LoadLibraryW(L"mpr.dll"))
+        if (auto restore = reinterpret_cast<RestoreFn>(GetProcAddress(mpr, "WNetRestoreSingleConnectionW")))
+            return restore(static_cast<HWND>(owner), local, TRUE);
+    std::wstring remote = RemoteNameOf(local[0]);
+    if (remote.empty()) return ERROR_BAD_DEVICE;
+    NETRESOURCEW nr{};
+    nr.dwType = RESOURCETYPE_DISK;
+    nr.lpLocalName = const_cast<LPWSTR>(local);
+    nr.lpRemoteName = remote.data();
+    return WNetAddConnection3W(static_cast<HWND>(owner), &nr, nullptr, nullptr, CONNECT_INTERACTIVE);
 }

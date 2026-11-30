@@ -51,7 +51,10 @@ bool IsRemote(const Path& p, std::map<wchar_t, bool>& driveCache) {
         auto it = driveCache.find(letter);
         if (it == driveCache.end()) {
             const wchar_t root[] = {letter, L':', L'\\', 0};
-            it = driveCache.emplace(letter, GetDriveTypeW(root) == DRIVE_REMOTE).first;
+            // Ổ không gắn (DRIVE_NO_ROOT_DIR): có thể là ổ mạng đã nhớ — chạm vào là Windows thử nối lại, chặn lâu.
+            const UINT type = GetDriveTypeW(root);
+            it = driveCache.emplace(letter, type == DRIVE_REMOTE || type == DRIVE_NO_ROOT_DIR || type == DRIVE_UNKNOWN)
+                     .first;
         }
         return it->second;
     }

@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -224,12 +225,15 @@ private:
         // Header: tiêu đề mục lớn. Hint: dòng chữ mờ, không bấm được.
         // ThisPc / Drive / TreeFolder: các nút của cây This PC (mục kSectionComputer).
         // Workspace: một workspace (path rỗng, xem workspaceId).
-        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, TreeFolder, Hint, Workspace };
+        // Location: thư mục đồng bộ cloud / điện thoại, ổ mạng chưa nối lại, network location (cây This PC, cùng
+        // cấp với ổ đĩa).
+        enum class Kind { Header, Place, Pinned, Recent, ThisPc, Drive, TreeFolder, Hint, Workspace, Location };
         Kind         kind;
         int          section;
         std::wstring label;
         Path         path;
         DriveInfo    drive;            // chỉ dùng khi kind == Drive
+        LocationInfo location;         // chỉ dùng khi kind == Location
         bool         directory = true; // Recent: false nếu là file
         int          depth = 0;          // cây This PC: 0 = This PC, 1 = ổ đĩa, 2+ = thư mục
         bool         expandable = false; // có (hoặc có thể có) thư mục con → vẽ nút ›
@@ -528,6 +532,12 @@ private:
     void PinFolder(const Path& path);
     void UnpinFolder(const Path& path);
     void ReloadPlaces();
+    void QueryDriveSpace(const Path& root);
+    // Ổ mạng đã nhớ / mất kết nối ("Z:/"): nối lại như Explorer (hỏi mật khẩu nếu cần) rồi mở trong panel đang dùng.
+    void ReconnectAndOpen(const Path& root);
+    // Có tab đang tải: bật kLoadingTimer để chỉ báo đang tải / đang chờ cập nhật theo thời gian.
+    void UpdateLoadingTimer();
+    bool SlowLoading(const TabState& tab) const;   // đang tải quá kLoadingSlowMs
     void LoadPreviewText(const Path& path);
     void LoadPreviewSvg(const Path& path);
     // Văn bản xem trước: chọn bằng chuột, Ctrl+C / Ctrl+A, cuộn bằng con lăn.
@@ -731,6 +741,10 @@ private:
     std::map<Utf8, bool>              treeLoading_;    // TreeKey đang được nạp
     mutable std::map<std::wstring, std::wstring> typeNames_;   // đuôi file → tên loại của Shell
     std::vector<DriveInfo>  drives_;
+    std::vector<LocationInfo> locations_;      // thư mục đồng bộ cloud / điện thoại, ổ mạng chưa nối lại (cây This PC)
+    std::set<Utf8>          driveSpaceInFlight_;   // PathKey của ổ mạng đang được hỏi dung lượng
+    std::set<wchar_t>       reconnecting_;         // ổ mạng đang nối lại (chặn bấm lặp)
+    bool                    loadingTimer_ = false;   // kLoadingTimer đang chạy
     std::optional<PreviewText> previewText_;
     std::optional<PreviewSvg>  previewSvg_;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> previewLayout_;   // layout của previewText_->text

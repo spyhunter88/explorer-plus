@@ -23,6 +23,17 @@ inline constexpr UINT_PTR kClearJobsTimer = 2;
 inline constexpr UINT_PTR kDrivesTimer = 3;       // cập nhật dung lượng ổ đĩa định kỳ
 inline constexpr UINT_PTR kBackgroundTimer = 4;   // chế độ chạy nền: cập nhật tiến độ, kiểm tra đã xong chưa
 inline constexpr UINT_PTR kMarqueeTimer = 5;      // kéo khung chọn ra ngoài danh sách: tự cuộn
+inline constexpr UINT_PTR kLoadingTimer = 6;      // có tab đang tải: vẽ lại theo nhịp (chỉ báo đang tải / đang chờ)
+
+// Chỉ báo khi tab chờ liệt kê (ổ mạng, điện thoại...): dưới kLoadingShowMs không hiện gì (SSD không nháy);
+// tới kLoadingShowMs: "⋯" trên tab + thanh chạy dưới ô địa chỉ; tới kLoadingSlowMs: dòng báo "Đang chờ…" có nút Huỷ.
+inline constexpr ULONGLONG kLoadingShowMs = 250;
+inline constexpr ULONGLONG kLoadingSlowMs = 2000;
+
+// Vùng của BackgroundRunner cho việc không gắn với một đường dẫn (xem BackgroundRunner.h).
+inline const std::string kPlacesDomain = "shell:places";    // Quick access, Recent (Shell có thể chạm share chết)
+inline const std::string kDrivesDomain = "shell:drives";    // danh sách ổ, thư mục đồng bộ, ổ mạng đã nhớ
+inline const std::string kCleanupDomain = "cleanup";        // dọn file tạm copy dở (có thể chạm share chết)
 inline constexpr UINT kShellOpDoneMessage = WM_APP + 20;      // ShellFileOperations báo xong một thao tác
 inline constexpr UINT kBackgroundDoneMessage = WM_APP + 21;   // chạy nền xong hết → huỷ cửa sổ, thoát
 
@@ -56,9 +67,10 @@ inline std::wstring MenuText(std::wstring s) {
     return s;
 }
 
-inline void OpenInExplorer(BackgroundRunner& runner, const Path& path, bool select) {
+// domain: IFileSystem::IoDomain(path) — Shell chạm tới thư mục; share chết chỉ giữ lại việc của vùng đó.
+inline void OpenInExplorer(BackgroundRunner& runner, const std::string& domain, const Path& path, bool select) {
     const std::wstring shellPath = win32::ToShellPath(path);
-    runner.Post([shellPath, select] {
+    runner.Post(domain, [shellPath, select] {
         if (select) {
             const std::wstring args = L"/select,\"" + shellPath + L"\"";
             ShellExecuteW(nullptr, nullptr, L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);

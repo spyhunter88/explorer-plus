@@ -1,6 +1,7 @@
 #include "win32/Win32IconProvider.h"
 
 #include "win32/Win32Util.h"
+#include "model/FileEntry.h"
 
 #include <commctrl.h>
 #include <commoncontrols.h>
@@ -204,7 +205,13 @@ Result<Bitmap> Win32IconProvider::GetThumbnail(const Path& path, uint32_t sizePx
 
     HBITMAP hbm = nullptr;
     const SIZE size{static_cast<LONG>(sizePx), static_cast<LONG>(sizePx)};
-    hr = factory->GetImage(size, SIIGBF_THUMBNAILONLY, &hbm);
+    // File placeholder (cloud, điện thoại qua Phone Link): trình trích thumbnail phải đọc file → tải cả file về.
+    // Chỉ lấy thumbnail đã có trong cache của Windows (provider thường đã đặt sẵn).
+    SIIGBF flags = SIIGBF_THUMBNAILONLY;
+    const DWORD attributes = GetFileAttributesW(ToNativePath(path).c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES && (FlagsFromAttributes(attributes, 1) & EntryFlag_Offline))
+        flags |= SIIGBF_INCACHEONLY;
+    hr = factory->GetImage(size, flags, &hbm);
     if (FAILED(hr) || !hbm) return NotSupported(path, "No thumbnail");
     if (cancel.IsCancelled()) {
         DeleteObject(hbm);

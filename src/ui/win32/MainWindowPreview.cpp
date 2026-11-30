@@ -104,7 +104,7 @@ void ReadTextPreview(const Path& path, std::wstring& text, bool& binary, bool& t
 void MainWindow::LoadPreviewText(const Path& path) {
     previewText_ = PreviewText{path};
     ResetPreviewTextView();
-    runner_->Post([this, path] {
+    runner_->Post(fs_.IoDomain(path), [this, path] {
         std::wstring text;
         bool binary = false, truncated = false;
         uint64_t size = 0;
@@ -124,7 +124,7 @@ void MainWindow::LoadPreviewText(const Path& path) {
 
 void MainWindow::LoadPreviewSvg(const Path& path) {
     previewSvg_ = PreviewSvg{path};
-    runner_->Post([this, path] {
+    runner_->Post(fs_.IoDomain(path), [this, path] {
         std::string bytes;
         win32::UniqueHandle file(CreateFileW(win32::ToNativePath(path).c_str(), GENERIC_READ,
                                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

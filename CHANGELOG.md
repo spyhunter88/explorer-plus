@@ -5,6 +5,18 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.0] — 2026-11-30
+
+### Thêm
+- Cây **This PC** của sidebar hiện thêm thư mục đồng bộ cloud và điện thoại (Phone Link / CrossDevice, OneDrive, Google Drive chế độ Mirror, Dropbox, ownCloud…), ổ mạng đã nhớ nhưng chưa nối lại và *network location* trỏ tới share. Bấm vào ổ mạng có dấu X đỏ thì app nối lại như Explorer (hỏi mật khẩu nếu cần) rồi mở ổ đó.
+- Tab chờ ổ chậm: sau 250 ms mới hiện "⋯" và thanh chạy (SSD không bị nháy); sau 2 giây hiện dòng "Waiting for … to respond" kèm nút **Cancel** (hoặc Esc). Mở thư mục thất bại thì dòng báo lỗi có thêm nút **Try again**.
+
+### Thay đổi
+- I/O nền xếp hàng theo **vùng I/O** (`IFileSystem::IoDomain`): mỗi ổ, mỗi share, mỗi thư mục đồng bộ cloud là một vùng riêng. Liệt kê thư mục, icon / thumbnail, xem trước, mở file, cây sidebar đều theo vùng, nên điện thoại chậm hay share chết chỉ làm chậm chính nó. Pool I/O của `VirtualFS` tạo thêm luồng khi luồng cũ kẹt trong lời gọi OS (trần 32 luồng). Việc đã huỷ không còn phải xếp hàng sau việc đang kẹt. Vùng có mọi chỗ bị kẹt quá 15 giây chuyển sang *Unresponsive* và trả lỗi ngay, tới khi các việc kẹt trả về.
+- Copy tới ổ mạng, share hoặc thư mục đồng bộ cloud ghi vào `<tên>.eptmp` rồi mới đổi tên. File tạm được ghi vào nhật ký `staging/<pid>.txt` trong thư mục dữ liệu; lần mở app sau dọn file tạm của những tiến trình đã kết thúc.
+- File placeholder của cloud / điện thoại (`EntryFlag_Offline`): thumbnail chỉ lấy từ cache, panel xem trước và tìm theo nội dung không đọc nội dung (đọc sẽ tải cả file về).
+- Danh sách ổ không còn chạm ổ mạng. Dung lượng ổ mạng được hỏi riêng trên vùng của ổ đó. Hộp thoại trùng tên và cửa sổ Tìm kiếm không còn đọc share trên UI thread.
+
 ## [0.9.0] — 2026-11-30
 
 ### Thêm

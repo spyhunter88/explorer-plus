@@ -58,13 +58,30 @@ std::vector<uint32_t> BuildOrder(const DirectorySnapshot& snapshot, const SortSp
                                  const FilterSpec& filter);
 
 struct VirtualFSOptions {
-    // I/O xếp hàng theo gốc đường dẫn (ổ đĩa / share): mỗi gốc tối đa perRootConcurrency việc cùng lúc,
-    // nên ổ mạng chết không chặn điều hướng ở ổ khác. Sắp xếp (BuildView) chạy trên luồng riêng.
+    // I/O xếp hàng theo vùng (IFileSystem::IoDomain: ổ đĩa, share, thư mục đồng bộ cloud): mỗi vùng tối đa
+    // perRootConcurrency việc cùng lúc, nên ổ mạng chết không chặn điều hướng ở vùng khác. Sắp xếp (BuildView)
+    // chạy trên luồng riêng.
     size_t perRootConcurrency = 2;
-    size_t maxIoThreads = 8;
+    // Trần số luồng I/O. Luồng được tạo thêm mỗi khi có việc chạy được mà không còn luồng rảnh — kể cả khi các
+    // luồng cũ đang kẹt trong lời gọi OS không huỷ được (ổ mạng chết). Mỗi vùng chỉ giữ được tối đa
+    // perRootConcurrency luồng, nên cần ~maxIoThreads / perRootConcurrency vùng chết cùng lúc mới chạm trần.
+    size_t maxIoThreads = 32;
+    // Sức khoẻ vùng (DomainStatus): việc đang chạy lâu hơn slowAfter → Slow. Mọi chỗ của vùng đều bị chiếm bởi
+    // việc chạy lâu hơn unresponsiveAfter → Unresponsive: Load mới vào vùng đó trả ngay NetworkUnavailable thay vì
+    // xếp hàng sau các việc đang kẹt; vùng tự khỏi khi các việc đó trả về.
+    std::chrono::milliseconds slowAfter{2000};
+    std::chrono::milliseconds unresponsiveAfter{15000};
     std::chrono::milliseconds debounce{100};   // gộp sự kiện watcher
     // Trần của debounce thích ứng: độ trễ = clamp(4 × thời gian lần liệt kê lại trước, debounce, maxDebounce).
     std::chrono::milliseconds maxDebounce{2000};
+};
+
+enum class IoDomainHealth : uint8_t { Healthy, Slow, Unresponsive };
+struct IoDomainStatus {
+    IoDomainHealth            health = IoDomainHealth::Healthy;
+    std::chrono::milliseconds longestRunning{0};   // việc đang chạy lâu nhất của vùng
+    size_t                    running = 0;
+    size_t                    queued = 0;
 };
 
 class VirtualFS {
@@ -81,7 +98,8 @@ public:
     // phía gọi bỏ qua kết quả đến muộn.
     using ViewCallback = std::function<void(uint64_t generation, Result<DirectoryView> result)>;
 
-    // Liệt kê `dir` rồi sort/filter trên worker.
+    // Liệt kê `dir` rồi sort/filter trên worker. Vùng của `dir` đang Unresponsive → trả NetworkUnavailable ngay.
+    // Việc đang xếp hàng mà token bị huỷ được trả Cancelled ngay, không chờ tới lượt của vùng.
     void Load(const Path& dir, uint64_t generation, const SortSpec& sort, const FilterSpec& filter,
               CancellationToken cancel, ViewCallback onReady);
 
@@ -106,6 +124,9 @@ public:
 
     // Kiểm tra `dir` còn tồn tại và là thư mục (Stat trên worker).
     void ProbeDirectory(const Path& dir, std::function<void(bool exists)> onResult);
+
+    // Tình trạng vùng I/O chứa `path` (xem VirtualFSOptions). Gọi được từ mọi luồng; không I/O.
+    IoDomainStatus DomainStatus(const Path& path) const;
 
 private:
     struct Impl;

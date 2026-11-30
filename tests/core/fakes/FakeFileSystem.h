@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -94,6 +96,34 @@ public:
         chunkDelay_ = chunkDelay;
     }
 
+    // Enumerate(dir) chặn tới khi ReleaseHangs(), bỏ qua token huỷ (lời gọi OS kẹt ở ổ mạng chết).
+    void SetHang(const Utf8& dir) {
+        std::lock_guard lock(mutex_);
+        hangs_.insert(dir);
+    }
+    void ReleaseHangs() {
+        {
+            std::lock_guard lock(hangMutex_);
+            hangsReleased_ = true;
+        }
+        hangCv_.notify_all();
+    }
+    std::atomic<int> hungEnumerate{0};   // số Enumerate đang kẹt
+    // Mọi đường dẫn dưới `prefix` thuộc vùng I/O `domain` (IoDomain), ví dụ thư mục đồng bộ cloud trên "/".
+    void SetDomain(const Utf8& prefix, const Utf8& domain) {
+        std::lock_guard lock(mutex_);
+        domains_.emplace_back(prefix, domain);
+    }
+    Utf8 IoDomain(const Path& path) const override {
+        {
+            std::lock_guard lock(mutex_);
+            for (const auto& [prefix, domain] : domains_)
+                if (path.Str() == prefix || path.Str().rfind(prefix + "/", 0) == 0) return domain;
+        }
+        return IFileSystem::IoDomain(path);
+    }
+    ~FakeFileSystem() override { ReleaseHangs(); }
+
     std::atomic<int> enumerateCalls{0};
     std::atomic<int> maxConcurrentEnumerate{0};   // số Enumerate chạy đồng thời lớn nhất
     std::atomic<int> enumerateInFlight_{0};
@@ -146,9 +176,17 @@ public:
         } inFlight(*this);
 
         std::chrono::milliseconds delay{0};
+        bool hang = false;
         {
             std::lock_guard lock(mutex_);
             if (auto it = delays_.find(dir.Str()); it != delays_.end()) delay = it->second;
+            hang = hangs_.count(dir.Str()) != 0;
+        }
+        if (hang) {   // giống lời gọi OS kẹt ở ổ mạng chết: KHÔNG nhìn token huỷ
+            ++hungEnumerate;
+            std::unique_lock lock(hangMutex_);
+            hangCv_.wait(lock, [this] { return hangsReleased_; });
+            --hungEnumerate;
         }
         const auto until = std::chrono::steady_clock::now() + delay;
         while (std::chrono::steady_clock::now() < until) {
@@ -407,7 +445,12 @@ private:
         return v;
     }
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
+    std::set<Utf8> hangs_;
+    std::vector<std::pair<Utf8, Utf8>> domains_;
+    std::mutex hangMutex_;
+    std::condition_variable hangCv_;
+    bool hangsReleased_ = false;
     std::map<Utf8, Node> nodes_;
     std::map<Utf8, std::chrono::milliseconds> delays_;
     std::map<Utf8, FsErrorCode> errors_;

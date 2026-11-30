@@ -74,6 +74,15 @@ public:
     // trỏ cùng một chỗ ⇔ cùng khoá (không tính liên kết, tên 8.3, subst). Thuần xử lý chuỗi, KHÔNG I/O —
     // ngoại lệ duy nhất của quy tắc "chỉ gọi từ luồng nền": gọi được từ mọi luồng, kể cả UI thread.
     virtual Utf8 PathKey(const Path& path) const { return DefaultPathKey(path); }
+    // Vùng I/O của đường dẫn: mọi việc đọc nền (liệt kê, icon, mở file...) cùng vùng xếp chung một hàng đợi có
+    // giới hạn, nên một vùng chậm hay chết (ổ mạng mất kết nối, điện thoại qua Wi-Fi) chỉ làm chậm chính nó.
+    // Mặc định: gốc của PathKey ("C:/", "//server/share/", "/"; "" cho đường dẫn ảo như This PC).
+    // Platform tách thêm vùng nằm TRONG một ổ nhưng có tốc độ khác hẳn (thư mục đồng bộ cloud: "cloud:<gốc>").
+    // Như PathKey: thuần xử lý chuỗi + bảng có sẵn trong bộ nhớ, gọi được từ mọi luồng.
+    virtual Utf8 IoDomain(const Path& path) const {
+        const Utf8 key = PathKey(path);
+        return key.substr(0, PathRootLength(key));
+    }
 
     // Liệt kê một cấp. Snapshot trả về đã có sortKey và iconClass.
     // EntryFlag_Symlink chỉ dành cho LIÊN KẾT TÊN (symlink, junction): Core coi đó là mục lá, không đi vào trong.

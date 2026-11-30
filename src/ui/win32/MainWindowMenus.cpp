@@ -183,7 +183,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
         } else if (s.recent || !inList) {
             const Path file = first;
             HWND owner = hwnd_;
-            runner_->Post([file, owner] {
+            runner_->Post(fs_.IoDomain(file), [file, owner] {
                 ShellExecuteW(owner, nullptr, win32::ToShellPath(file).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             });
         } else {
@@ -203,7 +203,7 @@ bool MainWindow::ShowCompactMenu(const MenuSubject& s, POINT screen) {
                     continue;
                 }
                 HWND owner = hwnd_;
-                runner_->Post([p, owner] {
+                runner_->Post(fs_.IoDomain(p), [p, owner] {
                     ShellExecuteW(owner, nullptr, win32::ToShellPath(p).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 });
             }
@@ -504,7 +504,7 @@ bool MainWindow::ShowCompactBackgroundMenu(POINT screen) {
     case kTerminal: OpenInTerminal(dir); break;
     case kHidden: ToggleHidden(); break;
     case kDual: ToggleDualPane(); break;
-    case kExplorer: OpenInExplorer(*runner_, dir, false); break;
+    case kExplorer: OpenInExplorer(*runner_, fs_.IoDomain(dir), dir, false); break;
     case kProperties:
         if (thisPc) {
             if (!InvokeShellVerb(hwnd_, {win32::ThisPcPath()}, L"properties"))
@@ -585,7 +585,7 @@ void MainWindow::ShowClassicBackgroundMenu(POINT screen) {
     case kTerminal: OpenInTerminal(dir); break;
     case kHidden: ToggleHidden(); break;
     case kDual: ToggleDualPane(); break;
-    case kExplorer: OpenInExplorer(*runner_, dir, false); break;
+    case kExplorer: OpenInExplorer(*runner_, fs_.IoDomain(dir), dir, false); break;
     case kProperties: ShowShellProperties(hwnd_, dir); break;
     default: break;
     }

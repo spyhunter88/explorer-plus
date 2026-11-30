@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -720,4 +721,139 @@ TEST(Vfs_UnsubscribeCancelsRelist) {
     CHECK(std::chrono::steady_clock::now() - start < 1000ms);
     host.PumpFor(30ms);
     CHECK(updates == 0);
+}
+
+// ----- VirtualFS: vùng I/O chậm / chết -----
+
+// Thư mục đồng bộ cloud (điện thoại, OneDrive) nằm trên cùng ổ với SSD nhưng là vùng riêng: kẹt ở đó không
+// chiếm chỗ của ổ.
+TEST(Vfs_CloudDomainOnSameDriveDoesNotBlockLocal) {
+    Fixture f;
+    f.fs.SetDomain("/phone", "cloud:/phone");
+    for (const char* d : {"/phone/DCIM", "/phone/Download", "/phone/Music"}) {
+        f.fs.AddDir(d);
+        f.fs.SetHang(d);
+    }
+    f.fs.AddDir("/phone");
+    for (const char* d : {"/phone/DCIM", "/phone/Download", "/phone/Music"})
+        f.vfs->Load(Path(d), 1, {}, {}, CancellationToken{}, [](uint64_t, Result<DirectoryView>) {});
+    REQUIRE(f.host.PumpUntil([&] { return f.fs.hungEnumerate == 2; }, 1000ms));   // 2 chỗ của vùng cloud
+
+    bool localDone = false;
+    f.vfs->Load(Path("/a"), 2, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView> r) {
+        localDone = r.HasValue();
+    });
+    CHECK(f.host.PumpUntil([&] { return localDone; }, 1000ms));
+    CHECK(f.vfs->DomainStatus(Path("/a")).running == 0);
+    CHECK(f.vfs->DomainStatus(Path("/phone/DCIM")).running == 2);
+    CHECK(f.vfs->DomainStatus(Path("/phone/DCIM")).queued == 1);
+    f.fs.ReleaseHangs();
+}
+
+// Luồng kẹt trong lời gọi OS không lấy lại được: nhiều share chết cùng lúc vẫn không làm cạn pool.
+TEST(Vfs_StuckThreadsDoNotStarvePool) {
+    Fixture f;
+    for (int i = 0; i < 6; ++i)
+        for (const char* sub : {"/x", "/y"}) {
+            const Utf8 d = "//dead" + std::to_string(i) + "/share" + sub;
+            f.fs.AddDir(d);
+            f.fs.SetHang(d);
+            f.vfs->Load(Path(d), 1, {}, {}, CancellationToken{}, [](uint64_t, Result<DirectoryView>) {});
+        }
+    REQUIRE(f.host.PumpUntil([&] { return f.fs.hungEnumerate == 12; }, 2000ms));   // trước đây: tối đa 8 luồng
+
+    bool localDone = false;
+    f.vfs->Load(Path("/a"), 2, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView> r) {
+        localDone = r.HasValue();
+    });
+    CHECK(f.host.PumpUntil([&] { return localDone; }, 1000ms));
+    f.fs.ReleaseHangs();
+}
+
+// Tab rời khỏi thư mục đang xếp hàng sau các việc kẹt: callback Cancelled về ngay, không chờ tới lượt.
+TEST(Vfs_CancelledQueuedLoadDoesNotWaitForStuckDomain) {
+    Fixture f;
+    for (const char* d : {"//dead/share/a", "//dead/share/b", "//dead/share/c"}) {
+        f.fs.AddDir(d);
+        f.fs.SetHang(d);
+    }
+    f.vfs->Load(Path("//dead/share/a"), 1, {}, {}, CancellationToken{}, [](uint64_t, Result<DirectoryView>) {});
+    f.vfs->Load(Path("//dead/share/b"), 1, {}, {}, CancellationToken{}, [](uint64_t, Result<DirectoryView>) {});
+    REQUIRE(f.host.PumpUntil([&] { return f.fs.hungEnumerate == 2; }, 1000ms));
+
+    CancellationSource cancel;
+    std::optional<FsErrorCode> code;
+    f.vfs->Load(Path("//dead/share/c"), 3, {}, {}, cancel.Token(), [&](uint64_t, Result<DirectoryView> r) {
+        code = r ? FsErrorCode::Unknown : r.Error().code;
+    });
+    f.host.PumpFor(30ms);
+    CHECK(!code);   // còn xếp hàng
+    cancel.Cancel();
+    f.vfs->Load(Path("/a"), 4, {}, {}, CancellationToken{}, [](uint64_t, Result<DirectoryView>) {});   // đánh thức pool
+    CHECK(f.host.PumpUntil([&] { return code.has_value(); }, 1000ms));
+    CHECK(code == FsErrorCode::Cancelled);
+    CHECK(f.fs.hungEnumerate == 2);   // không gọi Enumerate cho việc đã huỷ
+    f.fs.ReleaseHangs();
+}
+
+TEST(Vfs_UnresponsiveDomainFailsFastAndRecovers) {
+    FakeFileSystem fs;
+    FakeWatcher watcher;
+    QueueAppHost host;
+    VirtualFSOptions options;
+    options.slowAfter = 20ms;
+    options.unresponsiveAfter = 80ms;
+    auto vfs = std::make_unique<VirtualFS>(fs, watcher, host, options);
+    fs.AddDir("/a");
+    for (const char* d : {"//nas/share/a", "//nas/share/b"}) {
+        fs.AddDir(d);
+        fs.SetHang(d);
+    }
+    int stuckDone = 0;
+    for (const char* d : {"//nas/share/a", "//nas/share/b"})
+        vfs->Load(Path(d), 1, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView>) { ++stuckDone; });
+    REQUIRE(host.PumpUntil([&] { return fs.hungEnumerate == 2; }, 1000ms));
+    CHECK(vfs->DomainStatus(Path("//nas/share/x")).health != IoDomainHealth::Unresponsive);
+    REQUIRE(host.PumpUntil([&] { return vfs->DomainStatus(Path("//nas/share/x")).health == IoDomainHealth::Unresponsive; },
+                           1000ms));
+    CHECK(vfs->DomainStatus(Path("/a")).health == IoDomainHealth::Healthy);
+
+    std::optional<FsErrorCode> code;
+    const auto start = std::chrono::steady_clock::now();
+    vfs->Load(Path("//nas/share/c"), 2, {}, {}, CancellationToken{}, [&](uint64_t, Result<DirectoryView> r) {
+        code = r ? FsErrorCode::Unknown : r.Error().code;
+    });
+    REQUIRE(host.PumpUntil([&] { return code.has_value(); }, 500ms));
+    CHECK(code == FsErrorCode::NetworkUnavailable);
+    CHECK(std::chrono::steady_clock::now() - start < 200ms);
+
+    fs.ReleaseHangs();   // share sống lại
+    REQUIRE(host.PumpUntil([&] { return stuckDone == 2; }, 1000ms));
+    CHECK(vfs->DomainStatus(Path("//nas/share/x")).health == IoDomainHealth::Healthy);
+    vfs.reset();
+}
+
+TEST(Tabs_CancelLoadStaysInCurrentFolderAndIgnoresLateResult) {
+    Fixture f;
+    f.fs.AddDir("//nas/share/big");
+    f.fs.AddFile("//nas/share/big/late.txt", 1);
+    f.fs.SetHang("//nas/share/big");
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+    f.tabs->Navigate(id, Path("//nas/share/big"));
+    CHECK(f.Tab(id).loadState == LoadState::Loading);
+    CHECK(std::chrono::steady_clock::now() - f.Tab(id).loadStartedAt < 1000ms);
+    REQUIRE(f.host.PumpUntil([&] { return f.fs.hungEnumerate == 1; }, 1000ms));
+
+    CHECK(f.tabs->CancelLoad(id));
+    CHECK(f.Tab(id).loadState == LoadState::Idle);
+    CHECK(!f.Tab(id).pendingNav);
+    CHECK(f.Tab(id).currentPath == Path("/a"));
+    CHECK(!f.tabs->CancelLoad(id));   // không còn gì để huỷ
+
+    f.fs.ReleaseHangs();   // OS trả về thành công sau khi người dùng đã huỷ
+    f.host.PumpFor(100ms);
+    CHECK(f.Tab(id).currentPath == Path("/a"));
+    CHECK(f.Tab(id).loadState == LoadState::Idle);
+    CHECK(f.Rows(id).size() == 3);   // vẫn là nội dung của /a (Sub, file10, file2; .hidden bị ẩn)
 }
