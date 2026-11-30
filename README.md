@@ -122,3 +122,7 @@ The tag should match `project(ExplorerPlus VERSION …)` in `CMakeLists.txt`.
 
 Current version: **0.8.0** — see [GUIDE/VERSION.md](GUIDE/VERSION.md). Settings → *About* shows the exact version,
 build date and commit of the running build.
+
+## License
+
+[MIT](LICENSE)
