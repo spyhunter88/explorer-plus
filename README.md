@@ -10,9 +10,17 @@ An AppKit UI for macOS is in progress.
 
 > Tài liệu chi tiết (tiếng Việt) nằm trong thư mục [GUIDE](GUIDE/README.md).
 
+### Windows
+
 ![Two panes, several tabs per pane](docs/screenshots/dual-pane.png)
 
 ![Large icons with the preview pane](docs/screenshots/large-icons-preview.png)
+
+### macOS
+
+![Two panes, several tabs per pane (macOS)](docs/screenshots/macos-dual-pane.png)
+
+![Large icons with the preview pane (macOS)](docs/screenshots/macos-large-icons-preview.png)
 
 ## Features
 
