@@ -59,7 +59,7 @@ jobs:
 
   macos:
     name: macOS arm64 (experimental)
-    runs-on: macos-14
+    runs-on: macos-15
     # Bản macOS chưa ổn định: lỗi ở đây không chặn bản Windows hay bản phát hành.
     continue-on-error: true
     steps:
