@@ -50,6 +50,7 @@ inline constexpr wchar_t Extension[] = L"\uE8A5";
 inline constexpr wchar_t Preview[] = L"\uE8A1";
 inline constexpr wchar_t ChevronDown[] = L"\uE70D";
 inline constexpr wchar_t ChevronRight[] = L"\uE76C";
+inline constexpr wchar_t ChevronLeft[] = L"\uE76B";
 inline constexpr wchar_t ViewDetails[] = L"\uE8FD";
 inline constexpr wchar_t ViewList[] = L"\uEA37";
 inline constexpr wchar_t ViewSmallIcons[] = L"\uE80A";

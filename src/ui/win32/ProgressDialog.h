@@ -3,7 +3,8 @@
 //
 //   - Hiện khi có job chạy lâu hơn ~0,3 giây (thao tác nhỏ không làm nháy cửa sổ), tự đóng khi hết job.
 //   - Mỗi job một dòng: "Moving 3 items from A to B", thanh tiến độ, dung lượng / tốc độ / thời gian còn lại,
-//     file đang xử lý, nút Pause/Resume và Cancel.
+//     file đang xử lý, nút Pause/Resume và Cancel. A và B (thư mục nguồn / đích) vẽ màu liên kết: bấm để mở,
+//     chuột phải để mở hoặc copy đường dẫn.
 //   - Cửa sổ chủ là cửa sổ chính (luôn nằm trên nó). Khi người dùng đóng cửa sổ chính lúc còn job và chọn
 //     chạy tiếp ở nền, hộp thoại chuyển sang chế độ nền: có nút trên taskbar, ghi chú "app tự đóng khi xong".
 //   - Kết quả (xong / lỗi) vẫn hiện ở thanh đáy cửa sổ chính sau khi job kết thúc.
@@ -16,13 +17,25 @@
 #include <vector>
 
 #include "JobQueue.h"
+#include "model/Path.h"
+
+// Một đoạn của dòng tiêu đề job ("Copying ", "\"a.txt\"", " from ", "Downloads", …).
+// `folder` khác rỗng: tên thư mục nguồn / đích — vẽ màu liên kết; bấm để mở, chuột phải: Open folder / Copy path.
+struct JobTitlePart {
+    std::wstring text;
+    Path         folder;
+    bool         shrink = false;   // thiếu chỗ thì rút gọn đoạn này bằng "…" (tên mục, tên thư mục)
+    bool operator==(const JobTitlePart&) const = default;
+};
+using JobTitleParts = std::vector<JobTitlePart>;
 
 class ProgressDialog {
 public:
     struct Callbacks {
         std::function<void(JobId, bool pause)> pause;
         std::function<void(JobId)>             cancel;
-        std::function<void()>                  cancelAll;   // ✕ / Esc, sau khi người dùng xác nhận
+        std::function<void()>                  cancelAll;    // ✕ / Esc, sau khi người dùng xác nhận
+        std::function<void(const Path& dir)>   openFolder;   // tên thư mục trong tiêu đề: bấm / "Open folder"
     };
 
     ProgressDialog() = default;
@@ -46,7 +59,7 @@ public:
 
     // jobs: chỉ các job chưa kết thúc. titles: "Moving 3 items from A to B" theo JobId.
     // shellOps: số thao tác đang chạy bằng hộp thoại Windows (chỉ ghi chú, không có tiến độ).
-    void Update(const std::vector<JobProgress>& jobs, const std::map<JobId, std::wstring>& titles, size_t shellOps);
+    void Update(const std::vector<JobProgress>& jobs, const std::map<JobId, JobTitleParts>& titles, size_t shellOps);
 
 private:
     struct Row {

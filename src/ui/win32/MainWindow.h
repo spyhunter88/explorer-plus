@@ -100,6 +100,7 @@ enum class HitKind {
     TabClose,
     NewTab,
     TabList,       // nút "▾ N" cuối thanh tab: danh sách mọi tab của panel
+    TabScroll,     // nút ‹ (index 0) / › (index 1) ở hai đầu thanh tab khi thiếu chỗ
     PreviewText,   // vùng văn bản trong panel xem trước (chọn / copy)
     NavBack,
     NavForward,
@@ -182,8 +183,15 @@ private:
         D2D1_RECT_F navBack{}, navForward{}, navUp{}, navRefresh{};
         D2D1_RECT_F scrollTrack{}, scrollThumb{};
         D2D1_RECT_F newTab{}, tabList{}, bannerParent{}, bannerClose{};
-        std::vector<TabRect> tabRects;   // chỉ các tab đang vẽ (liên tiếp, luôn gồm tab đang mở)
+        D2D1_RECT_F tabScroll[2]{};      // nút ‹ / › (rỗng khi mọi tab đều vẽ được)
+        // Chỉ các tab đang vẽ (liên tiếp; gồm tab đang mở, trừ khi người dùng vừa cuộn bằng ‹ ›).
+        std::vector<TabRect> tabRects;
         size_t tabCount = 0;             // tổng số tab của panel
+        // Nút ‹ (right = false) / › còn dời được đoạn tab (còn tab khuất về phía đó).
+        bool CanScrollTabs(bool right) const {
+            if (tabRects.empty() || tabScroll[0].right <= tabScroll[0].left) return false;
+            return right ? tabRects.back().index + 1 < tabCount : tabRects.front().index > 0;
+        }
         // Lưới mục.
         ViewMode mode = ViewMode::Details;
         bool     rowMajor = true;
@@ -434,6 +442,7 @@ private:
     HBITMAP MakeTabDragImage(const std::wstring& title, SIZE& size) const;
     void  ShowTabMenu(TabId id, PaneSide side, POINT screen);
     void  ShowTabListMenu(PaneSide side);   // nút "▾ N": mọi tab của panel, nút đóng từng tab, đóng tất cả / trừ tab đang mở
+    void  ScrollTabs(PaneSide side, bool right);   // nút ‹ / ›: dời đoạn tab đang vẽ một tab
     void  CloseTabsWhere(PaneSide side, const std::function<bool(size_t index, TabId id)>& pred);
 
     // --- Chọn / cuộn ---
@@ -473,6 +482,9 @@ private:
     // "+" / Ctrl+T / Duplicate vẫn luôn tạo tab mới. Trả về id tab.
     TabId OpenTab(PaneSide side, const Path& path, bool activate);
     std::optional<TabId> FindTabByPath(const Path& path, PaneSide prefer) const;
+    // Thư mục mở từ ngoài app, do instance mới chuyển sang (WM_COPYDATA, WindowHandoff.h): mỗi thư mục một tab ở
+    // panel đang chọn (đã có tab thì chuyển sang tab đó), rồi đưa cửa sổ lên trước.
+    void OpenPathsFromOutside(const std::vector<Path>& paths);
     std::wstring TabLabel(const TabState& tab) const;   // tiêu đề tab: ổ đĩa có cả nhãn ("DATA (D:)")
     void CloseActiveTab();
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
@@ -653,7 +665,8 @@ private:
     void ApplySettings(const SettingsValues& values);
     // Hộp thoại tiến độ: hiện khi có job chạy quá ~0,3 giây, đóng khi hết job.
     void UpdateProgressDialog();
-    std::wstring JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const;
+    // "Copying "a.txt" from <nguồn> to <đích>": tên thư mục nguồn / đích là liên kết trong hộp thoại tiến độ.
+    JobTitleParts JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const;
     void ShowError(const std::wstring& title, const std::wstring& text);
 
     HWND hwnd_ = nullptr;
@@ -765,6 +778,9 @@ private:
     bool  windowActive_ = true;
     float sidebarScroll_ = 0;
     size_t tabFirst_[2] = {0, 0};   // tab đầu tiên đang vẽ trên thanh tab (khi thiếu chỗ)
+    // Đã cuộn thanh tab bằng nút ‹ ›: tab đang mở lúc cuộn (được phép nằm ngoài đoạn đang vẽ). Đổi tab đang mở
+    // thì bỏ, và đoạn tab lại cuộn tới tab đang mở.
+    std::optional<TabId> tabScrollPin_[2];
 
     Hit  hover_;
     bool trackingMouse_ = false;
@@ -808,7 +824,7 @@ private:
     std::optional<TabId>                searchEditTab_;   // tab đang gõ trong ô tìm kiếm
     int                                 searchDepth_ = PaneSearch::kDefaultDepth;   // settings.txt: searchDepth=
     std::optional<SearchDragCandidate>  searchDrag_;
-    std::map<JobId, std::wstring> jobTitles_;   // "Moving 3 items from A to B"
+    std::map<JobId, JobTitleParts> jobTitles_;   // "Moving 3 items from A to B"
     std::map<JobId, ULONGLONG>    jobSeen_;     // lúc thấy job chưa xong lần đầu (độ trễ hiện hộp thoại)
     bool               shutdownBlocked_ = false;
     bool jobTimer_ = false;

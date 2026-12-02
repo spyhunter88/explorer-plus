@@ -7,6 +7,7 @@ Phím tắt đầy đủ: [docs/ARCHITECTURE.md §11.1](../docs/ARCHITECTURE.md#
 ## Duyệt file
 
 - Một hoặc hai panel (Ctrl+\\), mỗi panel nhiều tab; kéo tab sang panel kia, sang cửa sổ khác, hoặc thả ra ngoài để tách cửa sổ.
+- Thanh tab thiếu chỗ: nút ‹ ở đầu và › ở cuối dời các tab đang hiện sang trái / phải một tab mỗi lần bấm, cuộn được cả khi tab đang mở bị khuất (mũi tên phía tab đang mở có màu nhấn). Nút "N ⌄" liệt kê mọi tab.
 - Bốn kiểu xem: Chi tiết, Danh sách, Biểu tượng nhỏ, Biểu tượng lớn (thumbnail ảnh / video / PDF); cột Name / Type / Size / Date modified; kiểu sắp xếp nhớ riêng cho từng thư mục.
 - Ô địa chỉ chia đoạn kiểu Explorer, lịch sử Back / Forward (chuột phải để nhảy thẳng), trang *This PC*.
 - Panel xem trước (Alt+P): thumbnail lớn hoặc nội dung văn bản. Video và GIF / WebP động có nút ▶ để phát ngay trong panel (tạm dừng, tua, tắt tiếng).
@@ -41,12 +42,15 @@ Chuột phải một ổ USB (USB flash, ổ cứng / SSD gắn ngoài, đầu �
 ## Thao tác file
 
 - Copy / di chuyển / xoá chạy nền theo hàng đợi từng ổ, có Pause / Cancel, hộp thoại trùng tên so sánh hai file; hoặc dùng hộp thoại của Windows.
+- Trong hộp thoại tiến độ, tên thư mục nguồn / đích có màu liên kết: bấm để mở ở tab mới, chuột phải để *Open folder* hoặc *Copy path*.
 - Kéo-thả với Explorer, Desktop và các nguồn giải nén khi thả (WinRAR, 7-Zip, đính kèm mail); clipboard dùng chung với Explorer (mục vừa cắt vẽ mờ).
 - Menu chuột phải gọn kiểu Windows 11 hoặc menu Explorer đầy đủ; nén thành ZIP, giải nén (*Extract*).
 
 ## Tích hợp Windows
 
 Chỉ ghi HKCU, không cần quyền quản trị: Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định. Bật / tắt trong Cài đặt.
+
+Mở một thư mục từ ngoài app (desktop, Explorer, app khác, jump list) khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ dùng gần nhất. Chỉ khi chưa có cửa sổ nào mới mở cửa sổ mới (kèm các tab của phiên trước). Win+E vẫn luôn mở cửa sổ mới.
 
 ## Phiên bản đang chạy
 

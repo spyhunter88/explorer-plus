@@ -17,6 +17,7 @@
 #include "MainWindow.h"
 #include "SettingsDialog.h"
 #include "WinEAgent.h"
+#include "WindowHandoff.h"
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     // Tiến trình nền bắt Win+E (không có cửa sổ). Xem WinEAgent.h.
@@ -72,10 +73,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
         LocalFree(argv);
     }
 
-    // Mỗi lần mở app (kể cả Win+E, menu chuột phải) là một instance riêng; kéo-thả giữa các instance
-    // đi qua OLE (CF_HDROP) như với Explorer.
+    // Mỗi lần mở app là một instance riêng; kéo-thả giữa các instance đi qua OLE (CF_HDROP) như với Explorer.
     MigrateLegacyInstall();   // bản cũ tên "Dual File Manager": dữ liệu + registry → tên ExplorerPlus
     wine_agent::EnsureRunning();
+
+    // Mở thư mục từ ngoài app (desktop, Explorer, app khác, jump list): đã có cửa sổ thì thêm tab vào cửa sổ dùng
+    // gần nhất. Win+E / mở app không kèm thư mục, tách tab, workspace vẫn mở cửa sổ mới. Xem WindowHandoff.h.
+    if (!args.empty() && !freshWindow && !workspace && !placeAt &&
+        window_handoff::SendToRunningWindow(MainWindow::kClassName, args))
+        return 0;
 
     // COM STA + OLE (clipboard, menu Shell).
     if (FAILED(OleInitialize(nullptr))) return 1;

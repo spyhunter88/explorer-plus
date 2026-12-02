@@ -5,6 +5,12 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.3] — 2026-12-02
+### Thay đổi
+- **Mở thư mục từ ngoài app không còn sinh thêm cửa sổ.** Bấm thư mục ở desktop, Explorer, app khác hoặc jump list khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ được dùng gần nhất (đã có tab của thư mục đó thì chuyển sang tab đó), cửa sổ được đưa lên trước. Chưa có cửa sổ nào thì mở như cũ. Win+E, tách tab, workspace ở cửa sổ mới vẫn mở cửa sổ mới. Cửa sổ đang mở hộp thoại modal, đang chạy nền hoặc của exe khác (bản dev / portable / bản cài) không nhận tab.
+- Hộp thoại tiến độ copy / di chuyển / xoá: tên thư mục nguồn và đích có màu liên kết (gạch chân khi rê chuột). Bấm để mở thư mục ở tab mới; chuột phải: *Open folder* / *Copy path*. Thiếu chỗ thì tên dài bị rút gọn "…", chữ "from" / "to" luôn hiện đủ.
+- Thanh tab không đủ chỗ cho mọi tab: thêm nút **‹** ở đầu và **›** ở cuối đoạn tab đang hiện. Mỗi lần bấm dời đoạn đó một tab (bấm liên tiếp cũng tính từng lần), không đổi tab đang mở. Tab đang mở được phép bị cuộn khuất; khi đó mũi tên phía nó có màu nhấn. Chuyển sang tab khác (bấm, Ctrl+Tab, tab mới, chọn từ "N ⌄") thì thanh tab lại cuộn tới tab đang mở. Đã tới đầu / cuối thì nút tương ứng mờ đi.
+
 ## [0.10.2] — 2026-11-30
 
 ### Sửa lỗi

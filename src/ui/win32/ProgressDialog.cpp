@@ -1,14 +1,249 @@
 #include "ProgressDialog.h"
 
 #include <commctrl.h>
+#include <windowsx.h>
 
 #include <algorithm>
 
 #include "AnimatedProgress.h"
 #include "DialogTemplate.h"
 #include "Format.h"
+#include "ShellIntegration.h"
 
 namespace {
+
+// ---------------------------------------------------------------------------
+// Dòng tiêu đề job: chữ thường + tên thư mục nguồn / đích màu liên kết (gạch chân khi rê chuột).
+// Bấm tên thư mục: mở nó; chuột phải: Open folder / Copy path. Thiếu chỗ thì các đoạn `shrink` chia nhau phần còn
+// lại (đoạn ngắn giữ nguyên, đoạn dài bị cắt "…"), chữ cố định ("Copying ", " from "…) không bị cắt.
+// ---------------------------------------------------------------------------
+
+constexpr const wchar_t* kTitleClass = L"ExplorerPlus.JobTitle";
+constexpr UINT kSetPartsMessage = WM_APP + 1;     // tới ô tiêu đề; lp: const JobTitleParts*
+constexpr UINT kOpenFolderMessage = WM_APP + 2;   // ô tiêu đề → hộp thoại; lp: const Path*
+constexpr UINT kCmdOpenFolder = 1, kCmdCopyPath = 2;
+
+struct TitleView {
+    JobTitleParts     parts;
+    HFONT             font = nullptr;        // font của hộp thoại (không sở hữu)
+    HFONT             underline = nullptr;   // bản gạch chân của `font` (sở hữu)
+    std::vector<RECT> rects;                 // vị trí từng đoạn, tính lại khi đổi chữ / font / cỡ
+    int               hover = -1;            // đoạn thư mục dưới chuột
+    int               pressed = -1;          // đoạn thư mục nhấn chuột trái
+    bool              tracking = false;      // đã đăng ký WM_MOUSELEAVE
+};
+
+TitleView* ViewOf(HWND hwnd) { return reinterpret_cast<TitleView*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)); }
+
+void LayoutTitle(HWND hwnd, TitleView& v) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const size_t n = v.parts.size();
+    v.rects.assign(n, RECT{});
+    if (n == 0) return;
+    HDC dc = GetDC(hwnd);
+    HGDIOBJ old = SelectObject(dc, v.font ? v.font : GetStockObject(DEFAULT_GUI_FONT));
+    std::vector<int> want(n), width(n);
+    std::vector<size_t> shrink;
+    int fixed = 0;
+    for (size_t i = 0; i < n; ++i) {
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, v.parts[i].text.c_str(), static_cast<int>(v.parts[i].text.size()), &sz);
+        want[i] = sz.cx;
+        if (v.parts[i].shrink) {
+            shrink.push_back(i);
+        } else {
+            width[i] = sz.cx;
+            fixed += sz.cx;
+        }
+    }
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+    // Chia đều phần còn lại, đoạn ngắn hơn phần chia giữ nguyên và nhường chỗ thừa cho đoạn sau.
+    std::sort(shrink.begin(), shrink.end(), [&](size_t a, size_t b) { return want[a] < want[b]; });
+    int remaining = std::max(0, static_cast<int>(rc.right) - fixed);
+    for (size_t k = 0; k < shrink.size(); ++k) {
+        const size_t i = shrink[k];
+        width[i] = std::min(want[i], remaining / static_cast<int>(shrink.size() - k));
+        remaining -= width[i];
+    }
+    int x = 0;
+    for (size_t i = 0; i < n; ++i) {
+        v.rects[i] = RECT{x, 0, std::min<LONG>(x + width[i], rc.right), rc.bottom};
+        x += width[i];
+    }
+}
+
+int TitleHit(const TitleView& v, POINT pt) {
+    for (size_t i = 0; i < v.parts.size() && i < v.rects.size(); ++i)
+        if (!v.parts[i].folder.Empty() && PtInRect(&v.rects[i], pt)) return static_cast<int>(i);
+    return -1;
+}
+
+std::wstring JoinParts(const JobTitleParts& parts) {
+    std::wstring s;
+    for (const JobTitlePart& p : parts) s += p.text;
+    return s;
+}
+
+// Menu chuột phải của một tên thư mục. Trong vòng lặp menu, job có thể xong làm ô tiêu đề (hoặc cả hộp thoại)
+// bị huỷ: hàm chỉ dùng bản sao đường dẫn và kiểm tra hộp thoại còn sống trước khi làm gì.
+void ShowFolderMenu(HWND dialog, Path folder, POINT screen) {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, kCmdOpenFolder, L"&Open folder");
+    AppendMenuW(menu, MF_STRING, kCmdCopyPath, L"&Copy path");
+    SetMenuDefaultItem(menu, kCmdOpenFolder, FALSE);
+    const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, screen.x,
+                                                      screen.y, 0, dialog, nullptr));
+    DestroyMenu(menu);
+    if (!IsWindow(dialog)) return;
+    if (cmd == kCmdOpenFolder) SendMessageW(dialog, kOpenFolderMessage, 0, reinterpret_cast<LPARAM>(&folder));
+    else if (cmd == kCmdCopyPath) SetClipboardText(dialog, DisplayPath(folder));
+}
+
+void PaintTitle(HWND hwnd, const TitleView& v) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    // Nền và màu chữ như STATIC của hộp thoại.
+    auto bg = reinterpret_cast<HBRUSH>(
+        SendMessageW(GetParent(hwnd), WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(hwnd)));
+    FillRect(dc, &rc, bg ? bg : GetSysColorBrush(COLOR_3DFACE));
+    const COLORREF textColor = GetTextColor(dc);
+    const COLORREF linkColor = GetSysColor(COLOR_HOTLIGHT);
+    SetBkMode(dc, TRANSPARENT);
+    HFONT base = v.font ? v.font : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HGDIOBJ old = SelectObject(dc, base);
+    for (size_t i = 0; i < v.parts.size() && i < v.rects.size(); ++i) {
+        const JobTitlePart& p = v.parts[i];
+        RECT r = v.rects[i];
+        if (r.right <= r.left) continue;
+        const bool link = !p.folder.Empty();
+        SelectObject(dc, link && static_cast<int>(i) == v.hover && v.underline ? v.underline : base);
+        SetTextColor(dc, link ? linkColor : textColor);
+        DrawTextW(dc, p.text.c_str(), static_cast<int>(p.text.size()), &r,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    SelectObject(dc, old);
+    EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK TitleProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(new TitleView));
+    TitleView* v = ViewOf(hwnd);
+    if (!v) return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_NCDESTROY:
+        if (v->underline) DeleteObject(v->underline);
+        delete v;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_SETFONT: {
+        v->font = reinterpret_cast<HFONT>(wp);
+        if (v->underline) DeleteObject(v->underline);
+        v->underline = nullptr;
+        LOGFONTW lf{};
+        if (v->font && GetObjectW(v->font, sizeof(lf), &lf)) {
+            lf.lfUnderline = TRUE;
+            v->underline = CreateFontIndirectW(&lf);
+        }
+        LayoutTitle(hwnd, *v);
+        if (LOWORD(lp)) InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+    case WM_GETFONT:
+        return reinterpret_cast<LRESULT>(v->font);
+    case kSetPartsMessage: {
+        const auto& parts = *reinterpret_cast<const JobTitleParts*>(lp);
+        if (parts == v->parts) return 0;   // không vẽ lại khi không đổi (đỡ nháy)
+        v->parts = parts;
+        v->hover = v->pressed = -1;
+        SetWindowTextW(hwnd, JoinParts(parts).c_str());   // cho trình đọc màn hình / GetWindowText
+        LayoutTitle(hwnd, *v);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+    case WM_SIZE:
+        LayoutTitle(hwnd, *v);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;   // WM_PAINT tô nền
+    case WM_PAINT:
+        PaintTitle(hwnd, *v);
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT pt;
+            GetCursorPos(&pt);
+            ScreenToClient(hwnd, &pt);
+            if (TitleHit(*v, pt) >= 0) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_MOUSEMOVE: {
+        if (!v->tracking) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            v->tracking = TrackMouseEvent(&tme) != FALSE;
+        }
+        const int hit = TitleHit(*v, POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        if (hit != v->hover) {
+            v->hover = hit;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        v->tracking = false;
+        v->pressed = -1;
+        if (v->hover >= 0) {
+            v->hover = -1;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        v->pressed = TitleHit(*v, POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        return 0;
+    case WM_LBUTTONUP: {
+        const int hit = TitleHit(*v, POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        const bool click = hit >= 0 && hit == v->pressed;
+        v->pressed = -1;
+        if (click) {
+            const Path folder = v->parts[static_cast<size_t>(hit)].folder;
+            SendMessageW(GetParent(hwnd), kOpenFolderMessage, 0, reinterpret_cast<LPARAM>(&folder));
+        }
+        return 0;   // không dùng `v` sau khi gửi: hộp thoại có thể dựng lại các dòng
+    }
+    case WM_CONTEXTMENU: {
+        POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (screen.x == -1 && screen.y == -1) return 0;   // bàn phím: ô tiêu đề không nhận focus
+        POINT pt = screen;
+        ScreenToClient(hwnd, &pt);
+        const int hit = TitleHit(*v, pt);
+        if (hit < 0) return 0;
+        ShowFolderMenu(GetParent(hwnd), v->parts[static_cast<size_t>(hit)].folder, screen);
+        return 0;   // ô tiêu đề có thể đã bị huỷ trong vòng lặp menu
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void RegisterTitleClass() {
+    static bool registered = false;
+    if (registered) return;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = TitleProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kTitleClass;
+    registered = RegisterClassExW(&wc) != 0;
+}
+
+// ---------------------------------------------------------------------------
 
 // Bố cục theo đơn vị hộp thoại (DLU).
 constexpr int kWidth = 300, kMargin = 8, kRowH = 52, kNoteH = 22;
@@ -64,6 +299,7 @@ int Percent(const JobProgress& j) {
 bool ProgressDialog::Create(HWND owner) {
     if (hwnd_) return true;
     animated_progress::Register();
+    RegisterTitleClass();
     DialogTemplate t(L"File operations", kWidth, 40);
     hwnd_ = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), t.Get(), owner, Proc, reinterpret_cast<LPARAM>(this));
     if (!hwnd_) return false;
@@ -143,7 +379,7 @@ void ProgressDialog::Rebuild(const std::vector<JobProgress>& jobs) {
         Row r;
         r.id = jobs[i].id;
         const int base = kIdBase + static_cast<int>(i) * kIdStride;
-        r.title = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0xFFFF, boldFont_);
+        r.title = Child(kTitleClass, 0, 0xFFFF, boldFont_);
         r.bar = Child(animated_progress::kClassName, 0, 0xFFFF, nullptr);
         r.status = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0xFFFF, nullptr);
         r.file = Child(L"STATIC", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 0xFFFF, nullptr);
@@ -197,7 +433,7 @@ void ProgressDialog::Layout(size_t rows, bool note) {
     }
 }
 
-void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map<JobId, std::wstring>& titles,
+void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map<JobId, JobTitleParts>& titles,
                             size_t shellOps) {
     if (!hwnd_) return;
     Rebuild(jobs);
@@ -207,7 +443,9 @@ void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map
         const Row& r = rows_[i];
         const JobProgress& j = jobs[i];
         auto t = titles.find(j.id);
-        SetText(r.title, t != titles.end() ? t->second : L"File operation");
+        static const JobTitleParts kUntitled{{L"File operation"}};
+        SendMessageW(r.title, kSetPartsMessage, 0,
+                     reinterpret_cast<LPARAM>(t != titles.end() ? &t->second : &kUntitled));
         SetText(r.status, StatusText(j));
         SetText(r.file, j.state == JobState::Running || j.state == JobState::Paused
                             ? DisplayPath(Path(j.currentFile))
@@ -269,6 +507,10 @@ INT_PTR CALLBACK ProgressDialog::Proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
         return FALSE;   // không lấy focus
     }
     auto* self = reinterpret_cast<ProgressDialog*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    if (self && msg == kOpenFolderMessage) {   // tên thư mục trong tiêu đề job: bấm / "Open folder"
+        if (self->callbacks_.openFolder) self->callbacks_.openFolder(*reinterpret_cast<const Path*>(lp));
+        return TRUE;
+    }
     if (!self || msg != WM_COMMAND) return FALSE;
     const int id = LOWORD(wp);
     if (id == IDCANCEL) {   // ✕ hoặc Esc: hỏi trước khi huỷ hết

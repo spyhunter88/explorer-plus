@@ -26,6 +26,7 @@
 #include "Selection.h"
 #include "SettingsDialog.h"
 #include "ShellIntegration.h"
+#include "WindowHandoff.h"
 #include "win32/Win32Util.h"
 #include "MainWindowInternal.h"
 
@@ -207,6 +208,7 @@ void MainWindow::OnCreated() {
     tabs_->SetActivePane(dualPane_ ? session_.activePane : PaneSide::Left);
     for (const Path& p : initialPaths_) OpenTab(ActiveSide(), p, true);
 
+    window_handoff::MarkActive(hwnd_);   // cửa sổ mới nhất nhận thư mục mở từ ngoài, kể cả khi chưa từng được kích hoạt
     ReloadPlaces();
     SetTimer(hwnd_, kDrivesTimer, 30000, nullptr);
 
@@ -360,6 +362,13 @@ void MainWindow::UpdateProgressDialog() {
         cb.cancelAll = [this] {
             if (jobs_) jobs_->CancelAll();
         };
+        cb.openFolder = [this](const Path& dir) {
+            if (backgroundMode_ || !tabs_) {   // cửa sổ chính đã đóng, chỉ chờ job: mở như từ ngoài app
+                SpawnProcess(QuoteArgument(win32::ToShellPath(dir)));
+                return;
+            }
+            OpenPathsFromOutside({dir});
+        };
         progress_.SetCallbacks(std::move(cb));
         if (!progress_.Create(hwnd_)) return;
         if (backgroundMode_) progress_.SetBackground(true);
@@ -367,19 +376,33 @@ void MainWindow::UpdateProgressDialog() {
     progress_.Update(active, jobTitles_, shellOps);
 }
 
-std::wstring MainWindow::JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const {
-    const std::wstring what = sources.size() == 1 ? L"\"" + TabTitle(sources[0]) + L"\""
-                                                  : std::to_wstring(sources.size()) + L" items";
-    std::wstring from;
+JobTitleParts MainWindow::JobTitle(JobType type, const std::vector<Path>& sources, const Path& target) const {
+    const bool one = sources.size() == 1;
+    const JobTitlePart what{one ? L"\"" + TabTitle(sources[0]) + L"\"" : std::to_wstring(sources.size()) + L" items",
+                            Path(), one};
+    Path fromDir;
     if (!sources.empty())
-        if (auto parent = sources[0].Parent()) from = TabTitle(*parent);
+        if (auto parent = sources[0].Parent()) fromDir = *parent;
+    const auto folder = [this](const Path& dir) { return JobTitlePart{FolderLabel(dir), dir, true}; };
+    const auto text = [](const wchar_t* s) { return JobTitlePart{s}; };
+    JobTitleParts parts;
     switch (type) {
-    case JobType::Copy: return L"Copying " + what + L" from " + from + L" to " + TabTitle(target);
-    case JobType::Move: return L"Moving " + what + L" from " + from + L" to " + TabTitle(target);
-    case JobType::Trash: return L"Moving " + what + L" from " + from + L" to the Recycle Bin";
-    case JobType::Delete: return L"Permanently deleting " + what + L" from " + from;
+    case JobType::Copy: parts = {text(L"Copying "), what}; break;
+    case JobType::Move:
+    case JobType::Trash: parts = {text(L"Moving "), what}; break;
+    case JobType::Delete: parts = {text(L"Permanently deleting "), what}; break;
     }
-    return what;
+    if (!fromDir.Empty()) {
+        parts.push_back(text(L" from "));
+        parts.push_back(folder(fromDir));
+    }
+    if (type == JobType::Copy || type == JobType::Move) {
+        parts.push_back(text(L" to "));
+        parts.push_back(folder(target));
+    } else if (type == JobType::Trash) {
+        parts.push_back(text(L" to the Recycle Bin"));
+    }
+    return parts;
 }
 
 void MainWindow::ApplySettings(const SettingsValues& v) {
@@ -477,6 +500,7 @@ void MainWindow::SaveSessionNow() {
 }
 
 void MainWindow::OnDestroy() {
+    window_handoff::Unmark(hwnd_);
     if (clipboardListener_) {
         RemoveClipboardFormatListener(hwnd_);
         clipboardListener_ = false;
@@ -699,7 +723,17 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wp, LPARAM lp) {
         return OnNcCalcSize(wp, lp);
     case WM_NCHITTEST:
         return OnNcHitTest(lp);
+    case WM_COPYDATA: {   // instance mới mở thư mục từ ngoài app: thêm tab ở đây (WindowHandoff.h)
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        const auto paths = data ? window_handoff::ReadPaths(*data) : std::nullopt;
+        if (!paths || !tabs_ || backgroundMode_) return FALSE;
+        std::vector<Path> parsed;
+        for (const std::wstring& s : *paths) parsed.push_back(ParseUserPath(s));
+        OpenPathsFromOutside(parsed);
+        return TRUE;
+    }
     case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) window_handoff::MarkActive(hwnd_);
         // Ô sửa tên là popup riêng: khi nó nhận focus, cửa sổ chính vẫn vẽ như đang active.
         windowActive_ = LOWORD(wp) != WA_INACTIVE ||
                         (edit_.Visible() && reinterpret_cast<HWND>(lp) == edit_.Window()) ||

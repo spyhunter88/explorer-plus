@@ -147,12 +147,12 @@ void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target)
         return;
     }
     if (!app_) return;
-    const std::wstring title = JobTitle(type, sources, target);
+    JobTitleParts title = JobTitle(type, sources, target);
     const JobId id = type == JobType::Copy || type == JobType::Move
                          ? app_->CopyOrMove(std::move(sources), target, type == JobType::Move)
                          : app_->Remove(std::move(sources), type == JobType::Delete);
     if (id == 0) return;   // không có gì để làm (ví dụ: di chuyển vào đúng thư mục đang chứa)
-    jobTitles_[id] = title;
+    jobTitles_[id] = std::move(title);
     UpdateShutdownBlock();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }

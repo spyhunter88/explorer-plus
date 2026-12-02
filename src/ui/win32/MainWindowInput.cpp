@@ -111,6 +111,9 @@ void MainWindow::OnLButtonDown(float x, float y, WPARAM keys) {
     case HitKind::TabList:
         ShowTabListMenu(hit.pane);
         break;
+    case HitKind::TabScroll:
+        ScrollTabs(hit.pane, hit.index == 1);
+        break;
     case HitKind::DualToggle:
         ToggleDualPane();
         break;
@@ -331,6 +334,8 @@ void MainWindow::OnLButtonDblClk(float x, float y) {
     else if (hit.kind == HitKind::PreviewSplitter) {
         previewWidth_ = 300;
         InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (hit.kind == HitKind::TabScroll) {
+        ScrollTabs(hit.pane, hit.index == 1);   // bấm nhanh liên tiếp: lần bấm thứ hai đến dưới dạng nháy đúp
     } else if (hit.kind == HitKind::SidebarSection) {
         sidebarCollapsed_ ^= 1u << hit.index;   // nháy đúp = hai lần bấm
         InvalidateRect(hwnd_, nullptr, FALSE);

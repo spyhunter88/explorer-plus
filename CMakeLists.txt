@@ -8,7 +8,7 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # Phiên bản: dùng cho VERSIONINFO của exe và tên gói (tools/package.ps1). Khớp CHANGELOG.md.
-project(ExplorerPlus VERSION 0.10.2 LANGUAGES CXX)
+project(ExplorerPlus VERSION 0.10.3 LANGUAGES CXX)
 
 # Exe tự chứa: CRT tĩnh (/MT, /MTd) — chạy được trên máy không cài VC++ Redistributable / Visual Studio.
 if(MSVC)
@@ -281,6 +281,7 @@ if(WIN32)
         src/ui/win32/Format.cpp
         src/ui/win32/Win32AppHost.cpp
         src/ui/win32/WinEAgent.cpp
+        src/ui/win32/WindowHandoff.cpp
         src/ui/win32/ConflictDialog.cpp
         src/ui/win32/ShellFileOperation.cpp
         src/ui/win32/ProgressDialog.cpp

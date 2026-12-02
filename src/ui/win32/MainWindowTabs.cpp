@@ -350,6 +350,19 @@ void MainWindow::CloseTabsWhere(PaneSide side, const std::function<bool(size_t i
 
 // Nút "N ⌄" cuối thanh tab: danh sách mọi tab của panel (kể cả tab không vẽ được vì thiếu chỗ).
 // Bấm một tab → chuyển sang; ✕ / chuột giữa / Delete → đóng tab đó mà menu vẫn mở.
+// Nút ‹ / ›: dời đoạn tab đang vẽ một tab, không đổi tab đang mở. Tab đang mở được phép bị cuộn khuất
+// tới khi chuyển sang tab khác.
+void MainWindow::ScrollTabs(PaneSide side, bool right) {
+    const int s = static_cast<int>(side);
+    const PaneLayout& L = layout_[s];
+    if (!L.CanScrollTabs(right)) return;
+    const PaneState& pane = tabs_->State().Pane(side);
+    if (pane.tabs.empty()) return;
+    tabFirst_[s] = right ? tabFirst_[s] + 1 : tabFirst_[s] - 1;   // ComputeLayout kẹp lại theo số tab vẽ được
+    tabScrollPin_[s] = pane.tabs[std::min(pane.activeTab, pane.tabs.size() - 1)].id;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void MainWindow::ShowTabListMenu(PaneSide side) {
     edit_.Cancel();
     ActivatePane(side);
@@ -400,7 +413,9 @@ void MainWindow::ShowTabListMenu(PaneSide side) {
         return true;
     });
     if (cmd >= kTabBase && cmd < kTabBase + ids.size()) {
+        tabScrollPin_[static_cast<int>(side)].reset();   // chọn lại chính tab đang mở mà đang bị cuộn khuất: hiện nó
         if (tabs_->FindTab(ids[cmd - kTabBase])) tabs_->ActivateTab(ids[cmd - kTabBase]);
+        InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (cmd == kCloseOthers) {
         if (const TabState* active = ActiveTab(side)) {
             const TabId keep = active->id;
@@ -447,6 +462,15 @@ TabId MainWindow::OpenTab(PaneSide side, const Path& path, bool activate) {
     }
     NewTab(side, path, activate);
     return tabs_->State().Pane(side).tabs.back().id;
+}
+
+void MainWindow::OpenPathsFromOutside(const std::vector<Path>& paths) {
+    edit_.Cancel();
+    for (const Path& p : paths)
+        if (!p.Empty()) OpenTab(ActiveSide(), p, true);
+    if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    SetForegroundWindow(hwnd_);   // instance gửi đã AllowSetForegroundWindow cho tiến trình này
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 std::wstring MainWindow::TabLabel(const TabState& t) const {

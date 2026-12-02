@@ -20,6 +20,7 @@ constexpr float kTabMinW = 112;      // tab hẹp nhất (còn đọc được v
 constexpr float kTabMaxW = 220;
 constexpr float kNewTabW = 36;
 constexpr float kTabListW = 52;     // nút danh sách tab
+constexpr float kTabScrollW = 28;   // nút ‹ / › ở hai đầu thanh tab khi thiếu chỗ
 constexpr float kToolbarH = 44;
 constexpr float kCaptionW = 46;      // nút thu nhỏ / phóng to / đóng
 constexpr float kPathH = 40;         // hàng điều hướng + đường dẫn
@@ -658,10 +659,10 @@ void MainWindow::ComputeLayout() {
         if (tab) LayoutPaneSearch(L, *tab, contentTop);
 
         // Tab.
-        // Tab: co lại tới kTabMinW; vẫn thiếu chỗ thì chỉ vẽ một đoạn tab liên tiếp chứa tab đang mở,
-        // phần còn lại mở từ nút "▾ N" sát mép phải thanh tab.
+        // Tab: co lại tới kTabMinW; vẫn thiếu chỗ thì chỉ vẽ một đoạn tab liên tiếp chứa tab đang mở, hai đầu có
+        // nút ‹ › để dời đoạn đó; phần còn lại cũng mở được từ nút "▾ N" sát mép phải thanh tab.
         L.tabRects.clear();
-        L.tabList = kEmpty;
+        L.tabList = L.tabScroll[0] = L.tabScroll[1] = kEmpty;
         L.tabCount = 0;
         if (tabs_) {
             const PaneState& pane = tabs_->State().Pane(side);
@@ -671,20 +672,35 @@ void MainWindow::ComputeLayout() {
             // Panel trái khi có hai panel: nút nằm cuối thanh tab của nó; còn lại: sát cụm nút bên phải.
             const bool listInStrip = s == 0 && dualPane_;
             const float listW = n >= 2 && listInStrip ? kTabListW : 0;
-            const float avail = std::max(0.0f, L.tabStrip.right - L.tabStrip.left - kNewTabW - listW);
+            float avail = std::max(0.0f, L.tabStrip.right - L.tabStrip.left - kNewTabW - listW);
             size_t fit = std::max<size_t>(1, static_cast<size_t>(avail / kTabMinW));
             size_t first = 0, count = n;
             float tabW = n == 0 ? 0 : std::clamp(avail / static_cast<float>(n), kTabMinW, kTabMaxW);
-            if (n > fit) {
-                count = fit;
-                tabW = std::min(kTabMaxW, avail / static_cast<float>(fit));
-                // Giữ vị trí cuộn cũ nếu tab đang mở vẫn nằm trong đoạn đang vẽ.
+            const bool overflow = n > fit;
+            if (overflow) {
+                // Thiếu chỗ: thêm nút ‹ ở đầu và › ở cuối đoạn tab.
+                avail = std::max(0.0f, avail - 2 * kTabScrollW);
+                fit = std::max<size_t>(1, static_cast<size_t>(avail / kTabMinW));
+                count = std::min(n, fit);
+                tabW = std::min(kTabMaxW, avail / static_cast<float>(count));
                 first = std::min(tabFirst_[s], n - count);
-                if (pane.activeTab < first) first = pane.activeTab;
-                else if (pane.activeTab >= first + count) first = pane.activeTab + 1 - count;
+                // Giữ vị trí cuộn cũ nếu tab đang mở vẫn nằm trong đoạn đang vẽ. Vừa cuộn bằng ‹ › thì tab đang mở
+                // được phép nằm ngoài, tới khi chuyển sang tab khác.
+                const TabId activeId = tabs[std::min(pane.activeTab, n - 1)].id;
+                if (tabScrollPin_[s] != activeId) {
+                    tabScrollPin_[s].reset();
+                    if (pane.activeTab < first) first = pane.activeTab;
+                    else if (pane.activeTab >= first + count) first = pane.activeTab + 1 - count;
+                }
+            } else {
+                tabScrollPin_[s].reset();
             }
             tabFirst_[s] = first;
             float x = L.tabStrip.left;
+            if (overflow) {
+                L.tabScroll[0] = D2D1::RectF(x + 1, 8, x + kTabScrollW - 3, kTitleH - 4);
+                x += kTabScrollW;
+            }
             for (size_t i = first; i < first + count && i < n; ++i) {
                 PaneLayout::TabRect tr;
                 tr.id = tabs[i].id;
@@ -694,6 +710,10 @@ void MainWindow::ComputeLayout() {
                 tr.close = D2D1::RectF(tr.rect.right - 26, mid - 10, tr.rect.right - 6, mid + 10);
                 L.tabRects.push_back(tr);
                 x += tabW;
+            }
+            if (overflow) {
+                L.tabScroll[1] = D2D1::RectF(x + 1, 8, x + kTabScrollW - 3, kTitleH - 4);
+                x += kTabScrollW;
             }
             L.newTab = D2D1::RectF(x + 2, 8, x + 32, kTitleH - 4);
             if (n >= 2) {
@@ -940,6 +960,18 @@ void MainWindow::PaintTabs(PaneSide side) {
     }
     if (hover_.kind == HitKind::NewTab && hover_.pane == side) renderer_.FillRounded(L.newTab, 4, theme_.hover);
     renderer_.Text(Glyph::Add, L.newTab, theme_.textDim, TextStyle::Icon);
+    // Nút ‹ / ›: mờ khi đã tới đầu / cuối; màu nhấn khi tab đang mở bị cuộn khuất về phía đó.
+    if (!L.tabRects.empty() && L.tabScroll[0].right > L.tabScroll[0].left) {
+        for (int i = 0; i < 2; ++i) {
+            const bool enabled = L.CanScrollTabs(i == 1);
+            const bool hidesActive = i == 0 ? pane.activeTab < L.tabRects.front().index
+                                            : pane.activeTab > L.tabRects.back().index;
+            if (enabled && hover_.kind == HitKind::TabScroll && hover_.pane == side && hover_.index == static_cast<size_t>(i))
+                renderer_.FillRounded(L.tabScroll[i], 4, theme_.hover);
+            const D2D1_COLOR_F color = !enabled ? Rgb(0x9A9A9A, 0.55f) : hidesActive ? theme_.accent : theme_.textDim;
+            renderer_.Text(i == 0 ? Glyph::ChevronLeft : Glyph::ChevronRight, L.tabScroll[i], color, TextStyle::Icon);
+        }
+    }
     // Đang kéo tab: vạch chèn ở khe sẽ thả (khe tính theo PaneState::tabs).
     if (tabDropMark_ && tabDropMark_->pane == side) {
         const size_t slot = tabDropMark_->slot;
@@ -1001,6 +1033,13 @@ std::optional<std::pair<D2D1_RECT_F, std::wstring>> MainWindow::TooltipFor(const
     case HitKind::DualToggle:
         return std::pair{dualToggle_, std::wstring(dualPane_ ? L"Close second pane (Ctrl+\\)" : L"Open second pane (Ctrl+\\)")};
     case HitKind::NewTab: return std::pair{L.newTab, std::wstring(L"New tab (Ctrl+T)")};
+    case HitKind::TabScroll: {
+        if (hit.index > 1 || L.tabRects.empty()) return std::nullopt;
+        const size_t hidden = hit.index == 0 ? L.tabRects.front().index : L.tabCount - 1 - L.tabRects.back().index;
+        return std::pair{L.tabScroll[hit.index],
+                         std::wstring(hit.index == 0 ? L"Scroll tabs left" : L"Scroll tabs right") +
+                             (hidden ? L" (" + std::to_wstring(hidden) + L" hidden)" : std::wstring())};
+    }
     case HitKind::TabList:
         return std::pair{L.tabList, L"All tabs (" + std::to_wstring(L.tabCount) + L")" +
                                         (L.tabRects.size() < L.tabCount
@@ -1868,6 +1907,12 @@ Hit MainWindow::HitTest(float x, float y) const {
             const PaneLayout& L = layout_[s];
             if (!L.visible || !Contains(L.tabStrip, x, y)) continue;
             hit.pane = static_cast<PaneSide>(s);
+            for (size_t i = 0; i < 2; ++i) {
+                if (!Contains(L.tabScroll[i], x, y)) continue;
+                hit.kind = HitKind::TabScroll;   // kể cả khi mờ: không thành vùng kéo / nháy đúp phóng to cửa sổ
+                hit.index = i;
+                return hit;
+            }
             for (const auto& tr : L.tabRects) {
                 if (!Contains(tr.rect, x, y)) continue;
                 hit.id = tr.id;
