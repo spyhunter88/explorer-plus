@@ -50,7 +50,7 @@ Chuột phải một ổ USB (USB flash, ổ cứng / SSD gắn ngoài, đầu �
 
 Chỉ ghi HKCU, không cần quyền quản trị: Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định. Bật / tắt trong Cài đặt.
 
-Mở một thư mục từ ngoài app (desktop, Explorer, app khác, jump list) khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ dùng gần nhất. Chỉ khi chưa có cửa sổ nào mới mở cửa sổ mới (kèm các tab của phiên trước). Win+E vẫn luôn mở cửa sổ mới.
+Mở một thư mục từ ngoài app (desktop, Explorer, app khác, jump list) khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ dùng gần nhất. Chỉ khi chưa có cửa sổ nào mới mở cửa sổ mới (kèm các tab của phiên trước). Win+E cũng vậy: thêm tab *This PC* vào cửa sổ dùng gần nhất. Mở app từ Start / taskbar vẫn mở cửa sổ mới.
 
 ## Phiên bản đang chạy
 

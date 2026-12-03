@@ -4,14 +4,18 @@
 // Trên các bản Windows 11 mới (đã thấy trên build 26340), Explorer xử lý Win+E ngay trong tiến trình của nó,
 // không còn đi qua verb "opennewwindow" của CLSID {52205fd8-…} nữa, nên khoá registry ghi đè không có tác dụng.
 // Cách thay: cùng file exe chạy với tham số `--wine-agent` (không có cửa sổ), cài hook bàn phím mức thấp
-// (WH_KEYBOARD_LL), nuốt phím E khi đang giữ phím Windows rồi mở một cửa sổ app mới.
+// (WH_KEYBOARD_LL), nuốt phím E khi đang giữ phím Windows rồi chạy app với `--win-e`.
 // Agent tự chạy khi đăng nhập (HKCU\…\Run) — chỉ khi người dùng bật Win+E trong Cài đặt.
+//
+// `--win-e` (từ agent hoặc khoá registry ở trên): đã có cửa sổ thì thêm tab This PC vào cửa sổ dùng gần nhất
+// (WindowHandoff.h); chưa có thì mở cửa sổ mới như khi mở app.
 
 #include <string>
 
 namespace wine_agent {
 
 constexpr const wchar_t* kArgument = L"--wine-agent";
+constexpr const wchar_t* kLaunchArgument = L"--win-e";
 
 // Vòng lặp của agent (gọi từ wWinMain khi có `--wine-agent`). Trả về mã thoát.
 int Run();

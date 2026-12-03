@@ -5,6 +5,12 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.4] — 2026-12-03
+### Thay đổi
+- **Win+E thêm tab This PC vào cửa sổ đang mở** (cửa sổ được dùng gần nhất, đưa lên trước, như Explorer có tab) thay vì mở cửa sổ mới. Chưa có cửa sổ nào thì mở cửa sổ như cũ. Mở app từ Start / taskbar vẫn mở cửa sổ mới. Khoá registry Win+E đã bật ở bản trước được ghi lại tự động lúc mở app; agent nền đang chạy bản cũ cần đăng nhập lại (hoặc tắt / bật Win+E trong Cài đặt) để nhận cách mới.
+### Sửa lỗi
+- Tìm nhanh (Ctrl+F): icon không còn to tràn sang dòng bên cạnh khi màn hình chứa cửa sổ có tỉ lệ khác màn hình chính (vd. màn hình chính 150%, cửa sổ ở màn hình 100%). Cỡ icon của Shell theo DPI của màn hình chính; giờ icon được co giãn cho vừa ô.
+
 ## [0.10.3] — 2026-12-02
 ### Thay đổi
 - **Mở thư mục từ ngoài app không còn sinh thêm cửa sổ.** Bấm thư mục ở desktop, Explorer, app khác hoặc jump list khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ được dùng gần nhất (đã có tab của thư mục đó thì chuyển sang tab đó), cửa sổ được đưa lên trước. Chưa có cửa sổ nào thì mở như cũ. Win+E, tách tab, workspace ở cửa sổ mới vẫn mở cửa sổ mới. Cửa sổ đang mở hộp thoại modal, đang chạy nền hoặc của exe khác (bản dev / portable / bản cài) không nhận tab.

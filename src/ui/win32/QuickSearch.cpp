@@ -61,13 +61,28 @@ bool IsRemote(const Path& p, std::map<wchar_t, bool>& driveCache) {
     return false;
 }
 
-HIMAGELIST LargeImageList() {
-    static HIMAGELIST list = [] {
+struct IconList {
+    HIMAGELIST list = nullptr;
+    int        size = 0;   // px
+};
+
+// Danh sách icon hệ thống cho ô icon `px`. Cỡ của SHIL_* theo DPI hệ thống (màn hình chính lúc đăng nhập), không theo
+// màn hình đang chứa cửa sổ: ví dụ màn hình chính 150% thì SHIL_LARGE là 48 px dù cửa sổ ở màn hình 100% (ô 32 px).
+// Chọn danh sách nhỏ nhất không phải phóng to; khác cỡ ô thì Paint co giãn khi vẽ.
+IconList IconListFor(int px) {
+    static std::map<int, IconList> cache;
+    if (auto it = cache.find(px); it != cache.end()) return it->second;
+    IconList best;
+    for (const int id : {SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE}) {
         HIMAGELIST l = nullptr;
-        SHGetImageList(SHIL_LARGE, IID_IImageList, reinterpret_cast<void**>(&l));
-        return l;
-    }();
-    return list;
+        if (FAILED(SHGetImageList(id, IID_IImageList, reinterpret_cast<void**>(&l))) || !l) continue;
+        int w = 0, h = 0;
+        ImageList_GetIconSize(l, &w, &h);
+        best = {l, w};
+        if (w >= px) break;
+    }
+    cache.emplace(px, best);
+    return best;
 }
 
 bool g_registered = false;
@@ -470,9 +485,8 @@ void QuickSearch::Paint(HDC target) {
         RECT r{Px(kSide + 6), listTop, W - Px(kSide + 6), listTop + rowH};
         DrawTextW(dc, msg.c_str(), -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
-    HIMAGELIST images = LargeImageList();
-    int iconW = Px(kIconBox), iconH = Px(kIconBox);
-    if (images) ImageList_GetIconSize(images, &iconW, &iconH);
+    const int iconBox = Px(kIconBox);
+    const IconList images = IconListFor(iconBox);
     const bool scroll = static_cast<int>(items_.size()) > rows;
     const int right = W - Px(kSide) - (scroll ? Px(6) : 0);
     for (int i = 0; i < rows; ++i) {
@@ -490,13 +504,17 @@ void QuickSearch::Paint(HDC target) {
             SelectObject(dc, oldPen);
             SelectObject(dc, oldBrush);
         }
-        const int boxX = row.left + Px(8), boxY = row.top + (rowH - Px(kIconBox)) / 2;
-        if (images) {
+        const int boxX = row.left + Px(8), boxY = row.top + (rowH - iconBox) / 2;
+        if (images.list) {
             if (it.icon < 0) it.icon = IconFor(it);
-            ImageList_Draw(images, it.icon, dc, boxX + (Px(kIconBox) - iconW) / 2, boxY + (Px(kIconBox) - iconH) / 2,
-                           ILD_TRANSPARENT);
+            if (images.size == iconBox) {
+                ImageList_Draw(images.list, it.icon, dc, boxX, boxY, ILD_TRANSPARENT);
+            } else if (HICON icon = ImageList_GetIcon(images.list, it.icon, ILD_TRANSPARENT)) {
+                DrawIconEx(dc, boxX, boxY, icon, iconBox, iconBox, 0, nullptr, DI_NORMAL);
+                DestroyIcon(icon);
+            }
         }
-        const int textX = boxX + Px(kIconBox) + Px(10);
+        const int textX = boxX + iconBox + Px(10);
         // Bên phải: số lần đã mở (file hay dùng).
         int textRight = row.right - Px(10);
         if (it.used && !it.directory && it.opens > 0) {

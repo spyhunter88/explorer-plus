@@ -537,7 +537,7 @@ bool SetWinE(bool useThisApp, std::wstring& error) {
             return false;
         }
         // DelegateExecute rỗng: bắt Shell chạy lệnh (default) thay vì handler COM của Explorer.
-        if (!SetString(kWinECommand, nullptr, L"\"" + exe + L"\"", error) ||
+        if (!SetString(kWinECommand, nullptr, L"\"" + exe + L"\" " + wine_agent::kLaunchArgument, error) ||
             !SetString(kWinECommand, L"DelegateExecute", L"", error))
             return false;
         // Windows 11 mới bỏ qua khoá trên → cần thêm tiến trình nền bắt phím (WinEAgent.h).
@@ -674,6 +674,14 @@ void MigrateLegacyInstall() {
     if (replaceDefault) SetDefaultFileManager(true, error);
     if (winE) SetWinE(true, error);
     if (menu || replaceDefault || winE) NotifyShell();
+
+    // Bản 0.10.3 trở về trước: khoá Win+E chạy exe không kèm `--win-e` (luôn mở cửa sổ mới): ghi lại để Win+E thêm tab This PC.
+    if (!winE) {
+        const WinEStatus s = QueryWinE();
+        if (s.kind == WinEStatus::Kind::ThisApp && s.command.find(wine_agent::kLaunchArgument) == std::wstring::npos) {
+            SetString(kWinECommand, nullptr, L"\"" + s.exe + L"\" " + wine_agent::kLaunchArgument, error);
+        }
+    }
 }
 
 void RemoveShellIntegration() {

@@ -99,7 +99,10 @@ LRESULT CALLBACK KeyboardHook(int code, WPARAM wp, LPARAM lp) {
 LRESULT CALLBACK AgentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case kLaunchMessage:
-        Launch(L"");
+        // Không tự gửi tab sang cửa sổ đang mở ở đây: SendMessageTimeout có thể chờ vài giây, trong khi luồng này
+        // còn chạy hook bàn phím của cả hệ thống. Tiến trình con lo việc đó (WinMain).
+        AllowSetForegroundWindow(ASFW_ANY);   // để tiến trình con đưa được cửa sổ nhận tab lên trước
+        Launch(kLaunchArgument);
         return 0;
     case WM_CLOSE:
         DestroyWindow(hwnd);

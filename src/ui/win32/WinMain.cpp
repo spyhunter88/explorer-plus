@@ -35,6 +35,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     // Tham số dòng lệnh: các thư mục cần mở (đường dẫn tương đối → tuyệt đối).
     std::vector<std::wstring> args;
     bool freshWindow = false;          // --new-window: cửa sổ tách ra từ tab (không mở lại tab của phiên)
+    bool fromWinE = false;             // --win-e: Win+E (WinEAgent.h)
     std::optional<RECT> placeAt;       // --rect=l,t,r,b
     std::optional<uint64_t> workspace; // --workspace=<id>: mở các tab của workspace (sidebar, jump list)
     int argc = 0;
@@ -45,6 +46,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
             const std::wstring_view arg(argv[i]);
             if (arg == L"--new-window") {
                 freshWindow = true;
+                continue;
+            }
+            if (arg == wine_agent::kLaunchArgument) {
+                fromWinE = true;
                 continue;
             }
             if (arg.starts_with(L"--workspace=")) {
@@ -78,10 +83,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int showCmd) {
     wine_agent::EnsureRunning();
 
     // Mở thư mục từ ngoài app (desktop, Explorer, app khác, jump list): đã có cửa sổ thì thêm tab vào cửa sổ dùng
-    // gần nhất. Win+E / mở app không kèm thư mục, tách tab, workspace vẫn mở cửa sổ mới. Xem WindowHandoff.h.
-    if (!args.empty() && !freshWindow && !workspace && !placeAt &&
-        window_handoff::SendToRunningWindow(MainWindow::kClassName, args))
+    // gần nhất. Win+E cũng vậy, với tab This PC (như Explorer có tab). Mở app không kèm thư mục (Start, taskbar),
+    // tách tab, workspace vẫn mở cửa sổ mới. Xem WindowHandoff.h.
+    if (fromWinE && args.empty()) {
+        if (!freshWindow && !workspace && !placeAt &&
+            window_handoff::SendToRunningWindow(MainWindow::kClassName, {L"This PC"}))
+            return 0;
+        // Chưa có cửa sổ: mở như mở app (khôi phục tab của phiên trước).
+    } else if (!args.empty() && !freshWindow && !workspace && !placeAt &&
+               window_handoff::SendToRunningWindow(MainWindow::kClassName, args)) {
         return 0;
+    }
 
     // COM STA + OLE (clipboard, menu Shell).
     if (FAILED(OleInitialize(nullptr))) return 1;
