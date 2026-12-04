@@ -1,5 +1,7 @@
 # Thông tin phiên bản
 
+> English: [VERSION.en.md](VERSION.en.md). Nâng phiên bản thì sửa cả hai file.
+
 | | |
 |---|---|
 | Phiên bản hiện tại | **0.10.4** (2026-12-03) |
@@ -25,7 +27,7 @@
 
 1. Sửa số trong `project(… VERSION …)` của `CMakeLists.txt`.
 2. Trong `CHANGELOG.md`, đổi mục *[Chưa phát hành]* thành `## [x.y.z] — YYYY-MM-DD` và mở một mục *[Chưa phát hành]* mới ở trên.
-3. Sửa bảng ở đầu trang này và dòng phiên bản trong `README.md`.
+3. Sửa bảng ở đầu trang này và của [VERSION.en.md](VERSION.en.md), cùng dòng phiên bản trong `README.md`.
 4. Chạy `tools/package.ps1` để tạo gói.
 
 ## Chuyển từ bản cũ (trước 0.8.0)
