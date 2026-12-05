@@ -127,6 +127,8 @@ NSString* JobTitleText(JobType type, const std::vector<Path>& sources, const Pat
     case JobType::Move: return [NSString stringWithFormat:@"Moving %@ from %@ to %@", what, from, TabTitle(target)];
     case JobType::Trash: return [NSString stringWithFormat:@"Moving %@ from %@ to the Trash", what, from];
     case JobType::Delete: return [NSString stringWithFormat:@"Permanently deleting %@ from %@", what, from];
+    case JobType::Rename: return [NSString stringWithFormat:@"Renaming %@ in %@", what, from];
+    case JobType::Restore: return [NSString stringWithFormat:@"Restoring %@ from the Trash", what];
     }
     return what;
 }
@@ -138,6 +140,8 @@ NSString* JobSummary(const JobProgress& j) {
     case JobType::Move: type = @"Move"; break;
     case JobType::Trash: type = @"Trash"; break;
     case JobType::Delete: type = @"Permanent delete"; break;
+    case JobType::Rename: type = @"Rename"; break;
+    case JobType::Restore: type = @"Restore"; break;
     }
     NSMutableString* s = [NSMutableString stringWithString:type];
     switch (j.state) {

@@ -47,6 +47,8 @@ An AppKit UI for macOS is in progress.
 - **Background file operations**: copy / move / delete queued per drive, with Pause / Cancel and a side-by-side
   conflict dialog, or the Windows dialogs if you prefer. In the progress dialog, the source and destination folder
   names are links: click to open the folder in a new tab, right-click to copy its path.
+- **Undo (Ctrl+Z)** for moves, renames and deletes to the Recycle Bin (restored to where they were), up to the last 32
+  actions like File Explorer.
 - **Drag & drop and clipboard** interoperate with Explorer, the Desktop, WinRAR / 7-Zip and mail attachments.
 - **Context menu**: a compact Windows 11-style menu (Compress to ZIP, Extract, Open Terminal, Eject / Format for USB
   drives…) or the full Explorer menu.
@@ -55,6 +57,8 @@ An AppKit UI for macOS is in progress.
 - **One window, more tabs**: a folder opened from outside the app (Desktop, Explorer, another app, the jump list)
   becomes a new tab in the window you used last, and Win+E adds a *This PC* tab there. A new window opens only when
   none is open yet, or when you start the app from Start / the taskbar.
+- **"Show in folder" selects the file**: Chrome / Edge / Firefox downloads and other apps open the folder in
+  ExplorerPlus with the file already selected (with "replace default" on).
 - **Portable mode**: put an empty `ExplorerPlus.datadir` file next to the exe to keep settings beside it.
 
 Full list and usage: [GUIDE/FEATURES.md](GUIDE/FEATURES.md) · Changes: [CHANGELOG.md](CHANGELOG.md)
@@ -118,11 +122,11 @@ More: [GUIDE/DEVELOPMENT.md](GUIDE/DEVELOPMENT.md), [GUIDE/compatibility/MACOS.m
 ## Continuous integration
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds and tests on Windows and macOS for every push and
-pull request, and uploads the packages as workflow artifacts. Pushing a tag such as `v0.10.4` also creates a GitHub
+pull request, and uploads the packages as workflow artifacts. Pushing a tag such as `v0.10.5` also creates a GitHub
 Release with the Windows zip + installer and the macOS zip attached.
 
 ```bash
-git tag v0.10.4 && git push origin v0.10.4
+git tag v0.10.5 && git push origin v0.10.5
 ```
 
 The tag should match `project(ExplorerPlus VERSION …)` in `CMakeLists.txt`.
@@ -141,7 +145,7 @@ The tag should match `project(ExplorerPlus VERSION …)` in `CMakeLists.txt`.
 
 ## Version
 
-Current version: **0.10.4** (2026-12-03). See [GUIDE/VERSION.en.md](GUIDE/VERSION.en.md) (English) or
+Current version: **0.10.5** (2026-12-05). See [GUIDE/VERSION.en.md](GUIDE/VERSION.en.md) (English) or
 [GUIDE/VERSION.md](GUIDE/VERSION.md) (tiếng Việt) for numbering rules and how to bump the version.
 Settings → *About* shows the exact version, build date and commit of the running build.
 

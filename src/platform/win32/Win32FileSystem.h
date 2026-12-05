@@ -34,8 +34,10 @@ public:
                       const CancellationToken& cancel) override;
     Result<void> CopyLink(const Path& src, const Path& dst) override;
     Result<void> Trash(const Path& path) override;
+    // Báo chỗ của từng mục trong Thùng rác (ITrashSink::OnItemTrashedAs) để hoàn tác được.
     Result<void> TrashMany(const std::vector<Path>& paths, ITrashSink& sink,
                            const CancellationToken& cancel) override;
+    Result<void> RestoreFromTrash(const Path& trashed, const Path& original, bool overwrite) override;
     Result<void> Delete(const Path& path, const CancellationToken& cancel) override;
     Result<void> MakeDirectory(const Path& path) override;
     Result<void> Rename(const Path& path, std::string_view newName) override;

@@ -3,6 +3,7 @@
 #include "win32/Win32Util.h"
 
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <winioctl.h>
 #include <wrl/client.h>
@@ -691,7 +692,7 @@ public:
     HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD, IShellItem*) override {
         return Stopped() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
     }
-    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* item, HRESULT hr, IShellItem*) override {
+    HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* item, HRESULT hr, IShellItem* recycled) override {
         PWSTR name = nullptr;
         if (!item || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) || !name) return S_OK;
         const std::wstring key = LowerPath(name);
@@ -702,6 +703,12 @@ public:
         index_.erase(it);
         Result<void> r;
         if (FAILED(hr)) r = MakeUnexpected(ErrorFromHResult(hr, paths_[i]));
+        // Mục trong Thùng rác: "<ổ>\$Recycle.Bin\<SID>\$R<id>[.đuôi]" — để hoàn tác (RestoreFromTrash).
+        PWSTR where = nullptr;
+        if (SUCCEEDED(hr) && recycled && SUCCEEDED(recycled->GetDisplayName(SIGDN_FILESYSPATH, &where)) && where) {
+            sink_.OnItemTrashedAs(i, FromNativePath(where));
+            CoTaskMemFree(where);
+        }
         if (!sink_.OnItemDone(i, r)) stopped_ = true;
         return Stopped() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
     }
@@ -821,6 +828,47 @@ Result<void> Win32FileSystem::TrashMany(const std::vector<Path>& paths, ITrashSi
             if (auto r = runBatch(); !r) return r;
     }
     return runBatch();
+}
+
+// Thùng rác của Windows (Vista trở đi): mỗi mục là một cặp trong "<ổ>\$Recycle.Bin\<SID>\": $R<id>[.đuôi] là chính
+// mục đó (đã đổi tên), $I<id>[.đuôi] ghi đường dẫn gốc và giờ xoá. Khôi phục = đổi tên $R về chỗ cũ (cùng ổ nên tức
+// thì, kể cả thư mục lớn) rồi xoá $I — việc Thùng rác làm khi bấm Restore.
+Result<void> Win32FileSystem::RestoreFromTrash(const Path& trashed, const Path& original, bool overwrite) {
+    const std::string_view name = trashed.FileName();
+    const auto bin = trashed.Parent();
+    const auto binRoot = bin ? bin->Parent() : std::nullopt;
+    if (name.size() < 3 || name.substr(0, 2) != "$R" || !binRoot ||
+        _wcsicmp(Widen(binRoot->FileName()).c_str(), L"$Recycle.Bin") != 0)
+        return MakeFsError(FsErrorCode::InvalidName, trashed);
+
+    const std::wstring nsrc = ToNativePath(trashed);
+    const std::wstring ndst = ToNativePath(original);
+    const DWORD sa = GetFileAttributesW(nsrc.c_str());
+    if (sa == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return Fail(err, trashed);
+        FsError e{FsErrorCode::NotFound, original, static_cast<int64_t>(err), "It is no longer in the Recycle Bin"};
+        return MakeUnexpected(e);
+    }
+    const DWORD da = GetFileAttributesW(ndst.c_str());
+    if (da != INVALID_FILE_ATTRIBUTES &&
+        (!overwrite || (da & FILE_ATTRIBUTE_DIRECTORY) || (sa & FILE_ATTRIBUTE_DIRECTORY)))
+        return MakeFsError(FsErrorCode::AlreadyExists, original);
+    if (!MoveFileExW(nsrc.c_str(), ndst.c_str(), overwrite ? MOVEFILE_REPLACE_EXISTING : 0)) {
+        const DWORD err = GetLastError();
+        return Fail(err, DestinationRelated(err) ? original : trashed);
+    }
+    // Không xoá được $I: Thùng rác tự bỏ qua mục đã mất $R.
+    Utf8 info = "$I";
+    info += name.substr(2);
+    DeleteFileW(ToNativePath(bin->Join(info)).c_str());
+
+    // Báo Shell: cửa sổ Thùng rác đang mở và thư mục nhận mục cập nhật ngay.
+    const bool dir = (sa & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const std::wstring shellSrc = ToShellPath(trashed), shellDst = ToShellPath(original);
+    SHChangeNotify(dir ? SHCNE_RMDIR : SHCNE_DELETE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, shellSrc.c_str(), nullptr);
+    SHChangeNotify(dir ? SHCNE_MKDIR : SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, shellDst.c_str(), nullptr);
+    return {};
 }
 
 Result<void> Win32FileSystem::Delete(const Path& path, const CancellationToken& cancel) {

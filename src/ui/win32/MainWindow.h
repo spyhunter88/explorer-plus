@@ -60,6 +60,7 @@
 #include "SettingsDialog.h"
 #include "ShellFileOperation.h"
 #include "ShellIntegration.h"
+#include "ShellWindowRegistration.h"
 #include "TabManager.h"
 #include "Theme.h"
 #include "VirtualFS.h"
@@ -467,6 +468,7 @@ private:
     void NavigateActive(const Path& path);
     void CopyOrMoveToOtherPane(bool move);
     void DeleteSelected(bool permanent);
+    void Undo();   // Ctrl+Z: hoàn tác di chuyển / đổi tên / xoá vào Thùng rác gần nhất
     void BeginRename();
     void BeginNewFolder();
     void BeginEditPath(PaneSide side);
@@ -485,6 +487,10 @@ private:
     // Thư mục mở từ ngoài app, do instance mới chuyển sang (WM_COPYDATA, WindowHandoff.h): mỗi thư mục một tab ở
     // panel đang chọn (đã có tab thì chuyển sang tab đó), rồi đưa cửa sổ lên trước.
     void OpenPathsFromOutside(const std::vector<Path>& paths);
+    // "Show in folder" của app khác (SHOpenFolderAndSelectItems — ShellWindowRegistration.h): đăng ký thư mục của
+    // tab đang mở (gọi mỗi frame, chỉ làm việc khi thư mục đổi), và chọn mục được yêu cầu.
+    void SyncShellWindow();
+    void OnShellSelectItem(const Path& dir, const std::wstring& name, bool deselectOthers);
     std::wstring TabLabel(const TabState& tab) const;   // tiêu đề tab: ổ đĩa có cả nhãn ("DATA (D:)")
     void CloseActiveTab();
     void CloseTab(TabId id);   // tab cuối của panel trái → đóng app; của panel phải → tắt hai panel
@@ -690,6 +696,10 @@ private:
     std::unique_ptr<IconCache>        icons_;
     std::unique_ptr<BackgroundRunner> runner_;
     std::unique_ptr<ShellFileOperations> shellOps_;   // chế độ hộp thoại Windows
+    ShellWindowRegistration shellWindow_;              // cửa sổ trong IShellWindows ("Show in folder" chọn được file)
+    Path                    shellWantPath_;            // thư mục đã gửi đi dựng PIDL để đăng ký (SyncShellWindow)
+    Path                    shellSelectDir_;           // lần "Show in folder" gần nhất: thư mục + các tên đã nhận
+    std::vector<Utf8>       shellSelectNames_;
 
     D2DRenderer renderer_;
     Theme       theme_ = MakeTheme(false);

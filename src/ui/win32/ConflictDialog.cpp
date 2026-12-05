@@ -149,7 +149,8 @@ INT_PTR CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         if (auto parent = ctx->target->Parent()) folder = TabTitle(*parent);
         const std::wstring title = L"\"" + TabTitle(*ctx->target) + L"\" already exists in \"" + folder + L"\"";
         SetDlgItemTextW(dlg, kIdTitle, title.c_str());
-        SetDlgItemTextW(dlg, kIdSrcName, TabTitle(*ctx->source).c_str());
+        // Khôi phục: nguồn mang tên nội bộ của Thùng rác ("$R1A2B3C.txt") → hiện tên gốc.
+        SetDlgItemTextW(dlg, kIdSrcName, TabTitle(ctx->type == JobType::Restore ? *ctx->target : *ctx->source).c_str());
         SetDlgItemTextW(dlg, kIdDstName, TabTitle(*ctx->target).c_str());
         SetDlgItemTextW(dlg, kIdSrcInfo, InfoText(ctx->src, ctx->dst).c_str());
         SetDlgItemTextW(dlg, kIdDstInfo, InfoText(ctx->dst, ctx->src).c_str());
@@ -219,7 +220,10 @@ ConflictDecision ShowNameConflictDialog(HWND owner, const Path& source, const Pa
     constexpr DWORD kText = SS_LEFT | SS_NOPREFIX;
     constexpr DWORD kName = SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS;
     constexpr DWORD kPush = BS_PUSHBUTTON | WS_TABSTOP;
-    const wchar_t* srcLabel = type == JobType::Move ? L"Moving" : L"Copying";
+    const wchar_t* srcLabel = type == JobType::Move      ? L"Moving"
+                              : type == JobType::Rename  ? L"Renaming"
+                              : type == JobType::Restore ? L"Restoring"
+                                                         : L"Copying";
 
     DialogTemplate t(L"Replace or skip", 330, 148);
     t.Add(DialogTemplate::kStatic, kName, 10, 8, 310, 16, kIdTitle, L"");

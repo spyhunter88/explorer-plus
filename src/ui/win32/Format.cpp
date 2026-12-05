@@ -76,6 +76,8 @@ std::wstring JobTypeText(JobType type) {
     case JobType::Move: return L"Move";
     case JobType::Trash: return L"Recycle";
     case JobType::Delete: return L"Permanent delete";
+    case JobType::Rename: return L"Rename";
+    case JobType::Restore: return L"Restore";
     }
     return {};
 }

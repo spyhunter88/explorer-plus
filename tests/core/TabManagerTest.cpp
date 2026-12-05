@@ -1,6 +1,7 @@
 // Kiểm tra TabManager + VirtualFS với FakeFileSystem, FakeWatcher và QueueAppHost.
 // Luồng test đóng vai UI thread: mọi thao tác TabManager và PumpUntil chạy trên nó.
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -231,6 +232,62 @@ TEST(Tabs_WatcherUpdatePreservesSelectionByName) {
 
     f.host.PumpFor(50ms);
     CHECK(f.fs.enumerateCalls == 2);   // 1 lần tải + 1 lần sau debounce
+}
+
+// Xoá mục đang focus: focus (và chọn) mục còn lại ngay trước nó, không nhảy về đầu danh sách.
+TEST(Tabs_DeletedFocusMovesToPreviousItem) {
+    Fixture f;
+    f.fs.AddFile("/a/file30.txt", 1);
+    const TabId id = f.tabs->NewTab(PaneSide::Left, Path("/a"));
+    REQUIRE(f.WaitIdle(id));
+    REQUIRE(f.Rows(id) == (Rows_t{"Sub", "file2.txt", "file10.txt", "file30.txt"}));
+
+    auto focusName = [&]() -> std::string {
+        const TabState& t = f.Tab(id);
+        return t.selection.focus ? f.EntryName(id, *t.selection.focus) : std::string("(none)");
+    };
+    auto selectedNames = [&] {
+        std::vector<std::string> out;
+        for (uint32_t e : f.Tab(id).selection.entries) out.push_back(f.EntryName(id, e));
+        return out;
+    };
+    auto removeAndWait = [&](std::vector<std::string> names, const Rows_t& expect) {
+        ChangeBatch batch;
+        for (const auto& n : names) {
+            f.fs.Remove("/a/" + n);
+            batch.changes.push_back({ChangeKind::Removed, n, {}});
+        }
+        f.watcher.Fire(Path("/a"), batch);
+        return f.host.PumpUntil([&] { return f.Rows(id) == expect; });
+    };
+
+    // Chọn file10 + file30 (focus file30), xoá cả hai → focus file2 (mục còn lại ngay trước).
+    Selection sel;
+    sel.entries = {*f.EntryIndex(id, "file10.txt"), *f.EntryIndex(id, "file30.txt")};
+    std::sort(sel.entries.begin(), sel.entries.end());
+    sel.anchor = *f.EntryIndex(id, "file10.txt");
+    sel.focus = *f.EntryIndex(id, "file30.txt");
+    f.tabs->SetSelection(id, sel);
+    REQUIRE(removeAndWait({"file10.txt", "file30.txt"}, Rows_t{"Sub", "file2.txt"}));
+    CHECK(focusName() == "file2.txt");
+    CHECK(selectedNames() == (std::vector<std::string>{"file2.txt"}));
+    REQUIRE(f.Tab(id).selection.anchor.has_value());
+    CHECK(f.EntryName(id, *f.Tab(id).selection.anchor) == "file2.txt");
+
+    // Mục đầu tiên bị xoá: không có mục trước → mục ngay sau.
+    f.fs.AddFile("/a/file5.txt", 1);
+    f.watcher.Fire(Path("/a"), ChangeBatch{});
+    REQUIRE(f.host.PumpUntil([&] { return f.Rows(id) == Rows_t{"Sub", "file2.txt", "file5.txt"}; }));
+    Selection first;
+    first.entries = {*f.EntryIndex(id, "Sub")};
+    first.anchor = first.focus = *f.EntryIndex(id, "Sub");
+    f.tabs->SetSelection(id, first);
+    REQUIRE(removeAndWait({"Sub"}, Rows_t{"file2.txt", "file5.txt"}));
+    CHECK(focusName() == "file2.txt");
+
+    // Mục khác (không phải focus) bị xoá: giữ nguyên focus.
+    REQUIRE(removeAndWait({"file5.txt"}, Rows_t{"file2.txt"}));
+    CHECK(focusName() == "file2.txt");
 }
 
 TEST(Tabs_SortAndFilterSync) {

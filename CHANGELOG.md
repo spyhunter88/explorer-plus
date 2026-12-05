@@ -5,6 +5,13 @@ Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử com
 
 ## [Chưa phát hành]
 
+## [0.10.5] — 2026-12-05
+### Thêm
+- **Ctrl+Z hoàn tác thao tác file**, như File Explorer: di chuyển (cắt-dán, kéo-thả, F6) đưa mục về đúng thư mục và tên cũ (kể cả khi đã chọn *Keep both*); đổi tên trả lại tên cũ; xoá vào Thùng rác khôi phục về chỗ cũ (tạo lại thư mục chứa nếu nó đã bị xoá). Nhớ 32 thao tác gần nhất của mỗi cửa sổ (giới hạn của Explorer từ Windows Vista); bấm nhiều lần thì hoàn tác lần lượt đúng thứ tự. Hoàn tác chạy như mọi thao tác file: có hộp thoại tiến độ khi lâu (nhiều mục, khác ổ), hỏi Replace / Keep both / Skip khi chỗ cũ đã có mục cùng tên, báo lỗi nếu mục đã bị dọn khỏi Thùng rác. Xong thì chọn sẵn các mục vừa trả về. Không hoàn tác: copy, xoá vĩnh viễn, tạo thư mục, và thao tác chạy bằng hộp thoại Windows (những thao tác đó nằm trong lịch sử Ctrl+Z của File Explorer).
+- **"Show in folder" chọn sẵn file**: *Show in folder* trong danh sách tải về của Chrome / Edge, *Open containing folder* của Firefox, trình tải torrent… (mọi app gọi `SHOpenFolderAndSelectItems`) giờ mở thư mục trong ExplorerPlus **và chọn đúng file đó**, cuộn tới nó. Trước đây app chỉ nhận được đường dẫn thư mục. Cần bật *Replace default* (Cài đặt → Windows integration) để app khác mở thư mục bằng ExplorerPlus; thư mục đang mở sẵn ở tab hiện tại thì chọn ngay, không mở thêm tab.
+### Sửa lỗi
+- Xoá (hoặc chuyển đi) mục đang chọn: con trỏ chọn chuyển sang mục còn lại ngay trước nó (không có thì mục ngay sau) thay vì mất, nên phím mũi tên đi tiếp từ đó thay vì nhảy về đầu danh sách.
+
 ## [0.10.4] — 2026-12-03
 ### Thay đổi
 - **Win+E thêm tab This PC vào cửa sổ đang mở** (cửa sổ được dùng gần nhất, đưa lên trước, như Explorer có tab) thay vì mở cửa sổ mới. Chưa có cửa sổ nào thì mở cửa sổ như cũ. Mở app từ Start / taskbar vẫn mở cửa sổ mới. Khoá registry Win+E đã bật ở bản trước được ghi lại tự động lúc mở app; agent nền đang chạy bản cũ cần đăng nhập lại (hoặc tắt / bật Win+E trong Cài đặt) để nhận cách mới.

@@ -723,6 +723,7 @@ bool MainWindow::OnKeyDown(UINT vk, bool alt) {
             return true;
         case 'X': ClipboardCopy(true); return true;
         case 'V': ClipboardPaste(); return true;
+        case 'Z': if (!shift) Undo(); return !shift;
         case 'T': NewTab(ActiveSide(), tab ? tab->currentPath : env_.HomeDirectory(), true); return true;
         case 'W': CloseActiveTab(); return true;
         case 'R': RefreshActive(); return true;

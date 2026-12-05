@@ -823,6 +823,7 @@ std::wstring MainWindow::BannerText(const TabState& tab) const {
 // ---------------------------------------------------------------------------
 
 void MainWindow::Paint() {
+    SyncShellWindow();
     if (!tabs_) return;
     ApplyPendingSelections();
     UpdateLoadingTimer();   // có tab đang tải: vẽ lại theo nhịp tới khi xong

@@ -1,5 +1,5 @@
 #pragma once
-// Hàng đợi thao tác file nền (copy/move/trash/delete).
+// Hàng đợi thao tác file nền (copy/move/trash/delete, và rename/restore khi hoàn tác).
 // Xem docs/ARCHITECTURE.md §9 (QĐ-5).
 //
 // - Mỗi ổ VẬT LÝ đích (VolumeInfo::physicalId) có một lane chạy tuần tự từng job.
@@ -33,7 +33,9 @@ class ILaneLock;
 
 using JobId = uint64_t;
 
-enum class JobType : uint8_t { Copy, Move, Trash, Delete };
+// Rename: đổi tên sources[i] thành targets[i] (cùng thư mục). Restore: đưa sources[i] (chỗ trong Thùng rác, xem
+// JobResult của job Trash) về targets[i]. Cả hai dùng cho hoàn tác (AppController::Undo).
+enum class JobType : uint8_t { Copy, Move, Trash, Delete, Rename, Restore };
 
 enum class JobState : uint8_t {
     Queued,
@@ -54,7 +56,28 @@ struct JobRequest {
     JobType           type = JobType::Copy;
     std::vector<Path> sources;
     Path              targetDir;   // bỏ trống với Trash/Delete
+    // Không rỗng: đích đầy đủ của từng nguồn (cùng số phần tử với sources), thay cho targetDir / tên nguồn; thư mục
+    // cha còn thiếu được tạo lại. Bắt buộc với Rename / Restore; Copy / Move dùng khi hoàn tác (mỗi mục về chỗ cũ).
+    std::vector<Path> targets;
 };
+
+// Một mục gốc (sources[i]) đã xong trọn vẹn: trước ở `from`, nay ở `to` — Copy / Move / Rename / Restore: chỗ mới
+// (kể cả tên "(2)" khi chọn Keep both); Trash: chỗ trong Thùng rác (chỉ khi platform báo được). Mục bị bỏ qua, lỗi
+// một phần, hay thư mục được gộp vào thư mục đã có không có ở đây. Delete: luôn rỗng.
+struct JobItemDone {
+    Path from;
+    Path to;
+};
+
+struct JobResult {
+    JobId                    id = 0;
+    JobType                  type = JobType::Copy;
+    JobState                 state = JobState::Completed;
+    std::vector<JobItemDone> items;
+};
+
+// Chạy trên UI thread khi job kết thúc (kể cả bị huỷ).
+using FinishedHandler = std::function<void(const JobResult&)>;
 
 // Với xung đột tên (error.code == AlreadyExists): UI cho chọn Overwrite / Rename / Skip / CancelJob.
 // Với lỗi khác (AccessDenied, InUse, DiskFull...):  UI cho chọn Retry / Skip / CancelJob.
@@ -111,6 +134,7 @@ public:
     JobQueue& operator=(const JobQueue&) = delete;
 
     void  SetConflictHandler(ConflictHandler handler);
+    void  SetFinishedHandler(FinishedHandler handler);
     JobId Submit(JobRequest request);
     void  Pause(JobId id);
     void  Resume(JobId id);
@@ -146,6 +170,9 @@ private:
     void RunCopyOrMove(Job& job);
     void RunTrash(Job& job);
     void RunDelete(Job& job);
+    void RunRenameOrRestore(Job& job);
+    void ReportFinished(Job& job);
+    void EnsureParent(const Path& path);   // tạo các thư mục cha còn thiếu (hoàn tác về chỗ cũ đã bị xoá)
     bool Scan(Job& job, const std::vector<size_t>& tops, ScanTree& tree, std::vector<bool>& topClean);
     void ExecuteItems(Job& job, const ScanTree& tree, std::vector<bool>& topClean, bool deleteSourceAfterCopy);
     Outcome Attempt(Job& job, const Path& source, Path& target, bool isNameConflictPossible,
@@ -172,6 +199,7 @@ private:
     std::atomic<bool>       stopping_{false};
 
     ConflictHandler                                         conflictHandler_;
+    FinishedHandler                                         finishedHandler_;
     JobId                                                   nextId_ = 1;
     std::map<JobId, std::unique_ptr<Job>>                   jobs_;
     std::deque<JobId>                                       routerQueue_;

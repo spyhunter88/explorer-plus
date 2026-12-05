@@ -42,6 +42,7 @@ Chuột phải một ổ USB (USB flash, ổ cứng / SSD gắn ngoài, đầu �
 ## Thao tác file
 
 - Copy / di chuyển / xoá chạy nền theo hàng đợi từng ổ, có Pause / Cancel, hộp thoại trùng tên so sánh hai file; hoặc dùng hộp thoại của Windows.
+- Ctrl+Z hoàn tác di chuyển, đổi tên và xoá vào Thùng rác (khôi phục về chỗ cũ), tối đa 32 bước gần nhất như File Explorer; nhiều mục thì có hộp thoại tiến độ, trùng tên thì hỏi. Copy và xoá vĩnh viễn không hoàn tác được.
 - Trong hộp thoại tiến độ, tên thư mục nguồn / đích có màu liên kết: bấm để mở ở tab mới, chuột phải để *Open folder* hoặc *Copy path*.
 - Kéo-thả với Explorer, Desktop và các nguồn giải nén khi thả (WinRAR, 7-Zip, đính kèm mail); clipboard dùng chung với Explorer (mục vừa cắt vẽ mờ).
 - Menu chuột phải gọn kiểu Windows 11 hoặc menu Explorer đầy đủ; nén thành ZIP, giải nén (*Extract*).
@@ -49,6 +50,8 @@ Chuột phải một ổ USB (USB flash, ổ cứng / SSD gắn ngoài, đầu �
 ## Tích hợp Windows
 
 Chỉ ghi HKCU, không cần quyền quản trị: Win+E mở ExplorerPlus, mục "Open with ExplorerPlus" trong menu chuột phải của Explorer, thay Explorer làm trình mở thư mục mặc định. Bật / tắt trong Cài đặt.
+
+*Show in folder* của trình duyệt (danh sách tải về của Chrome / Edge, Firefox) và các app khác mở thư mục trong ExplorerPlus rồi chọn sẵn đúng file, như Explorer (cần bật "Replace default").
 
 Mở một thư mục từ ngoài app (desktop, Explorer, app khác, jump list) khi đã có cửa sổ ExplorerPlus: thư mục mở thành tab mới trong cửa sổ dùng gần nhất. Chỉ khi chưa có cửa sổ nào mới mở cửa sổ mới (kèm các tab của phiên trước). Win+E cũng vậy: thêm tab *This PC* vào cửa sổ dùng gần nhất. Mở app từ Start / taskbar vẫn mở cửa sổ mới.
 

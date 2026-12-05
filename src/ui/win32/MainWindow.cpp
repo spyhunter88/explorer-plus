@@ -133,10 +133,23 @@ void MainWindow::OnCreated() {
     tabs_ = &app_->Tabs();
     jobs_ = app_->Jobs();
     jobs_->SetConflictHandler([this](const ConflictRequest& r, ConflictReply reply) { OnConflict(r, std::move(reply)); });
+    // Ctrl+Z (MainWindow::Undo): job hoàn tác hiện trong hộp thoại tiến độ như mọi job.
+    app_->SetUndoSubmittedHandler([this](JobId id, const JobRequest& r) {
+        const std::vector<Path>& shown = r.type == JobType::Restore ? r.targets : r.sources;
+        Path target;
+        if (!r.targets.empty())
+            if (auto parent = r.targets.front().Parent()) target = *parent;
+        jobTitles_[id] = JobTitle(r.type, shown, target);
+        UpdateShutdownBlock();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    });
     // Icon / thumbnail xếp hàng theo vùng I/O: icon của file trên share chết không giữ icon của SSD lại.
     icons_ = std::make_unique<IconCache>(iconProvider_, host_, [this](const Path& p) { return fs_.IoDomain(p); });
     runner_ = std::make_unique<BackgroundRunner>();
     shellOps_ = std::make_unique<ShellFileOperations>(hwnd_, kShellOpDoneMessage);
+    shellWindow_.Attach(hwnd_, [this](const Path& dir, const std::wstring& name, bool deselectOthers) {
+        OnShellSelectItem(dir, name, deselectOthers);
+    });
 
     // Khôi phục phiên làm việc.
     showHidden_ = session_.showHidden;
@@ -290,6 +303,8 @@ HWND MainWindow::DialogOwner() const {
 void MainWindow::EnterBackgroundMode() {
     SaveSessionNow();
     backgroundMode_ = true;
+    shellWindow_.Revoke();   // cửa sổ sắp ẩn: "Show in folder" không được chọn vào đây nữa
+    shellWantPath_ = Path();
     edit_.Cancel();
     UpdateProgressDialog();          // tạo hộp thoại nếu chưa có
     progress_.SetBackground(true);   // nút taskbar + ghi chú; vẫn hiện khi cửa sổ chính bị ẩn
@@ -391,9 +406,19 @@ JobTitleParts MainWindow::JobTitle(JobType type, const std::vector<Path>& source
     case JobType::Move:
     case JobType::Trash: parts = {text(L"Moving "), what}; break;
     case JobType::Delete: parts = {text(L"Permanently deleting "), what}; break;
+    case JobType::Rename: parts = {text(L"Renaming "), what}; break;
+    case JobType::Restore: parts = {text(L"Restoring "), what}; break;   // sources: chỗ cũ (tên gốc), không phải $R…
+    }
+    if (type == JobType::Restore) {
+        parts.push_back(text(L" from the Recycle Bin"));
+        if (!fromDir.Empty()) {
+            parts.push_back(text(L" to "));
+            parts.push_back(folder(fromDir));
+        }
+        return parts;
     }
     if (!fromDir.Empty()) {
-        parts.push_back(text(L" from "));
+        parts.push_back(text(type == JobType::Rename ? L" in " : L" from "));
         parts.push_back(folder(fromDir));
     }
     if (type == JobType::Copy || type == JobType::Move) {
@@ -501,6 +526,7 @@ void MainWindow::SaveSessionNow() {
 
 void MainWindow::OnDestroy() {
     window_handoff::Unmark(hwnd_);
+    shellWindow_.Revoke();
     if (clipboardListener_) {
         RemoveClipboardFormatListener(hwnd_);
         clipboardListener_ = false;

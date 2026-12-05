@@ -157,6 +157,14 @@ void MainWindow::SubmitJob(JobType type, std::vector<Path> sources, Path target)
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+// Ctrl+Z: hoàn tác thao tác gần nhất của cửa sổ này (AppController::Undo). Lịch sử trống: không làm gì, như Explorer.
+// Thao tác chạy bằng hộp thoại của Windows (Cài đặt) nằm trong lịch sử hoàn tác của File Explorer, không ở đây.
+void MainWindow::Undo() {
+    if (!app_) return;
+    const TabState* tab = ActiveTab();
+    if (app_->Undo(tab ? tab->id : TabId{})) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void MainWindow::BeginRename() {
     const TabState* tab = ActiveTab();
     if (!tab || !tab->selection.focus) return;
@@ -891,8 +899,13 @@ void MainWindow::ProcessConflicts() {
         }
         std::wstring instruction = nameConflict ? L"\"" + TabTitle(r.target) + L"\" already exists in the destination"
                                                 : ErrorText(r.error);
-        std::wstring content = L"Source: " + DisplayPath(r.source);
-        if (!r.target.Empty() && !(r.target == r.source)) content += L"\nDestination: " + DisplayPath(r.target);
+        std::wstring content;
+        if (type == JobType::Restore) {   // nguồn là tên nội bộ của Thùng rác: hiện chỗ sẽ khôi phục về
+            content = L"Restoring from the Recycle Bin to: " + DisplayPath(r.target);
+        } else {
+            content = L"Source: " + DisplayPath(r.source);
+            if (!r.target.Empty() && !(r.target == r.source)) content += L"\nDestination: " + DisplayPath(r.target);
+        }
 
         const TASKDIALOG_BUTTON conflictButtons[] = {{100, L"Replace"}, {101, L"Keep both (rename)"}, {102, L"Skip"}};
         const TASKDIALOG_BUTTON errorButtons[] = {{200, L"Try again"}, {201, L"Skip"}};

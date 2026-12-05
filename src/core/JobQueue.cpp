@@ -10,6 +10,21 @@
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
+namespace {
+
+// Đích của nguồn thứ i: targets[i] nếu job có danh sách đích riêng, ngược lại targetDir/<tên nguồn>.
+Path TargetOf(const JobRequest& r, size_t i) {
+    return r.targets.empty() ? r.targetDir.Join(r.sources[i].FileName()) : r.targets[i];
+}
+
+Path TargetDirOf(const JobRequest& r, size_t i) {
+    if (r.targets.empty()) return r.targetDir;
+    auto parent = r.targets[i].Parent();
+    return parent ? *parent : Path();
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // Cấu trúc nội bộ
 // ---------------------------------------------------------------------------
@@ -35,6 +50,8 @@ struct JobQueue::Job final : IProgressSink {
     std::optional<ConflictDecision> nameConflictPolicy;   // "áp dụng cho tất cả" với AlreadyExists
     std::optional<ConflictDecision> errorPolicy;          // "áp dụng cho tất cả" với lỗi khác
     uint64_t                        completedBytes = 0;   // tổng byte của các file đã xử lý xong
+    std::vector<Path>               placed;   // theo nguồn: chỗ mục gốc nằm sau khi xong (rỗng: chưa xong / lỗi)
+    std::vector<uint8_t>            merged;   // theo nguồn: thư mục gộp vào thư mục đã có (không hoàn tác được)
 
     // --- Đọc từ mọi luồng ---
     std::atomic<uint64_t> bytesDone{0}, bytesTotal{0};
@@ -189,6 +206,11 @@ void JobQueue::SetConflictHandler(ConflictHandler handler) {
     conflictHandler_ = std::move(handler);
 }
 
+void JobQueue::SetFinishedHandler(FinishedHandler handler) {
+    std::lock_guard lock(mutex_);
+    finishedHandler_ = std::move(handler);
+}
+
 JobId JobQueue::Submit(JobRequest request) {
     ReapThreads();
     JobId id;
@@ -325,9 +347,12 @@ bool JobQueue::HasActiveJobs() const {
 // ---------------------------------------------------------------------------
 
 Utf8 JobQueue::ResolveLaneKey(const JobRequest& request) {
-    const bool writesToTarget = request.type == JobType::Copy || request.type == JobType::Move;
-    Path where = writesToTarget ? request.targetDir
-                                : (request.sources.empty() ? Path() : request.sources.front());
+    const bool writesToTarget =
+        request.type == JobType::Copy || request.type == JobType::Move || request.type == JobType::Restore;
+    Path where;
+    if (writesToTarget && !request.targets.empty()) where = TargetDirOf(request, 0);
+    else if (writesToTarget) where = request.targetDir;
+    else if (!request.sources.empty()) where = request.sources.front();
     if (where.Empty()) return "?";
     auto volume = fs_.GetVolume(where);
     if (!volume || volume->physicalId.empty()) return "?";
@@ -465,33 +490,65 @@ void JobQueue::LaneLoop(Lane& lane) {
 // ---------------------------------------------------------------------------
 
 void JobQueue::RunJob(Job& job) {
+    const JobRequest& req = job.request;
+    job.placed.assign(req.sources.size(), Path());
+    job.merged.assign(req.sources.size(), 0);
+    const bool needsTargets = req.type == JobType::Rename || req.type == JobType::Restore;
     try {
-        switch (job.request.type) {
-        case JobType::Copy:
-        case JobType::Move:
-            RunCopyOrMove(job);
-            break;
-        case JobType::Trash:
-            RunTrash(job);
-            break;
-        case JobType::Delete:
-            RunDelete(job);
-            break;
+        if ((needsTargets || !req.targets.empty()) && req.targets.size() != req.sources.size()) {
+            RecordError(job, FsError{FsErrorCode::InvalidName, {}, 0, "The job's targets don't match its sources"});
+            ++job.filesFailed;
+        } else {
+            switch (req.type) {
+            case JobType::Copy:
+            case JobType::Move:
+                RunCopyOrMove(job);
+                break;
+            case JobType::Trash:
+                RunTrash(job);
+                break;
+            case JobType::Delete:
+                RunDelete(job);
+                break;
+            case JobType::Rename:
+            case JobType::Restore:
+                RunRenameOrRestore(job);
+                break;
+            }
         }
     } catch (const std::exception& e) {
         RecordError(job, FsError{FsErrorCode::Unknown, {}, 0, e.what()});
         ++job.filesFailed;
     }
+    ReportFinished(job);
+    wakeCv_.notify_all();
+    host_.RequestRender();
+}
 
+// Đặt trạng thái cuối và báo FinishedHandler. Sau khi trạng thái thành "đã kết thúc", ClearFinished trên UI thread
+// có thể huỷ job bất cứ lúc nào: kết quả được dựng trước, và job không được chạm tới sau khi nhả khoá.
+void JobQueue::ReportFinished(Job& job) {
+    JobResult result;
+    result.id = job.id;
+    result.type = job.request.type;
+    for (size_t i = 0; i < job.placed.size(); ++i)
+        if (!job.placed[i].Empty() && !job.merged[i]) result.items.push_back({job.request.sources[i], job.placed[i]});
+
+    FinishedHandler handler;
     {
         std::lock_guard lock(mutex_);
         job.currentFile.clear();
         if (job.cancel.IsCancelled()) job.state = JobState::Cancelled;
         else if (job.filesFailed > 0) job.state = JobState::Failed;
         else job.state = JobState::Completed;
+        result.state = job.state;
+        handler = finishedHandler_;
     }
-    wakeCv_.notify_all();
-    host_.RequestRender();
+    if (!handler) return;
+    std::weak_ptr<int> weak = alive_;
+    host_.PostToUI([weak, handler = std::move(handler), result = std::move(result)] {
+        if (!weak.expired()) handler(result);
+    });
 }
 
 void JobQueue::RunCopyOrMove(Job& job) {
@@ -499,15 +556,26 @@ void JobQueue::RunCopyOrMove(Job& job) {
     const bool isMove = req.type == JobType::Move;
     std::vector<size_t> toScan;
 
+    const bool explicitTargets = !req.targets.empty();
+    if (explicitTargets)
+        for (size_t i = 0; i < req.sources.size(); ++i) EnsureParent(req.targets[i]);
+
     if (isMove) {
         // Cùng volume: thử rename cả file/thư mục (gần như tức thì).
         SetState(job, JobState::Running);
-        auto targetVolume = fs_.GetVolume(req.targetDir);
-        const Utf8 targetKey = fs_.PathKey(req.targetDir);
+        std::optional<VolumeInfo> targetVolume;
+        Path volumeOf;   // thư mục đích của targetVolume
         for (size_t i = 0; i < req.sources.size(); ++i) {
             if (job.cancel.IsCancelled()) return;
             const Path& src = req.sources[i];
-            const Path dst = req.targetDir.Join(src.FileName());
+            const Path dst = TargetOf(req, i);
+            const Path dstDir = TargetDirOf(req, i);
+            if (i == 0 || !(dstDir == volumeOf)) {
+                auto v = fs_.GetVolume(dstDir);
+                targetVolume = v ? std::optional<VolumeInfo>(v.Value()) : std::nullopt;
+                volumeOf = dstDir;
+            }
+            const Utf8 targetKey = fs_.PathKey(dstDir);
             auto srcVolume = fs_.GetVolume(src);
             const bool sameVolume = targetVolume && srcVolume && !targetVolume->volumeId.empty() &&
                                     targetVolume->volumeId == srcVolume->volumeId;
@@ -523,6 +591,7 @@ void JobQueue::RunCopyOrMove(Job& job) {
                 if (moved) {
                     ++job.filesTotal;
                     ++job.filesDone;
+                    job.placed[i] = dst;
                     continue;
                 }
                 if (moved.Error().code == FsErrorCode::Cancelled) return;
@@ -555,18 +624,22 @@ void JobQueue::RunCopyOrMove(Job& job) {
             if (auto r = fs_.Delete(src, job.cancel.Token()); !r) {
                 RecordError(job, r.Error());
                 ++job.filesFailed;
+                topClean[i] = false;
             }
         }
     }
+    for (size_t i : toScan)
+        if (!topClean[i]) job.placed[i] = Path();   // chỉ báo mục gốc đã xong trọn vẹn
 }
 
 bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, ScanTree& tree, std::vector<bool>& topClean) {
     const JobRequest& req = job.request;
-    const Utf8 targetKey = fs_.PathKey(req.targetDir);
     tree.topTargets.resize(req.sources.size());
     for (size_t top : tops) {
         if (job.cancel.IsCancelled()) return false;
         const Path& src = req.sources[top];
+        const Path targetDir = TargetDirOf(req, top);
+        const Utf8 targetKey = fs_.PathKey(targetDir);
         const Utf8 srcKey = fs_.PathKey(src);
         SetCurrentFile(job, src);
 
@@ -581,13 +654,13 @@ bool JobQueue::Scan(Job& job, const std::vector<size_t>& tops, ScanTree& tree, s
         const bool isDir = (st->flags & EntryFlag_Directory) != 0 && !isLink;
         if (isDir && (targetKey == srcKey || IsUnderKey(targetKey, srcKey))) {
             // Không thể copy/move thư mục vào chính nó.
-            RecordError(job, FsError{FsErrorCode::InvalidName, req.targetDir, 0, {}});
+            RecordError(job, FsError{FsErrorCode::InvalidName, targetDir, 0, {}});
             ++job.filesFailed;
             topClean[top] = false;
             continue;
         }
 
-        Path dst = req.targetDir.Join(src.FileName());
+        Path dst = TargetOf(req, top);
         if (fs_.PathKey(dst) == srcKey) {   // copy vào chính thư mục chứa nó → "tên (2)"
             auto unique = UniqueName(dst);
             if (!unique) {
@@ -676,12 +749,21 @@ void JobQueue::ExecuteItems(Job& job, const ScanTree& tree, std::vector<bool>& t
         tree.PathsOf(i, req, cache, source, target);
         SetCurrentFile(job, source);
 
+        const bool isTop = node.parent == ScanNode::kNoParent;
         if (node.kind == ScanNode::Directory) {
+            bool existed = false;
             const Outcome o = Attempt(job, source, target, false, [&](const Path& t, bool) {
                 auto r = fs_.MakeDirectory(t);
-                if (!r && r.Error().code == FsErrorCode::AlreadyExists) return Result<void>{};   // gộp
+                if (!r && r.Error().code == FsErrorCode::AlreadyExists) {   // gộp
+                    existed = true;
+                    return Result<void>{};
+                }
                 return r;
             });
+            if (o == Outcome::Done && isTop) {
+                job.placed[node.top] = target;
+                if (existed) job.merged[node.top] = 1;
+            }
             if (o == Outcome::Cancelled) return;
             if (o != Outcome::Done) {
                 skipped[i] = 1;
@@ -707,6 +789,7 @@ void JobQueue::ExecuteItems(Job& job, const ScanTree& tree, std::vector<bool>& t
 
         switch (o) {
         case Outcome::Done:
+            if (isTop) job.placed[node.top] = target;   // kể cả tên mới khi chọn Keep both
             if (deleteSourceAfterCopy) {
                 if (auto r = fs_.Delete(source, token); !r) {
                     RecordError(job, r.Error());
@@ -743,9 +826,13 @@ void JobQueue::RunTrash(Job& job) {
         Job&      job;
         std::vector<std::pair<size_t, FsError>> failed;
         Sink(JobQueue& q, Job& j) : queue(q), job(j) {}
+        void OnItemTrashedAs(size_t index, const Path& trashed) override {
+            if (index < job.placed.size()) job.placed[index] = trashed;
+        }
         bool OnItemDone(size_t index, const Result<void>& result) override {
             if (result) ++job.filesDone;
             else failed.emplace_back(index, result.Error());
+            if (!result && index < job.placed.size()) job.placed[index] = Path();
             queue.SetCurrentFile(job, job.request.sources[index]);
             queue.WaitIfPaused(job);
             return !job.cancel.IsCancelled();
@@ -897,6 +984,52 @@ void JobQueue::RunDelete(Job& job) {
         }
         ++job.filesDone;
     }
+}
+
+// Đổi tên / khôi phục từ Thùng rác (hoàn tác): mỗi nguồn tới đúng đích của nó. Trùng tên hỏi như copy (Replace /
+// Keep both / Skip). Replace một thư mục không làm được: báo lỗi (Thử lại / Bỏ qua) thay vì hỏi lại mãi.
+void JobQueue::RunRenameOrRestore(Job& job) {
+    SetState(job, JobState::Running);
+    const JobRequest& req = job.request;
+    const bool restore = req.type == JobType::Restore;
+    const CancellationToken token = job.cancel.Token();
+    job.filesTotal = req.sources.size();
+    for (size_t i = 0; i < req.sources.size(); ++i) {
+        if (job.cancel.IsCancelled()) return;
+        WaitIfPaused(job);
+        if (job.cancel.IsCancelled()) return;
+        const Path& source = req.sources[i];
+        Path target = req.targets[i];
+        // Khôi phục: nguồn mang tên nội bộ của Thùng rác ("$R1A2B3C.txt") nên hiện tên gốc.
+        SetCurrentFile(job, restore ? target : source);
+        if (restore) EnsureParent(target);
+        const Outcome o = Attempt(job, source, target, true, [&](const Path& t, bool overwrite) -> Result<void> {
+            Result<void> r;
+            if (restore) r = fs_.RestoreFromTrash(source, t, overwrite);
+            else if (overwrite) r = fs_.Move(source, t, MoveOptions{true}, job, token);
+            else r = fs_.Rename(source, t.FileName());
+            if (!r && overwrite && r.Error().code == FsErrorCode::AlreadyExists)
+                return MakeUnexpected(FsError{FsErrorCode::NotSupported, t, 0, "A folder can't be replaced"});
+            return r;
+        });
+        if (o == Outcome::Cancelled) return;
+        if (o == Outcome::Done) job.placed[i] = target;
+        else if (o == Outcome::Skipped) ++job.filesSkipped;
+        else ++job.filesFailed;
+        ++job.filesDone;
+    }
+}
+
+void JobQueue::EnsureParent(const Path& path) {
+    std::vector<Path> missing;   // từ trong ra ngoài
+    for (auto p = path.Parent(); p && !p->Empty() && missing.size() < 256; p = p->Parent()) {
+        auto st = fs_.Stat(*p);
+        if (st) break;
+        if (st.Error().code != FsErrorCode::NotFound) return;   // không đoán được: để thao tác chính báo lỗi
+        missing.push_back(*p);
+    }
+    for (auto it = missing.rbegin(); it != missing.rend(); ++it)
+        if (auto r = fs_.MakeDirectory(*it); !r && r.Error().code != FsErrorCode::AlreadyExists) return;
 }
 
 JobQueue::Outcome JobQueue::Attempt(Job& job, const Path& source, Path& target,

@@ -1,16 +1,19 @@
 #include "TabManager.h"
 
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "ports/IAppHost.h"
 
 namespace {
 
-// Ánh xạ selection từ snapshot cũ sang snapshot mới của CÙNG thư mục, theo tên.
-Selection RemapSelection(const Selection& old, const DirectorySnapshot& from,
-                         const DirectorySnapshot& to) {
+// Ánh xạ selection từ snapshot cũ sang snapshot mới của CÙNG thư mục, theo tên. fromOrder / toOrder: thứ tự hiển
+// thị (DirectoryView::order) cũ / mới.
+Selection RemapSelection(const Selection& old, const DirectorySnapshot& from, const std::vector<uint32_t>& fromOrder,
+                         const DirectorySnapshot& to, const std::vector<uint32_t>& toOrder) {
     Selection out;
     if (old.entries.empty() && !old.anchor && !old.focus) return out;
 
@@ -34,6 +37,32 @@ Selection RemapSelection(const Selection& old, const DirectorySnapshot& from,
 
     if (old.anchor) out.anchor = lookup(*old.anchor);
     if (old.focus) out.focus = lookup(*old.focus);
+
+    // Mục đang focus vừa biến mất (xoá, chuyển đi, đổi tên ở nơi khác): focus mục còn lại ngay trước nó trong thứ
+    // tự hiển thị cũ (không có thì mục ngay sau), để phím mũi tên đi tiếp từ đó thay vì nhảy về đầu danh sách. Vùng
+    // chọn mất hết thì chọn luôn mục đó (như File Explorer).
+    if (old.focus && !out.focus) {
+        std::vector<uint8_t> shown(to.entries.size(), 0);
+        for (uint32_t e : toOrder)
+            if (e < shown.size()) shown[e] = 1;
+        auto survivor = [&](size_t row) -> std::optional<uint32_t> {
+            auto mapped = lookup(fromOrder[row]);
+            if (mapped && shown[*mapped]) return mapped;
+            return std::nullopt;
+        };
+        std::optional<uint32_t> next;
+        for (size_t pos = 0; pos < fromOrder.size(); ++pos) {
+            if (fromOrder[pos] != *old.focus) continue;
+            for (size_t r = pos; r-- > 0 && !next;) next = survivor(r);
+            for (size_t r = pos + 1; r < fromOrder.size() && !next; ++r) next = survivor(r);
+            break;
+        }
+        if (next) {
+            out.focus = next;
+            out.anchor = next;
+            if (out.entries.empty() && !old.entries.empty()) out.entries = {*next};
+        }
+    }
     return out;
 }
 
@@ -347,7 +376,7 @@ void TabManager::ApplyView(TabState& tab, DirectoryView view) {
 
     Selection selection;
     if (samePath) {
-        selection = RemapSelection(tab.selection, *tab.view.snapshot, *view.snapshot);
+        selection = RemapSelection(tab.selection, *tab.view.snapshot, tab.view.order, *view.snapshot, view.order);
     } else if (tab.pendingFocusName) {
         const DirectorySnapshot& s = *view.snapshot;
         for (size_t i = 0; i < s.entries.size(); ++i) {

@@ -477,10 +477,12 @@ void ProgressDialog::Update(const std::vector<JobProgress>& jobs, const std::map
     std::wstring title = L"File operations";
     if (!jobs.empty()) {
         const std::wstring what = jobs.size() == 1
-                                      ? (jobs[0].type == JobType::Copy   ? L"Copying"
-                                         : jobs[0].type == JobType::Move  ? L"Moving"
-                                         : jobs[0].type == JobType::Trash ? L"Moving to the Recycle Bin"
-                                                                          : L"Deleting")
+                                      ? (jobs[0].type == JobType::Copy     ? L"Copying"
+                                         : jobs[0].type == JobType::Move    ? L"Moving"
+                                         : jobs[0].type == JobType::Trash   ? L"Moving to the Recycle Bin"
+                                         : jobs[0].type == JobType::Rename  ? L"Renaming"
+                                         : jobs[0].type == JobType::Restore ? L"Restoring from the Recycle Bin"
+                                                                            : L"Deleting")
                                       : std::to_wstring(jobs.size()) + L" operations";
         title = total > 0 ? std::to_wstring(done * 100 / total) + L"% — " + what : what;
     }

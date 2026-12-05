@@ -51,6 +51,9 @@ class ITrashSink {
 public:
     virtual ~ITrashSink() = default;
     virtual bool OnItemDone(size_t index, const Result<void>& result) = 0;
+    // Mục `index` vừa vào Thùng rác và nay nằm ở `trashed` (dùng cho RestoreFromTrash — hoàn tác). Platform biết
+    // chỗ đó thì gọi TRƯỚC OnItemDone của cùng mục; không biết thì bỏ qua (mục đó không hoàn tác được).
+    virtual void OnItemTrashedAs(size_t index, const Path& trashed) { (void)index; (void)trashed; }
 };
 
 class IFileSystem {
@@ -123,6 +126,13 @@ public:
 
     // Vào Thùng rác. Ổ không có Thùng rác (mạng, USB...) → NotSupported; KHÔNG được tự xoá vĩnh viễn.
     virtual Result<void> Trash(const Path& path) = 0;
+    // Đưa mục `trashed` (chỗ ITrashSink::OnItemTrashedAs đã báo) từ Thùng rác về `original`. Thư mục cha của
+    // `original` phải tồn tại. Đích đã tồn tại và !overwrite → AlreadyExists; overwrite chỉ áp dụng cho file.
+    // Mục không còn trong Thùng rác (đã dọn / đã khôi phục) → NotFound. Mặc định: NotSupported.
+    virtual Result<void> RestoreFromTrash(const Path& trashed, const Path& original, bool overwrite) {
+        (void)original; (void)overwrite;
+        return MakeFsError(FsErrorCode::NotSupported, trashed);
+    }
     virtual Result<void> Delete(const Path& path, const CancellationToken& cancel) = 0;  // xoá vĩnh viễn, đệ quy
     // Không đặt tên CreateDirectory: windows.h định nghĩa macro CreateDirectory → CreateDirectoryW.
     virtual Result<void> MakeDirectory(const Path& path) = 0;   // đã tồn tại → AlreadyExists

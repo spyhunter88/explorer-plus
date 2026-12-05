@@ -8,7 +8,7 @@ if(DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 
 # Phiên bản: dùng cho VERSIONINFO của exe và tên gói (tools/package.ps1). Khớp CHANGELOG.md.
-project(ExplorerPlus VERSION 0.10.4 LANGUAGES CXX)
+project(ExplorerPlus VERSION 0.10.5 LANGUAGES CXX)
 
 # Exe tự chứa: CRT tĩnh (/MT, /MTd) — chạy được trên máy không cài VC++ Redistributable / Visual Studio.
 if(MSVC)
@@ -52,6 +52,7 @@ set(CORE_HEADERS
     src/core/QuickMatch.h
     src/core/PaneSearch.h
     src/core/AppController.h
+    src/core/UndoHistory.h
     src/core/persist/KeyValue.h
     src/core/persist/FolderPrefs.h
     src/core/persist/FileUsage.h
@@ -88,6 +89,7 @@ set(CORE_SOURCES
     src/core/QuickMatch.cpp
     src/core/PaneSearch.cpp
     src/core/AppController.cpp
+    src/core/UndoHistory.cpp
     src/core/persist/FolderPrefs.cpp
     src/core/persist/FileUsage.cpp
     src/core/persist/SessionFile.cpp
@@ -131,6 +133,7 @@ if(DNFM_BUILD_TESTS)
         tests/core/QuickSearchTest.cpp
         tests/core/PaneSearchTest.cpp
         tests/core/AppControllerTest.cpp
+        tests/core/UndoTest.cpp
     )
     target_include_directories(dnfm_core_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/common
@@ -275,6 +278,7 @@ if(WIN32)
         src/ui/win32/IconCache.cpp
         src/ui/win32/InlineEdit.cpp
         src/ui/win32/ShellIntegration.cpp
+        src/ui/win32/ShellWindowRegistration.cpp
         src/ui/win32/Session.cpp
         src/ui/win32/Settings.cpp
         src/ui/win32/SettingsDialog.cpp

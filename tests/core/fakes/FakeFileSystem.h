@@ -303,15 +303,53 @@ public:
         return {};
     }
 
+    // Mục vào Thùng rác được giữ (kèm nút con) ở "/$trash/<số>/<tên>" — ngoài cây, Enumerate không thấy — để
+    // RestoreFromTrash trả về được. TrashMany báo chỗ đó qua ITrashSink::OnItemTrashedAs; Trash() lẻ thì không.
     Result<void> Trash(const Path& p) override {
-        std::lock_guard lock(mutex_);
-        if (auto it = trashFailures_.find(p.Str()); it != trashFailures_.end()) return MakeFsError(it->second, p);
-        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
-        if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
-        RemoveLocked(p.Str());
-        trashed_.push_back(p.Str());
+        Path unused;
+        return TrashTo(p, unused);
+    }
+
+    Result<void> TrashMany(const std::vector<Path>& paths, ITrashSink& sink, const CancellationToken& cancel) override {
+        for (size_t i = 0; i < paths.size(); ++i) {
+            if (cancel.IsCancelled()) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+            Path where;
+            Result<void> r = TrashTo(paths[i], where);
+            if (r && reportTrashLocation_) sink.OnItemTrashedAs(i, where);
+            if (!sink.OnItemDone(i, r)) return MakeFsError(FsErrorCode::Cancelled, paths[i]);
+        }
         return {};
     }
+
+    Result<void> RestoreFromTrash(const Path& trashed, const Path& original, bool overwrite) override {
+        ++restoreCalls;
+        std::lock_guard lock(mutex_);
+        auto self = trash_.find(trashed.Str());
+        if (self == trash_.end()) return MakeFsError(FsErrorCode::NotFound, original);
+        if (!ParentIsDirLocked(original)) return MakeFsError(FsErrorCode::NotFound, original);
+        if (auto d = nodes_.find(original.Str()); d != nodes_.end()) {
+            if (!overwrite || d->second.isDir || self->second.isDir) return MakeFsError(FsErrorCode::AlreadyExists, original);
+        }
+        const Utf8 from = trashed.Str(), prefix = from + "/";
+        for (auto it = trash_.begin(); it != trash_.end();) {
+            if (it->first == from || it->first.rfind(prefix, 0) == 0) {
+                nodes_[original.Str() + it->first.substr(from.size())] = it->second;
+                it = trash_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return {};
+    }
+
+    // false: TrashMany không báo chỗ trong Thùng rác (giống platform không biết) → không hoàn tác được.
+    void SetReportTrashLocation(bool on) { reportTrashLocation_ = on; }
+    // Giả lập người dùng dọn Thùng rác.
+    void EmptyTrash() {
+        std::lock_guard lock(mutex_);
+        trash_.clear();
+    }
+    std::atomic<int> restoreCalls{0};
 
     // Xoá một liên kết (EntryFlag_Symlink) chỉ gỡ chính nó; các nút "bên dưới" nó (nội dung nhìn qua liên kết)
     // cũng biến mất khỏi cây, nhưng Deleted() chỉ ghi đường dẫn được gọi — test dựa vào đó để biết Core có
@@ -405,6 +443,20 @@ private:
         return static_cast<uint16_t>(n.flags | (n.isDir ? EntryFlag_Directory : 0));
     }
 
+    Result<void> TrashTo(const Path& p, Path& where) {
+        std::lock_guard lock(mutex_);
+        if (auto it = trashFailures_.find(p.Str()); it != trashFailures_.end()) return MakeFsError(it->second, p);
+        if (auto f = TakeFailure(p.Str())) return MakeFsError(*f, p);
+        if (!nodes_.count(p.Str())) return MakeFsError(FsErrorCode::NotFound, p);
+        where = Path("/$trash/" + std::to_string(++trashCounter_) + "/" + Utf8(p.FileName()));
+        const Utf8 from = p.Str(), prefix = from + "/";
+        for (const auto& [k, n] : nodes_)
+            if (k == from || k.rfind(prefix, 0) == 0) trash_[where.Str() + k.substr(from.size())] = n;
+        RemoveLocked(p.Str());
+        trashed_.push_back(p.Str());
+        return {};
+    }
+
     void RemoveLocked(const Utf8& path) {
         const Utf8 prefix = path + "/";
         for (auto it = nodes_.begin(); it != nodes_.end();) {
@@ -458,6 +510,9 @@ private:
     std::map<Utf8, FsErrorCode> trashFailures_;
     std::vector<Volume> volumes_;
     std::vector<Utf8> trashed_;
+    std::map<Utf8, Node> trash_;   // "/$trash/<số>/<tên>[/...]" → nút
+    int trashCounter_ = 0;
+    std::atomic<bool> reportTrashLocation_{true};
     std::vector<Utf8> deleted_;
     std::vector<Utf8> copiedLinks_;
     std::atomic<bool> caseInsensitive_{false};

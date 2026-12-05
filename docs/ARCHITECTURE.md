@@ -345,7 +345,7 @@ Chi tiết đáng chú ý:
 - **Copy:** huỷ bằng `PROGRESS_CANCEL` → Windows tự xoá file đích ghi dở. File ≥ 256 MB dùng `COPY_FILE_NO_BUFFERING`.
 - **Move:** không dùng `MOVEFILE_COPY_ALLOWED`; khác volume trả `NotSupported` để JobQueue tự copy + xoá (có tiến độ, hỏi xung đột).
 - **Delete (vĩnh viễn):** tự duyệt cây, gỡ thuộc tính chỉ đọc, **không đi vào junction/symlink** (chỉ xoá liên kết).
-- **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). `TrashMany` gom tối đa 2.000 mục vào một `IFileOperation` (kèm `IFileOperationProgressSink`: báo từng mục, huỷ trong `PreDeleteItem`) — gọi `Trash` từng mục tốn ~60 ms/lần. Test chỉ chạy khi đặt `DNFM_TEST_RECYCLE_BIN` (ghi vào Thùng rác thật).
+- **Trash:** chỉ ổ cố định; ổ khác trả `NotSupported` để UI hỏi xoá vĩnh viễn. Có `FOF_WANTNUKEWARNING` để Shell không âm thầm xoá vĩnh viễn khi Thùng rác từ chối (file quá lớn). `TrashMany` gom tối đa 2.000 mục vào một `IFileOperation` (kèm `IFileOperationProgressSink`: báo từng mục, huỷ trong `PreDeleteItem`) — gọi `Trash` từng mục tốn ~60 ms/lần. `PostDeleteItem` trả mục trong Thùng rác (`<ổ>\$Recycle.Bin\<SID>\$R…`) → `OnItemTrashedAs`; `RestoreFromTrash` đổi tên `$R…` về chỗ cũ và xoá `$I…` đi kèm (đúng việc nút Restore của Thùng rác làm). Test chỉ chạy khi đặt `DNFM_TEST_RECYCLE_BIN` (ghi vào Thùng rác thật).
 - **Tên phương thức:** `IFileSystem::MakeDirectory` (không phải `CreateDirectory`) vì `windows.h` định nghĩa macro `CreateDirectory`.
 
 Test tích hợp ([tests/platform/win32](../tests/platform/win32)) chạy trên thư mục tạm thật: Unicode, đường dẫn > 260 ký tự, huỷ copy, junction, watcher (thêm/đổi tên/xoá, thư mục bị xoá, huỷ khi còn I/O chờ), icon, và một test đầu-cuối Core + Win32 (copy bằng JobQueue → tab đích tự cập nhật qua watcher → xoá thư mục đang mở → lên thư mục cha).
@@ -456,6 +456,8 @@ Chi tiết:
 | Move khác volume, hoặc rename bị xung đột | Copy từng file rồi xoá nguồn; chỉ xoá thư mục nguồn khi **mọi** file bên trong đã chuyển thành công | `Copy`, `Delete` |
 | Trash | Cả lô qua `TrashMany`; mục `NotSupported` hỏi chung một lần (`ConflictRequest::itemCount`, Overwrite = xoá vĩnh viễn), lỗi khác hỏi Thử lại / Bỏ qua từng mục | `TrashMany`, `Trash`, `Delete` |
 | Delete | Liệt kê trước (tổng số mục), xoá từng mục con trước thư mục; mục bị bỏ qua giữ lại các thư mục chứa nó; không đi vào symlink/junction | `Enumerate`, `Delete` |
+| Rename (hoàn tác) | Mỗi `sources[i]` thành `targets[i]` (cùng thư mục); trùng tên hỏi như copy, Replace thư mục → lỗi thay vì hỏi lại | `Rename`; Replace = `Move` ghi đè |
+| Restore (hoàn tác) | Mỗi mục từ Thùng rác về `targets[i]`, tạo lại thư mục cha đã mất; trùng tên hỏi như copy | `RestoreFromTrash` |
 
 **Quy tắc:**
 - Copy vào chính thư mục chứa nó → tự đặt tên `tên (2).ext`. Copy/move thư mục vào chính nó hoặc thư mục con → lỗi `InvalidName`.
@@ -468,7 +470,10 @@ Chi tiết:
 
 - **Liên kết** (symlink file, symlink thư mục, junction — `EntryFlag_Symlink`, platform chỉ gắn cho liên kết tên): luôn là mục lá, không bao giờ đi vào trong. Copy/move khác volume tạo lại liên kết ở đích (`IFileSystem::CopyLink`) rồi (move) gỡ liên kết nguồn — nội dung nơi nó trỏ tới không bị copy hay xoá. Ghi đè liên kết = xoá đích rồi tạo lại.
 
-**Chưa có:** ghi log thao tác để hoàn tác (Undo); kiểm tra dung lượng trống trước khi copy; giữ thuộc tính/thời gian của thư mục.
+- `JobRequest::targets` (không rỗng): đích đầy đủ của từng nguồn thay cho `targetDir` — Move hoàn tác đưa mỗi mục về đúng thư mục và tên cũ. Kết thúc job, `FinishedHandler` (UI thread) nhận `JobResult::items`: mục gốc đã xong trọn vẹn và chỗ nó nằm bây giờ (tên "(2)" nếu chọn Keep both; Trash: chỗ trong Thùng rác do `ITrashSink::OnItemTrashedAs` báo). Thư mục gộp vào thư mục có sẵn không được báo.
+- **Hoàn tác (Ctrl+Z):** `AppController` ghi `UndoHistory` (core/UndoHistory.h, tối đa 32 thao tác như Explorer từ Vista, mỗi cửa sổ một lịch sử, mất khi đóng) từ Move, Trash và đổi tên; `Undo` chạy ngược lại bằng job Move / Rename / Restore, lần lượt theo thứ tự bấm, xong thì chọn các mục vừa trả về. Copy, xoá vĩnh viễn, tạo thư mục và thao tác chạy bằng hộp thoại Windows (`windowsFileDialogs`) không được ghi.
+
+**Chưa có:** Redo (Ctrl+Y); hoàn tác copy / tạo thư mục; kiểm tra dung lượng trống trước khi copy; giữ thuộc tính/thời gian của thư mục.
 
 ---
 
@@ -534,6 +539,7 @@ Quy tắc khi thêm tính năng vào `MainWindow`: khai báo trong `MainWindow.h
 | `D2DRenderer` | D3D11 + `IDXGISwapChain1` flip model + `ID2D1DeviceContext`; WARP khi không có GPU; tự tạo lại khi mất thiết bị |
 | `Win32AppHost` | `PostToUI` = hàng đợi + `PostMessage(WM_APP+1)`; `RequestRender` gộp bằng `InvalidateRect` |
 | `IconCache` | Luồng STA riêng; cache icon theo `iconClass` / đường dẫn, thumbnail, overlay — mỗi loại nhiều cỡ px; icon/overlay ưu tiên trước thumbnail; tạo lại bitmap GPU theo `DeviceGeneration()` |
+| `ShellWindowRegistration` | Đăng ký cửa sổ vào `IShellWindows` (`RegisterPending` + `Register`, `OnNavigate` khi tab đang mở sang thư mục khác) với một đối tượng COM giả cửa sổ Explorer: `IWebBrowser2` (`get_HWND`, `get_Document` = chính nó) → `IServiceProvider` → `IShellBrowser::QueryActiveShellView` → `IShellView::SelectItem`. Nhờ vậy `SHOpenFolderAndSelectItems` (Show in folder của trình duyệt) tìm thấy cửa sổ và chọn được file; không đăng ký thì app chỉ nhận đường dẫn thư mục. PIDL của thư mục dựng bằng `SHParseDisplayName` trên luồng nền (PIDL "đơn giản" không khớp khi Shell so vị trí) |
 | `InlineEdit` | EDIT control thật đặt đè lên (đổi tên, tạo thư mục, sửa đường dẫn) → có IME, Ctrl+Z, clipboard. Nằm trong **popup top-level** do cửa sổ chính sở hữu, không phải cửa sổ con: swap chain flip model che mất cửa sổ con GDI. Cửa sổ chính giữ trạng thái active khi popup có focus (`WM_ACTIVATE`/`WM_NCACTIVATE`), huỷ ô khi cửa sổ di chuyển/đổi cỡ |
 | `SettingsDialog` | Màn Cài đặt (Ctrl+, hoặc nút ⚙ góc phải toolbar): hộp thoại Win32 dựng từ template trong bộ nhớ. Win+E mở app (ghi đè `HKCU\…\CLSID\{52205fd8-…}\shell\opennewwindow\command` + đăng ký `WinEAgent`, tắt = xoá khoá ghi đè, nhận diện khoá do app khác để lại và exe không còn tồn tại), menu chuột phải "Mở bằng ExplorerPlus" (`Directory`, `Drive`, `Directory\Background`), hỏi trước khi vào Thùng rác (`confirmTrash=` trong `settings.txt`). Chỉ ghi HKCU. Bảy thẻ: General, Windows integration, View, Recent, Workspaces, Taskbar (§11.2), Menu (bật/tắt từng lệnh riêng của app trong menu chuột phải: tab mới, panel kia, ghim Quick access / sidebar, jump list, Copy as path, Open in Terminal, nén ZIP, giải nén — `menuItems=` bitmask `kMenu*` trong `settings.txt`; áp dụng cho menu gọn, các lệnh app thêm lên đầu menu Explorer đầy đủ và menu vùng trống) |
 | `ConflictDialog` | Hộp thoại trùng tên của chế độ hộp thoại riêng: hai mục cạnh nhau (icon Shell 48 px, kích thước, ngày sửa, nhãn Newer/Older · Larger/Smaller), Replace (Merge với thư mục) / Keep both / Skip / Cancel, "áp dụng cho tất cả". Lỗi khác vẫn dùng TaskDialog |
@@ -591,6 +597,7 @@ Khác với thiết kế ban đầu: chưa cache `IDWriteTextLayout` (đang `Dra
 | F7, Ctrl+Shift+N | Thư mục mới |
 | Del / Shift+Del | Vào Thùng rác (hỏi trước, tắt được trong Cài đặt) / xoá vĩnh viễn (luôn hỏi) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Clipboard, dùng chung với Explorer |
+| Ctrl+Z | Hoàn tác di chuyển / đổi tên / xoá vào Thùng rác gần nhất (tối đa 32 bước) |
 | Ctrl+A, Esc | Chọn tất cả, bỏ chọn |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | Tab mới / đóng tab / chuyển tab |
 | F5, Ctrl+R | Làm mới |

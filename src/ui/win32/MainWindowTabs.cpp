@@ -470,6 +470,40 @@ void MainWindow::OpenPathsFromOutside(const std::vector<Path>& paths) {
         if (!p.Empty()) OpenTab(ActiveSide(), p, true);
     if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
     SetForegroundWindow(hwnd_);   // instance gửi đã AllowSetForegroundWindow cho tiến trình này
+    SyncShellWindow();            // ngay: app gọi SHOpenFolderAndSelectItems đang chờ thư mục này xuất hiện
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::SyncShellWindow() {
+    if (backgroundMode_ || !tabs_ || !runner_) return;
+    const TabState* tab = ActiveTab();
+    if (!tab) return;
+    const Path want = tab->pendingNav ? tab->pendingNav->path : tab->currentPath;
+    if (want == shellWantPath_) return;   // đã gửi yêu cầu cho thư mục này
+    shellWantPath_ = want;
+    if (want.Empty()) {
+        shellWindow_.Revoke();
+        return;
+    }
+    // PIDL đầy đủ cần SHParseDisplayName, có thể chặn ở ổ mạng: dựng trên luồng nền của vùng I/O đó.
+    runner_->Post(fs_.IoDomain(want), [this, want] {
+        std::vector<uint8_t> pidl = ShellWindowRegistration::ParseFolder(want);
+        host_.PostToUI([this, want, pidl = std::move(pidl)]() mutable {
+            if (want == shellWantPath_ && !backgroundMode_) shellWindow_.SetLocation(want, std::move(pidl));
+        });
+    });
+}
+
+// Mỗi mục là một lời gọi; mục đầu có deselectOthers. Chọn khi tab đang mở đã hiện thư mục đó (có thể đang tải).
+void MainWindow::OnShellSelectItem(const Path& dir, const std::wstring& name, bool deselectOthers) {
+    const TabState* tab = ActiveTab();
+    if (!app_ || !tab || name.empty()) return;
+    if (deselectOthers || fs_.PathKey(dir) != fs_.PathKey(shellSelectDir_)) shellSelectNames_.clear();
+    shellSelectDir_ = dir;
+    shellSelectNames_.push_back(win32::Narrow(name));
+    app_->ExpectSelection(tab->id, shellSelectNames_, dir);
+    if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    SetForegroundWindow(hwnd_);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 

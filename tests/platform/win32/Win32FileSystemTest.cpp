@@ -348,6 +348,79 @@ TEST(Win32Fs_TrashManyCancelOptIn) {
     CHECK(remaining >= 170);
 }
 
+// Hoàn tác xoá: TrashMany báo chỗ của từng mục trong Thùng rác ($Recycle.Bin\<SID>\$R…), RestoreFromTrash đưa về
+// chỗ cũ và dọn luôn $I. Dùng Thùng rác thật (DNFM_TEST_RECYCLE_BIN); khôi phục xong thì không để lại gì.
+TEST(Win32Fs_TrashThenRestoreOptIn) {
+    char* env = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&env, &len, "DNFM_TEST_RECYCLE_BIN") != 0 || !env) return;
+    free(env);
+
+    TempDir t;
+    t.WriteFile("dnfm-test-restore.txt", 7);
+    t.MakeDir("dnfm-test-restore-dir");
+    t.WriteFile("dnfm-test-restore-dir/inner.txt", 3);
+    const std::vector<Path> paths = {t / "dnfm-test-restore.txt", t / "dnfm-test-restore-dir"};
+    struct Sink final : ITrashSink {
+        std::vector<Path> where = std::vector<Path>(2);
+        int ok = 0;
+        void OnItemTrashedAs(size_t i, const Path& p) override { where[i] = p; }
+        bool OnItemDone(size_t, const Result<void>& r) override {
+            ok += r ? 1 : 0;
+            return true;
+        }
+    } sink;
+    Win32FileSystem fs;
+    REQUIRE(fs.TrashMany(paths, sink, CancellationToken{}).HasValue());
+    REQUIRE(sink.ok == 2);
+    for (size_t i = 0; i < 2; ++i) {
+        REQUIRE(!sink.where[i].Empty());
+        CHECK(sink.where[i].FileName().substr(0, 2) == "$R");
+        CHECK(GetFileAttributesW(win32::ToNativePath(sink.where[i]).c_str()) != INVALID_FILE_ATTRIBUTES);
+        CHECK(GetFileAttributesW(win32::ToNativePath(paths[i]).c_str()) == INVALID_FILE_ATTRIBUTES);
+    }
+    CHECK(sink.where[0].FileName().size() > 4 && sink.where[0].FileName().substr(sink.where[0].FileName().size() - 4) == ".txt");
+
+    // Chỗ cũ đã có file cùng tên: AlreadyExists, mục vẫn nằm trong Thùng rác.
+    t.WriteFile("dnfm-test-restore.txt", 1);
+    auto clash = fs.RestoreFromTrash(sink.where[0], paths[0], false);
+    REQUIRE(!clash.HasValue());
+    CHECK(clash.Error().code == FsErrorCode::AlreadyExists);
+    CHECK(fs.RestoreFromTrash(sink.where[0], paths[0], true).HasValue());   // Replace
+    REQUIRE(fs.RestoreFromTrash(sink.where[1], paths[1], false).HasValue());
+
+    auto st = fs.Stat(paths[0]);
+    REQUIRE(st.HasValue());
+    CHECK(st->size == 7u);
+    auto inner = fs.Stat(t / "dnfm-test-restore-dir/inner.txt");
+    REQUIRE(inner.HasValue());
+    CHECK(inner->size == 3u);
+    for (const Path& w : sink.where) {
+        CHECK(GetFileAttributesW(win32::ToNativePath(w).c_str()) == INVALID_FILE_ATTRIBUTES);
+        Utf8 info = "$I" + Utf8(w.FileName().substr(2));
+        CHECK(GetFileAttributesW(win32::ToNativePath(w.Parent()->Join(info)).c_str()) == INVALID_FILE_ATTRIBUTES);
+    }
+    // Đã khôi phục rồi: không còn trong Thùng rác.
+    DeleteFileW(win32::ToNativePath(paths[0]).c_str());
+    auto again = fs.RestoreFromTrash(sink.where[0], paths[0], false);
+    REQUIRE(!again.HasValue());
+    CHECK(again.Error().code == FsErrorCode::NotFound);
+}
+
+// Chỉ nhận mục thật sự nằm trong $Recycle.Bin: đường dẫn khác bị từ chối, không đụng tới file.
+TEST(Win32Fs_RestoreFromTrashRejectsOtherPaths) {
+    TempDir t;
+    t.WriteFile("$Rabc.txt", 2);
+    t.WriteFile("$Iabc.txt", 2);
+    Win32FileSystem fs;
+    auto r = fs.RestoreFromTrash(t / "$Rabc.txt", t / "restored.txt", false);
+    REQUIRE(!r.HasValue());
+    CHECK(r.Error().code == FsErrorCode::InvalidName);
+    CHECK(GetFileAttributesW(win32::ToNativePath(t / "$Rabc.txt").c_str()) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(win32::ToNativePath(t / "$Iabc.txt").c_str()) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(win32::ToNativePath(t / "restored.txt").c_str()) == INVALID_FILE_ATTRIBUTES);
+}
+
 // Tìm kiếm trên ổ thật: tên (có dấu), độ sâu, nội dung (ReadContent theo khối 256 KB, chỗ khớp vắt qua khối).
 #include "FileSearch.h"
 
