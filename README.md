@@ -122,11 +122,11 @@ More: [GUIDE/DEVELOPMENT.md](GUIDE/DEVELOPMENT.md), [GUIDE/compatibility/MACOS.m
 ## Continuous integration
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds and tests on Windows and macOS for every push and
-pull request, and uploads the packages as workflow artifacts. Pushing a tag such as `v0.10.5` also creates a GitHub
+pull request, and uploads the packages as workflow artifacts. Pushing a tag such as `v0.10.6` also creates a GitHub
 Release with the Windows zip + installer and the macOS zip attached.
 
 ```bash
-git tag v0.10.5 && git push origin v0.10.5
+git tag v0.10.6 && git push origin v0.10.6
 ```
 
 The tag should match `project(ExplorerPlus VERSION …)` in `CMakeLists.txt`.
@@ -145,7 +145,7 @@ The tag should match `project(ExplorerPlus VERSION …)` in `CMakeLists.txt`.
 
 ## Version
 
-Current version: **0.10.5** (2026-12-05). See [GUIDE/VERSION.en.md](GUIDE/VERSION.en.md) (English) or
+Current version: **0.10.6** (2026-12-06). See [GUIDE/VERSION.en.md](GUIDE/VERSION.en.md) (English) or
 [GUIDE/VERSION.md](GUIDE/VERSION.md) (tiếng Việt) for numbering rules and how to bump the version.
 Settings → *About* shows the exact version, build date and commit of the running build.
 

@@ -1,6 +1,9 @@
 #import "ShellOps.h"
 
+#include <fts.h>
 #include <sys/stat.h>
+#include <atomic>
+#include <memory>
 
 #include "AppModel.h"
 #include "Archive.h"
@@ -22,6 +25,59 @@ Path UniqueIn(const Path& dir, const std::string& stem, const std::string& ext) 
     return p;
 }
 
+struct FolderTotals {
+    uint64_t bytes = 0;      // tổng kích thước logic của file
+    uint64_t onDisk = 0;     // dung lượng thực tế trên đĩa (st_blocks)
+    uint64_t files = 0;
+    uint64_t folders = 0;
+    bool     complete = true;
+};
+// Duyệt cả cây (không đi theo symlink, không qua ổ khác). Chạy trên luồng nền; dừng khi `cancel` được bật.
+FolderTotals MeasureFolder(const std::string& root, const std::atomic<bool>& cancel) {
+    FolderTotals t;
+    char* paths[] = {const_cast<char*>(root.c_str()), nullptr};
+    FTS* fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nullptr);
+    if (!fts) {
+        t.complete = false;
+        return t;
+    }
+    while (FTSENT* e = fts_read(fts)) {
+        if (cancel.load(std::memory_order_relaxed)) {
+            t.complete = false;
+            break;
+        }
+        switch (e->fts_info) {
+        case FTS_D:
+            if (e->fts_level > 0) ++t.folders;
+            break;
+        case FTS_DNR:
+        case FTS_ERR:
+        case FTS_NS:
+            t.complete = false;   // không đọc được (quyền…)
+            break;
+        case FTS_F:
+        case FTS_SL:
+        case FTS_SLNONE:
+        case FTS_DEFAULT:
+            if (e->fts_statp) {
+                ++t.files;
+                t.bytes += static_cast<uint64_t>(e->fts_statp->st_size);
+                t.onDisk += static_cast<uint64_t>(e->fts_statp->st_blocks) * 512;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    fts_close(fts);
+    return t;
+}
+NSString* FolderSizeText(const FolderTotals& t) {
+    NSString* s = [NSString stringWithFormat:@"%@ (%llu bytes), %@ on disk\nContains: %llu files, %llu folders",
+                                             FormatSize(t.bytes), (unsigned long long)t.bytes, FormatSize(t.onDisk),
+                                             (unsigned long long)t.files, (unsigned long long)t.folders];
+    return t.complete ? s : [s stringByAppendingString:@"\nSome items couldn't be read, so the total may be too low."];
+}
 // Chạy chương trình (đường dẫn tuyệt đối) trên luồng nền; done(mã thoát, stderr) trên main thread.
 void Run(NSString* tool, NSArray<NSString*>* args, NSString* cwd, void (^done)(int status, NSString* err)) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -189,12 +245,14 @@ void EPOpenDiskUtility() {
 
 void EPShowInfo(NSWindow* window, const Path& path) {
     auto st = AppModel::Get().fs.Stat(path);
+    const bool measure = st && (st->flags & EntryFlag_Directory) && !macos::IsVirtual(path) && !path.IsRoot();
     NSMutableString* text = [NSMutableString string];
     [text appendFormat:@"Where: %@\n", path.Parent() ? DisplayPath(*path.Parent()) : @"—"];
     if (st) {
         [text appendFormat:@"Kind: %@\n", KindText(path.FileName(), st->flags)];
         if (!(st->flags & EntryFlag_Directory)) [text appendFormat:@"Size: %@ (%llu bytes)\n", FormatSize(st->size),
                                                                     (unsigned long long)st->size];
+        if (measure) [text appendString:@"Size: Calculating…\n"];
         [text appendFormat:@"Created: %@\nModified: %@\n", FormatTime(st->createdTime), FormatTime(st->modifiedTime)];
         if (st->flags & EntryFlag_ReadOnly) [text appendString:@"Locked / read-only\n"];
     } else {
@@ -214,6 +272,26 @@ void EPShowInfo(NSWindow* window, const Path& path) {
     NSImage* icon = [[NSWorkspace sharedWorkspace] iconForFile:NS(path.Str())];
     if (icon) alert.icon = icon;
     [alert addButtonWithTitle:@"OK"];
-    if (window && !window.attachedSheet) [alert beginSheetModalForWindow:window completionHandler:nil];
-    else [alert runModal];
+    // Kích thước thư mục: tính nền, cập nhật dòng "Size" khi xong; đóng hộp thoại thì dừng.
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    if (measure) {
+        const std::string root = path.Str();
+        NSString* base = [text copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            const FolderTotals t = MeasureFolder(root, *cancel);
+            if (cancel->load()) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (cancel->load()) return;
+                NSString* line = [@"Size: " stringByAppendingString:FolderSizeText(t)];
+                alert.informativeText = [base stringByReplacingOccurrencesOfString:@"Size: Calculating…" withString:line];
+                [alert layout];
+            });
+        });
+    }
+    if (window && !window.attachedSheet) {
+        [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse) { cancel->store(true); }];
+    } else {
+        [alert runModal];
+        cancel->store(true);
+    }
 }

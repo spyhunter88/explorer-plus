@@ -7,6 +7,7 @@
 #include "Format.h"
 #include "UiTypes.h"
 
+#import <CoreServices/CoreServices.h>
 #import "IconCache.h"
 #import "WindowController.h"
 
@@ -94,6 +95,9 @@ const MenuToggle kMenuToggles[] = {
     // About
     NSString* _aboutText;
     BOOL _loading;
+    NSTextField* _defaultViewerStatus;
+    NSButton* _defaultViewerButton;
+    NSButton* _defaultViewerRestore;
 }
 
 + (instancetype)shared {
@@ -161,13 +165,22 @@ const MenuToggle kMenuToggles[] = {
 
 - (NSView*)generalPage {
     _confirmTrash = [NSButton checkboxWithTitle:@"Ask before moving items to the Trash" target:self action:@selector(changed:)];
+    _defaultViewerStatus = [NSTextField labelWithString:@""];
+    _defaultViewerButton = [NSButton buttonWithTitle:@"Use ExplorerPlus for Folders" target:self action:@selector(setDefaultViewer:)];
+    _defaultViewerRestore = [NSButton buttonWithTitle:@"Restore Finder" target:self action:@selector(restoreDefaultViewer:)];
+    NSStackView* buttons = [NSStackView stackViewWithViews:@[ _defaultViewerButton, _defaultViewerRestore ]];
     return SettingsColumn(@[
         Heading(@"File operations"), _confirmTrash,
         Note(@"Permanent delete (⌥⌘⌫ or ⇧ Forward Delete) always asks."),
         Heading(@"macOS integration"),
-        Note(@"Finder › right-click a folder › Services › “Open in ExplorerPlus” opens it here. macOS doesn't let another "
-             @"app replace Finder as the default file browser; drag a folder onto the Dock icon, or use "
-             @"`open -a ExplorerPlus <folder>` in Terminal."),
+        Note(@"Finder › right-click an item › Services › “Open in ExplorerPlus” (folders) or “Reveal in ExplorerPlus” "
+             @"(files and folders) shows it here. You can give these a keyboard shortcut in System Settings › Keyboard › "
+             @"Keyboard Shortcuts › Services."),
+        Heading(@"Default folder viewer"),
+        _defaultViewerStatus, buttons,
+        Note(@"Makes ExplorerPlus open folders for apps that ask macOS to open a folder (`open <folder>`, “Open” buttons "
+             @"in other apps). macOS doesn't let another app replace Finder for “Show in Finder” / “Reveal in Finder”; "
+             @"use the Reveal service above for that."),
         Note(@"If a folder shows “Access denied”, allow ExplorerPlus in System Settings › Privacy & Security › Files and "
              @"Folders (or Full Disk Access)."),
     ]);
@@ -326,7 +339,35 @@ const MenuToggle kMenuToggles[] = {
 // Đọc / ghi
 // ---------------------------------------------------------------------------
 
+static NSString* const kFolderUTI = @"public.folder";
+static NSString* DefaultFolderHandler() {
+    CFStringRef h = LSCopyDefaultRoleHandlerForContentType((__bridge CFStringRef)kFolderUTI, kLSRolesViewer);
+    return h ? (__bridge_transfer NSString*)h : nil;
+}
+- (void)refreshDefaultViewer {
+    NSString* mine = NSBundle.mainBundle.bundleIdentifier;
+    NSString* cur = DefaultFolderHandler();
+    const BOOL isMine = cur && [cur caseInsensitiveCompare:mine] == NSOrderedSame;
+    NSString* name = isMine ? @"ExplorerPlus" : (cur.length ? cur : @"Finder (system default)");
+    _defaultViewerStatus.stringValue = [@"Folders open in: " stringByAppendingString:name];
+    _defaultViewerButton.enabled = !isMine;
+    _defaultViewerRestore.enabled = isMine;
+}
+- (void)setDefaultViewerTo:(NSString*)bundleId {
+    const OSStatus st = LSSetDefaultRoleHandlerForContentType((__bridge CFStringRef)kFolderUTI, kLSRolesViewer | kLSRolesEditor,
+                                                              (__bridge CFStringRef)bundleId);
+    if (st != noErr) {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = @"Couldn't change the default folder viewer";
+        a.informativeText = [NSString stringWithFormat:@"macOS returned error %d.", static_cast<int>(st)];
+        [a runModal];
+    }
+    [self refreshDefaultViewer];
+}
+- (void)setDefaultViewer:(id)sender { [self setDefaultViewerTo:NSBundle.mainBundle.bundleIdentifier]; }
+- (void)restoreDefaultViewer:(id)sender { [self setDefaultViewerTo:@"com.apple.finder"]; }
 - (void)load {
+    [self refreshDefaultViewer];
     _loading = YES;
     const SharedSettings& s = AppModel::Get().Shared();
     _confirmTrash.state = s.confirmTrash;

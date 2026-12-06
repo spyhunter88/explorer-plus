@@ -4,6 +4,13 @@
 Các phiên bản trước 0.7.0 được đánh số lại theo lịch sử commit.
 
 ## [Chưa phát hành]
+## [0.10.6] — 2026-12-06
+### Thêm
+- **macOS: Services "Reveal in ExplorerPlus"** (chuột phải file / thư mục trong Finder › Services): mở thư mục chứa và chọn sẵn mục đó, như *Reveal in Finder*. Gán được phím tắt ở System Settings › Keyboard › Keyboard Shortcuts › Services.
+- **macOS: Settings › General › Default folder viewer**: nút *Use ExplorerPlus for Folders* / *Restore Finder* đặt ExplorerPlus làm ứng dụng mở thư mục mặc định (`public.folder`) cho các app gọi macOS mở một thư mục. macOS không cho thay Finder ở *Show / Reveal in Finder*.
+- **macOS: Get Info của thư mục hiện dung lượng** (kích thước, dung lượng trên đĩa, số file / thư mục), tính nền nên hộp thoại mở ngay.
+### Sửa lỗi
+- **macOS: bấm vào thanh địa chỉ không chuyển sang ô nhập.** `makeFirstResponder:` rồi `selectText:` làm field editor kết thúc ngay và ô nhập bị đóng lại tức thì; nay chỉ gọi `selectText:` và bỏ qua thông báo kết thúc giả.
 
 ## [0.10.5] — 2026-12-05
 ### Thêm

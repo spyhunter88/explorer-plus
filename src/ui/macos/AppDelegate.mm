@@ -122,6 +122,10 @@ constexpr NSEventModifierFlags kCmdOpt = NSEventModifierFlagCommand | NSEventMod
 // --- Mở từ Finder / Dock / dòng lệnh `open -a ExplorerPlus <thư mục>` ---
 
 - (void)openPathsFromOutside:(const std::vector<Path>&)paths {
+    [self openPathsFromOutside:paths reveal:NO];
+}
+// reveal = YES: mọi mục (kể cả thư mục) được mở ở thư mục chứa và chọn sẵn, như "Reveal in Finder".
+- (void)openPathsFromOutside:(const std::vector<Path>&)paths reveal:(BOOL)reveal {
     if (!_launched) {
         _pendingOpen.insert(_pendingOpen.end(), paths.begin(), paths.end());
         return;
@@ -129,7 +133,10 @@ constexpr NSEventModifierFlags kCmdOpt = NSEventModifierFlagCommand | NSEventMod
     EPWindowController* w = [EPWindowController frontmost];
     if (!w) {
         std::vector<SessionTab> tabs;
-        for (const Path& p : paths) tabs.push_back(SessionTab{PaneSide::Left, p, true});
+        for (const Path& p : paths) {
+            auto parent = p.Parent();
+            tabs.push_back(SessionTab{PaneSide::Left, reveal && parent ? *parent : p, true});
+        }
         Session layout = AppModel::Get().LoadSession();
         layout.tabs.clear();
         w = [[EPWindowController alloc] initWithSession:&layout tabs:tabs workspace:0 frame:std::nullopt];
@@ -138,7 +145,7 @@ constexpr NSEventModifierFlags kCmdOpt = NSEventModifierFlagCommand | NSEventMod
     }
     for (const Path& p : paths) {
         auto st = AppModel::Get().fs.Stat(p);
-        if (st && !(st->flags & EntryFlag_Directory)) [w revealPath:p];   // file: mở thư mục chứa, chọn sẵn
+        if (reveal || (st && !(st->flags & EntryFlag_Directory))) [w revealPath:p];   // file: mở thư mục chứa, chọn sẵn
         else [w openTab:p side:w.activeSide activate:YES];
     }
     [w.window makeKeyAndOrderFront:nil];
@@ -157,6 +164,16 @@ constexpr NSEventModifierFlags kCmdOpt = NSEventModifierFlagCommand | NSEventMod
         return;
     }
     [self openPathsFromOutside:PathsFromURLs(urls)];
+}
+
+// NSServices (Info.plist): chuột phải file / thư mục › Services › Reveal in ExplorerPlus.
+- (void)revealItemService:(NSPasteboard*)pb userData:(NSString*)userData error:(NSString* __autoreleasing*)error {
+    NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[ [NSURL class] ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    if (!urls.count) {
+        if (error) *error = @"No item was selected.";
+        return;
+    }
+    [self openPathsFromOutside:PathsFromURLs(urls) reveal:YES];
 }
 
 // --- Dock menu (như jump list của taskbar Windows) ---

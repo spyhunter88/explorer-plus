@@ -94,6 +94,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     NSButton* _reload;
     EPBreadcrumbView* _pathControl;
     NSTextField* _pathField;
+    BOOL _beginningEditPath;   // đang chuyển focus vào _pathField: bỏ qua controlTextDidEndEditing giả
     NSView* _banner;
     NSTextField* _bannerText;
     NSButton* _bannerParent;
@@ -1178,8 +1179,11 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
     _pathField.stringValue = macos::IsVirtual(tab->currentPath) ? @"" : DisplayPath(tab->currentPath);
     _pathControl.hidden = YES;
     _pathField.hidden = NO;
-    [self.view.window makeFirstResponder:_pathField];
+    // selectText: tự đặt first responder; gọi makeFirstResponder trước đó làm field editor kết thúc ngay
+    // (controlTextDidEndEditing) và ô địa chỉ bị đóng lại tức thì.
+    _beginningEditPath = YES;
     [_pathField selectText:nil];
+    _beginningEditPath = NO;
 }
 
 - (void)endEditPath:(BOOL)commit {
@@ -1215,7 +1219,7 @@ NSButton* NavButton(NSString* symbol, NSString* tip, id target, SEL action) {
 
 - (void)controlTextDidEndEditing:(NSNotification*)note {
     if (note.object == _renameField) [self finishRename:YES];   // bấm ra ngoài = xác nhận, như Finder
-    else if (note.object == _pathField) [self endEditPath:NO];
+    else if (note.object == _pathField && !_beginningEditPath) [self endEditPath:NO];
 }
 
 // ---------------------------------------------------------------------------
